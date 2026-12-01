@@ -137,19 +137,9 @@ function renderToolIcon(id: ToolId) {
   }
 }
 
-type DockVisualPhase =
-  | 'hidden'
-  | 'pill-enter'
-  | 'pill'
-  | 'pill-exit'
-  | 'expanded-enter'
-  | 'expanded'
-  | 'expanded-exit';
-
+const TITLEBAR_HEIGHT = 36;
 const HOVER_LEAVE_DWELL_MS = 280;
-const PILL_ENTER_MS = 260;
-const EXPANDED_ENTER_MS = 240;
-const EXIT_COLLAPSE_MS = 200;
+const EXPANDED_UNMOUNT_DELAY_MS = 460;
 
 export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   dockState,
@@ -188,13 +178,16 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   onOpenPath,
   onProbeInputEcho
 }) => {
-  const [phase, setPhase] = useState<DockVisualPhase>(dockState);
-  const phaseRef = useRef<DockVisualPhase>(phase);
-  phaseRef.current = phase;
+  const surfaceRef = useRef<HTMLElement | null>(null);
+  const [surfaceH, setSurfaceH] = useState<number>(() => Math.max(360, window.innerHeight));
+  const [morphKind, setMorphKind] = useState<
+    'none' | 'to-pill' | 'to-expanded' | 'pill-to-hidden' | 'expanded-to-hidden'
+  >('none');
+  const [keepExpandedMounted, setKeepExpandedMounted] = useState<boolean>(dockState === 'expanded');
 
   const prevDockStateRef = useRef<DockState>(dockState);
   const hideTimerRef = useRef<number | null>(null);
-  const phaseTimerRef = useRef<number | null>(null);
+  const unmountTimerRef = useRef<number | null>(null);
 
   const clearHideTimer = () => {
     if (hideTimerRef.current !== null) {
@@ -203,28 +196,30 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
     }
   };
 
-  const clearPhaseTimer = () => {
-    if (phaseTimerRef.current !== null) {
-      window.clearTimeout(phaseTimerRef.current);
-      phaseTimerRef.current = null;
+  const clearUnmountTimer = () => {
+    if (unmountTimerRef.current !== null) {
+      window.clearTimeout(unmountTimerRef.current);
+      unmountTimerRef.current = null;
     }
   };
 
-  const startPhaseTransition = (nextPhase: DockVisualPhase, settlePhase: DockVisualPhase, durationMs: number) => {
-    clearPhaseTimer();
-    phaseRef.current = nextPhase;
-    setPhase(nextPhase);
-    phaseTimerRef.current = window.setTimeout(() => {
-      phaseTimerRef.current = null;
-      phaseRef.current = settlePhase;
-      setPhase(settlePhase);
-    }, durationMs);
-  };
+  useEffect(() => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      const h = el.clientHeight || window.innerHeight;
+      if (h > 100) setSurfaceH(h);
+    };
+    syncHeight();
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     return () => {
       clearHideTimer();
-      clearPhaseTimer();
+      clearUnmountTimer();
     };
   }, []);
 
@@ -232,59 +227,50 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
     const prev = prevDockStateRef.current;
     prevDockStateRef.current = dockState;
 
+    if (prev === dockState) return;
+
     if (dockState === 'expanded') {
       clearHideTimer();
-      if (phaseRef.current !== 'expanded' && phaseRef.current !== 'expanded-enter') {
-        startPhaseTransition('expanded-enter', 'expanded', EXPANDED_ENTER_MS);
-      }
+      clearUnmountTimer();
+      setKeepExpandedMounted(true);
+      setMorphKind('to-expanded');
       return;
     }
 
     if (dockState === 'pill') {
-      if (phaseRef.current === 'pill-exit') {
-        clearPhaseTimer();
-        phaseRef.current = 'pill';
-        setPhase('pill');
-      } else if (phaseRef.current !== 'pill' && phaseRef.current !== 'pill-enter') {
-        startPhaseTransition('pill-enter', 'pill', PILL_ENTER_MS);
-      }
+      clearUnmountTimer();
+      setKeepExpandedMounted(false);
+      setMorphKind('to-pill');
       return;
     }
 
     // dockState === 'hidden'
     clearHideTimer();
-    if (prev === 'pill' && phaseRef.current !== 'pill-exit') {
-      startPhaseTransition('pill-exit', 'hidden', EXIT_COLLAPSE_MS);
-    } else if (prev === 'expanded' && phaseRef.current !== 'expanded-exit') {
-      startPhaseTransition('expanded-exit', 'hidden', EXIT_COLLAPSE_MS);
-    } else if (phaseRef.current !== 'pill-exit' && phaseRef.current !== 'expanded-exit') {
-      clearPhaseTimer();
-      phaseRef.current = 'hidden';
-      setPhase('hidden');
+    if (prev === 'expanded') {
+      setMorphKind('expanded-to-hidden');
+      clearUnmountTimer();
+      unmountTimerRef.current = window.setTimeout(() => {
+        unmountTimerRef.current = null;
+        setKeepExpandedMounted(false);
+      }, EXPANDED_UNMOUNT_DELAY_MS);
+    } else {
+      setMorphKind('pill-to-hidden');
+      setKeepExpandedMounted(false);
     }
   }, [dockState]);
 
   const handlePointerEnter = () => {
     clearHideTimer();
-    if (phaseRef.current === 'pill-exit') {
-      clearPhaseTimer();
-      phaseRef.current = 'pill';
-      setPhase('pill');
-      onChangeDockState('pill');
-      return;
-    }
-    if (dockState === 'hidden' && phaseRef.current === 'hidden') {
+    if (dockState === 'hidden') {
       onChangeDockState('pill');
     }
   };
 
   const handlePointerLeave = () => {
-    if (dockState !== 'pill' && phaseRef.current !== 'pill' && phaseRef.current !== 'pill-enter') return;
+    if (dockState !== 'pill') return;
     clearHideTimer();
-    // Linger briefly after mouse leaves before contracting back into the hidden bar
     hideTimerRef.current = window.setTimeout(() => {
       hideTimerRef.current = null;
-      startPhaseTransition('pill-exit', 'hidden', EXIT_COLLAPSE_MS);
       onChangeDockState('hidden');
     }, HOVER_LEAVE_DWELL_MS);
   };
@@ -299,32 +285,65 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
 
   const handleCollapseClick = () => {
     clearHideTimer();
-    startPhaseTransition('expanded-exit', 'hidden', EXIT_COLLAPSE_MS);
     onChangeDockState('hidden');
   };
 
   const currentToolDef = DOCK_TOOLS.find((t) => t.id === activeTool) || DOCK_TOOLS[0];
-  const showHiddenHandle = phase === 'hidden';
-  const showPill = phase === 'pill-enter' || phase === 'pill' || phase === 'pill-exit';
-  const showExpanded = phase === 'expanded-enter' || phase === 'expanded' || phase === 'expanded-exit';
+
+  // Exact pixel geometry matching main/index.ts dockBackdropView so the single liquid droplet swells seamlessly in place
+  const h = Math.max(360, surfaceH);
+  const midLocalY = Math.round((h + TITLEBAR_HEIGHT) / 2) - TITLEBAR_HEIGHT;
+  const hiddenTop = Math.max(8, midLocalY - 26);
+  const pillH = Math.min(372, Math.max(280, h - 60));
+  const pillTop = Math.max(8, Math.round(midLocalY - pillH / 2));
+  const expandedH = Math.max(360, h - 18);
+
+  const vesselStyle: React.CSSProperties =
+    dockState === 'hidden'
+      ? { left: 6, top: hiddenTop, width: 5, height: 52, borderRadius: 3 }
+      : dockState === 'pill'
+        ? { left: 14, top: pillTop, width: 52, height: pillH, borderRadius: 26 }
+        : { left: 12, top: 6, width: 392, height: expandedH, borderRadius: 16 };
 
   return (
     <aside
+      ref={surfaceRef}
       className={`tool-dock-surface state-${dockState}`}
       data-state={dockState}
-      data-phase={phase}
       aria-label="稿窗悬浮工具栏"
-      onMouseEnter={handlePointerEnter}
-      onMouseLeave={handlePointerLeave}
     >
-      {showHiddenHandle && (
-        <div className="dock-hidden-hit" title="悬停展开工具栏">
-          <span className="dock-hidden-pill" />
-        </div>
+      {/* Hit halo around the 5x52 hidden droplet so hovering near the left bar swells it without hijacking the full edge */}
+      {dockState === 'hidden' && (
+        <div
+          className="dock-hidden-hit-zone"
+          style={{ top: Math.max(0, hiddenTop - 16), height: 84 }}
+          title="悬停展开工具栏"
+          onMouseEnter={handlePointerEnter}
+        />
       )}
 
-      {showPill && (
-        <div className={`dock-pill-shell${phase === 'pill-exit' ? ' is-exiting' : ''}`}>
+      {/* Continuous hover bridge while in pill state so moving from x=6 into x=14..66 never drops hover */}
+      {dockState === 'pill' && (
+        <div
+          className="dock-pill-hover-zone"
+          style={{ top: Math.max(0, pillTop - 10), height: pillH + 20 }}
+          onMouseEnter={handlePointerEnter}
+          onMouseLeave={handlePointerLeave}
+        />
+      )}
+
+      {/* Single continuous liquid glass vessel: inflates seamlessly hidden -> pill -> expanded and deflates back */}
+      <div
+        className={`dock-vessel is-${dockState} morph-${morphKind}`}
+        style={vesselStyle}
+        onMouseEnter={handlePointerEnter}
+        onMouseLeave={handlePointerLeave}
+      >
+        <div
+          className={`dock-pill-layer ${dockState === 'pill' ? 'is-visible' : ''}`}
+          style={{ height: pillH }}
+          aria-hidden={dockState !== 'pill'}
+        >
           <nav className="dock-pill-nav" aria-label="快捷工具胶囊">
             {DOCK_TOOLS.map((tool, index) => {
               const prevTool = index > 0 ? DOCK_TOOLS[index - 1] : null;
@@ -338,7 +357,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                     className={`dock-tool-btn ${tool.isAi ? 'is-ai' : ''} ${isSelected ? 'is-active' : ''}`}
                     title={tool.label}
                     aria-label={tool.label}
-                    style={{ animationDelay: `${index * 22}ms` }}
+                    tabIndex={dockState === 'pill' ? 0 : -1}
                     onClick={() => handleToolClick(tool.id)}
                   >
                     {renderToolIcon(tool.id)}
@@ -348,104 +367,108 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
             })}
           </nav>
         </div>
-      )}
 
-      {showExpanded && (
-        <div className={`dock-expanded-shell${phase === 'expanded-exit' ? ' is-exiting' : ''}`}>
-          <header className="dock-panel-header">
-            <div className="dock-panel-title-wrap">
-              <span className="dock-panel-title">{currentToolDef.label}</span>
-            </div>
+        {keepExpandedMounted && (
+          <div
+            className={`dock-expanded-layer ${dockState === 'expanded' ? 'is-visible' : ''}`}
+            style={{ width: 392, height: expandedH }}
+            aria-hidden={dockState !== 'expanded'}
+          >
+            <header className="dock-panel-header">
+              <div className="dock-panel-title-wrap">
+                <span className="dock-panel-title">{currentToolDef.label}</span>
+              </div>
 
-            <div className="dock-quick-switcher" role="toolbar" aria-label="切换工具">
-              {DOCK_TOOLS.map((tool) => (
-                <button
-                  key={tool.id}
-                  type="button"
-                  className={`dock-mini-btn ${tool.isAi ? 'is-ai' : ''} ${activeTool === tool.id ? 'is-active' : ''}`}
-                  title={tool.label}
-                  aria-label={tool.label}
-                  aria-pressed={activeTool === tool.id}
-                  onClick={() => handleToolClick(tool.id)}
-                >
-                  {renderToolIcon(tool.id)}
-                </button>
-              ))}
-            </div>
+              <div className="dock-quick-switcher" role="toolbar" aria-label="切换工具">
+                {DOCK_TOOLS.map((tool) => (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    className={`dock-mini-btn ${tool.isAi ? 'is-ai' : ''} ${activeTool === tool.id ? 'is-active' : ''}`}
+                    title={tool.label}
+                    aria-label={tool.label}
+                    aria-pressed={activeTool === tool.id}
+                    onClick={() => handleToolClick(tool.id)}
+                  >
+                    {renderToolIcon(tool.id)}
+                  </button>
+                ))}
+              </div>
 
-            <button
-              type="button"
-              className="dock-collapse-btn"
-              title="收起左侧边栏 (Ctrl+B)"
-              aria-label="收起左侧边栏"
-              onClick={handleCollapseClick}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M10.5 3.5L6 8L10.5 12.5"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+              <button
+                type="button"
+                className="dock-collapse-btn"
+                title="收起左侧边栏 (Ctrl+B)"
+                aria-label="收起左侧边栏"
+                onClick={handleCollapseClick}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M10.5 3.5L6 8L10.5 12.5"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            </header>
+
+            <div className="sidebar-scroll dock-panel-body">
+              {(activeTool === 'note' || activeTool === 'images') && (
+                <MaterialPanel
+                  section={activeTool}
+                  material={project.material}
+                  busy={Boolean(busyAction)}
+                  onUpdateMaterial={onUpdateMaterial}
+                  onImportNote={onImportNote}
+                  onImportImages={onImportImages}
+                  onLoadDemo={onLoadDemo}
+                  onGenerateBoth={onGenerateBoth}
                 />
-              </svg>
-            </button>
-          </header>
+              )}
 
-          <div className="sidebar-scroll dock-panel-body">
-            {(activeTool === 'note' || activeTool === 'images') && (
-              <MaterialPanel
-                section={activeTool}
-                material={project.material}
-                busy={Boolean(busyAction)}
-                onUpdateMaterial={onUpdateMaterial}
-                onImportNote={onImportNote}
-                onImportImages={onImportImages}
-                onLoadDemo={onLoadDemo}
-                onGenerateBoth={onGenerateBoth}
-              />
-            )}
+              {(activeTool === 'xhs' || activeTool === 'csdn' || activeTool === 'facts' || activeTool === 'ai') && (
+                <DraftAgentPanel
+                  section={activeTool}
+                  project={project}
+                  activePlatform={activePlatform}
+                  busyAction={busyAction}
+                  lastFeedback={lastFeedback}
+                  pageStatuses={pageStatuses}
+                  onSelectPlatform={onSelectPlatform}
+                  onUpdateDraft={onUpdateDraft}
+                  onSaveLocal={onSaveLocal}
+                  onRestoreRevision={onRestoreRevision}
+                  onGenerateBoth={onGenerateBoth}
+                  onRegenerateSingle={onRegenerateSingle}
+                  onRewriteParagraph={onRewriteParagraph}
+                  onFillPlatform={onFillPlatform}
+                  onSavePlatformDraft={onSavePlatformDraft}
+                  onOpenPlatformDraftBox={onOpenPlatformDraftBox}
+                  onOpenFreshEditor={onOpenFreshEditor}
+                  onVerifyReopened={onVerifyReopened}
+                  onMarkManualVerified={onMarkManualVerified}
+                  onCopyText={onCopyText}
+                />
+              )}
 
-            {(activeTool === 'xhs' || activeTool === 'csdn' || activeTool === 'facts' || activeTool === 'ai') && (
-              <DraftAgentPanel
-                section={activeTool}
-                project={project}
-                activePlatform={activePlatform}
-                busyAction={busyAction}
-                lastFeedback={lastFeedback}
-                pageStatuses={pageStatuses}
-                onSelectPlatform={onSelectPlatform}
-                onUpdateDraft={onUpdateDraft}
-                onSaveLocal={onSaveLocal}
-                onRestoreRevision={onRestoreRevision}
-                onGenerateBoth={onGenerateBoth}
-                onRegenerateSingle={onRegenerateSingle}
-                onRewriteParagraph={onRewriteParagraph}
-                onFillPlatform={onFillPlatform}
-                onSavePlatformDraft={onSavePlatformDraft}
-                onOpenPlatformDraftBox={onOpenPlatformDraftBox}
-                onOpenFreshEditor={onOpenFreshEditor}
-                onVerifyReopened={onVerifyReopened}
-                onMarkManualVerified={onMarkManualVerified}
-                onCopyText={onCopyText}
-              />
-            )}
-
-            {activeTool === 'settings' && (
-              <SettingsPanel
-                settings={settings}
-                bootstrap={bootstrap}
-                perfMetrics={perfMetrics}
-                savedNotice={settingsNotice}
-                onChangeSettings={onChangeSettings}
-                onSaveSettings={onSaveSettings}
-                onOpenPath={onOpenPath}
-                onProbeInputEcho={onProbeInputEcho}
-              />
-            )}
+              {activeTool === 'settings' && (
+                <SettingsPanel
+                  settings={settings}
+                  bootstrap={bootstrap}
+                  perfMetrics={perfMetrics}
+                  savedNotice={settingsNotice}
+                  onChangeSettings={onChangeSettings}
+                  onSaveSettings={onSaveSettings}
+                  onOpenPath={onOpenPath}
+                  onProbeInputEcho={onProbeInputEcho}
+                />
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </aside>
   );
 };

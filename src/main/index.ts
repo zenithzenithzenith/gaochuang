@@ -239,16 +239,81 @@ function clampZoom(value: number): number {
   return Math.round(Math.min(2.5, Math.max(0.25, value)) * 100) / 100;
 }
 
-function applyZoom(platform: PlatformId, nextFactor: number): number {
+function applyZoom(
+  platform: PlatformId,
+  nextFactor: number,
+  anchor?: { localX: number; localY: number }
+): number {
   const runtime = platforms.get(platform);
   const clamped = clampZoom(nextFactor);
   if (!runtime || runtime.view.webContents.isDestroyed()) return clamped;
-  runtime.view.webContents.setZoomFactor(clamped);
+  const wc = runtime.view.webContents;
+  const oldZoom = wc.getZoomFactor() || 1;
+  wc.setZoomFactor(clamped);
   runtime.lastStatus = { ...runtime.lastStatus, zoomFactor: clamped };
+
+  if (
+    anchor &&
+    Number.isFinite(anchor.localX) &&
+    Number.isFinite(anchor.localY) &&
+    Math.abs(clamped - oldZoom) >= 0.005
+  ) {
+    const lx = Math.max(0, Math.round(anchor.localX));
+    const ly = Math.max(0, Math.round(anchor.localY));
+    const script = `(() => {
+      try {
+        const lx = ${lx};
+        const ly = ${ly};
+        const oldZ = ${oldZoom};
+        const newZ = ${clamped};
+        const dx = lx * (1 / oldZ - 1 / newZ);
+        const dy = ly * (1 / oldZ - 1 / newZ);
+        const hit = document.elementFromPoint(lx / newZ, ly / newZ);
+        let scroller = null;
+        let el = hit;
+        while (el && el !== document.body && el !== document.documentElement) {
+          const st = getComputedStyle(el);
+          const canY = (st.overflowY === 'auto' || st.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 4;
+          const canX = (st.overflowX === 'auto' || st.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 4;
+          if (canY || canX) { scroller = el; break; }
+          el = el.parentElement;
+        }
+        const target = scroller || document.scrollingElement || document.documentElement;
+        if (target) {
+          target.scrollLeft += dx;
+          target.scrollTop += dy;
+        }
+      } catch {}
+    })();`;
+    wc.executeJavaScript(script).catch(() => null);
+  }
+
   if (uiView && !uiView.webContents.isDestroyed()) {
     uiView.webContents.send('cards:zoom-changed', { platform, zoomFactor: clamped });
   }
   return clamped;
+}
+
+function solveCubicBezier(x1: number, y1: number, x2: number, y2: number, x: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const cx = 3 * x1;
+  const bx = 3 * (x2 - x1) - cx;
+  const ax = 1 - cx - bx;
+  const cy = 3 * y1;
+  const by = 3 * (y2 - y1) - cy;
+  const ay = 1 - cy - by;
+  const sampleX = (u: number) => ((ax * u + bx) * u + cx) * u;
+  const sampleDX = (u: number) => (3 * ax * u + 2 * bx) * u + cx;
+  let u = x;
+  for (let i = 0; i < 6; i++) {
+    const err = sampleX(u) - x;
+    const d = sampleDX(u);
+    if (Math.abs(err) < 1e-5 || Math.abs(d) < 1e-6) break;
+    u -= err / d;
+  }
+  u = Math.min(1, Math.max(0, u));
+  return ((ay * u + by) * u + cy) * u;
 }
 
 function raiseTopmostViews(): void {
@@ -273,16 +338,19 @@ function getDockBackdropGeometry(state: DockState): { x: number; y: number; widt
     ? mainWindow.getContentBounds()
     : { x: 0, y: 0, width: 1520, height: 940 };
   const h = Math.max(420, content.height);
-  const midY = Math.round(h / 2);
+  const surfaceH = Math.max(360, h - TITLEBAR_HEIGHT);
+  const midLocalY = Math.round((surfaceH + TITLEBAR_HEIGHT) / 2) - TITLEBAR_HEIGHT;
 
   if (state === 'hidden') {
-    return { x: 8, y: Math.max(44, midY - 26), width: 5, height: 52, radius: 3 };
+    const localTop = Math.max(8, midLocalY - 26);
+    return { x: 6, y: TITLEBAR_HEIGHT + localTop, width: 5, height: 52, radius: 3 };
   }
   if (state === 'pill') {
-    const pillH = Math.min(372, Math.max(280, h - 96));
-    return { x: 14, y: Math.max(44, Math.round(midY - pillH / 2)), width: 52, height: pillH, radius: 26 };
+    const pillH = Math.min(372, Math.max(280, surfaceH - 60));
+    const localTop = Math.max(8, Math.round(midLocalY - pillH / 2));
+    return { x: 14, y: TITLEBAR_HEIGHT + localTop, width: 52, height: pillH, radius: 26 };
   }
-  return { x: 12, y: 42, width: 392, height: Math.max(360, h - 54), radius: 16 };
+  return { x: 12, y: TITLEBAR_HEIGHT + 6, width: 392, height: Math.max(360, surfaceH - 18), radius: 16 };
 }
 
 function getDockWebViewGeometry(state: DockState): { x: number; y: number; width: number; height: number } {
@@ -290,17 +358,10 @@ function getDockWebViewGeometry(state: DockState): { x: number; y: number; width
     ? mainWindow.getContentBounds()
     : { x: 0, y: 0, width: 1520, height: 940 };
   const h = Math.max(420, content.height);
-  const midY = Math.round(h / 2);
-
-  if (state === 'hidden') {
-    return { x: 0, y: Math.max(40, midY - 44), width: 28, height: 88 };
-  }
-  if (state === 'pill') {
-    const pillH = Math.min(372, Math.max(280, h - 96));
-    const pillTop = Math.max(44, Math.round(midY - pillH / 2));
-    return { x: 0, y: Math.max(TITLEBAR_HEIGHT, pillTop - 18), width: 84, height: pillH + 36 };
-  }
-  return { x: 0, y: TITLEBAR_HEIGHT, width: 416, height: Math.max(360, h - TITLEBAR_HEIGHT) };
+  const surfaceH = Math.max(360, h - TITLEBAR_HEIGHT);
+  // Keep x=0, y=TITLEBAR_HEIGHT, height=surfaceH invariant across ALL states so the droplet NEVER jumps vertically!
+  const width = state === 'hidden' ? 18 : state === 'pill' ? 82 : 416;
+  return { x: 0, y: TITLEBAR_HEIGHT, width, height: surfaceH };
 }
 
 function applyDockGlassSurface(state: DockState): void {
@@ -360,14 +421,23 @@ function animateDockToState(nextState: DockState, instant = false): void {
     return;
   }
 
-  // On expand, switch transparent dockView ONCE upfront so React CSS animates at 60fps with zero relayout thrashing.
-  // On collapse to hidden, keep dockView sized until the 200ms contraction animation completes!
+  // On expand, widen dockView ONCE upfront (x=0, y=36, height invariant -> ZERO pixel jump!).
+  // On collapse to hidden, keep dockView wide until the full liquid deflation settles back into the 5x52 droplet!
   if (nextState !== 'hidden') {
     dockView.setBounds(targetWebView);
     applyDockGlassSurface(nextState);
   } else {
     raiseTopmostViews();
   }
+
+  const durationMs =
+    nextState === 'pill'
+      ? 460
+      : nextState === 'expanded'
+        ? 500
+        : prevState === 'expanded'
+          ? 440
+          : 400;
 
   if (!dockBackdropView) {
     if (nextState === 'hidden') {
@@ -376,7 +446,7 @@ function animateDockToState(nextState: DockState, instant = false): void {
         if (dockView && !dockView.webContents.isDestroyed()) {
           dockView.setBounds(targetWebView);
         }
-      }, 210) as unknown as NodeJS.Timeout;
+      }, durationMs + 20) as unknown as NodeJS.Timeout;
     }
     return;
   }
@@ -395,11 +465,29 @@ function animateDockToState(nextState: DockState, instant = false): void {
         };
 
   const endRect = targetBackdrop;
+  dockBackdropView.setBounds({
+    x: startRect.x,
+    y: startRect.y,
+    width: startRect.width,
+    height: startRect.height
+  });
+  try {
+    dockBackdropView.setBorderRadius(startRect.radius);
+  } catch {}
   dockBackdropView.setVisible(true);
   raiseTopmostViews();
 
-  const durationMs = nextState === 'hidden' ? 200 : nextState === 'expanded' ? 240 : 260;
-  const startedAt = Date.now();
+  // Exact matching CSS cubic-bezier curves so native blur & CSS glass shell swell as ONE single liquid droplet
+  const bezier: [number, number, number, number] =
+    nextState === 'pill'
+      ? [0.28, 1.18, 0.34, 1]
+      : nextState === 'expanded'
+        ? [0.24, 1.06, 0.30, 1]
+        : prevState === 'expanded'
+          ? [0.36, 0, 0.2, 1]
+          : [0.4, 0, 0.2, 1];
+
+  const startedAt = performance.now();
 
   dockAnimTimer = setInterval(() => {
     if (!dockBackdropView || !dockView || dockView.webContents.isDestroyed()) {
@@ -408,17 +496,12 @@ function animateDockToState(nextState: DockState, instant = false): void {
       return;
     }
 
-    const rawT = Math.min(1, (Date.now() - startedAt) / durationMs);
-    const ease =
-      prevState === 'hidden' && nextState === 'pill'
-        ? 1 + 1.12 * Math.pow(rawT - 1, 3) + 0.12 * Math.pow(rawT - 1, 2)
-        : nextState === 'hidden'
-          ? 1 - Math.pow(1 - rawT, 2.4)
-          : 1 - Math.pow(1 - rawT, 3.0);
+    const rawT = Math.min(1, (performance.now() - startedAt) / durationMs);
+    const ease = solveCubicBezier(bezier[0], bezier[1], bezier[2], bezier[3], rawT);
 
     const lerp = (a: number, b: number) => Math.round(a + (b - a) * ease);
-    const width = Math.max(4, lerp(startRect.width, endRect.width));
-    const height = Math.max(36, lerp(startRect.height, endRect.height));
+    const width = Math.max(5, lerp(startRect.width, endRect.width));
+    const height = Math.max(44, lerp(startRect.height, endRect.height));
     const x = Math.max(4, lerp(startRect.x, endRect.x));
     const y = Math.max(TITLEBAR_HEIGHT + 2, lerp(startRect.y, endRect.y));
     const maxSafeRadius = Math.floor(Math.min(width, height) / 2);
@@ -1167,9 +1250,15 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('cards:set-zoom', (_event, payload: { platform: PlatformId; zoomFactor: number }) => ({
-    zoomFactor: applyZoom(payload.platform, payload.zoomFactor)
-  }));
+  ipcMain.handle(
+    'cards:set-zoom',
+    (
+      _event,
+      payload: { platform: PlatformId; zoomFactor: number; anchor?: { localX: number; localY: number } }
+    ) => ({
+      zoomFactor: applyZoom(payload.platform, payload.zoomFactor, payload.anchor)
+    })
+  );
 
   ipcMain.on('cards:focus-webcontents', (_event, platform: PlatformId) => {
     const runtime = platforms.get(platform);

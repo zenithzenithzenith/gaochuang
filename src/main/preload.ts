@@ -39,8 +39,8 @@ const api: GaoChuangApi = {
   navigateCard: (platform: PlatformId, url: string) => ipcRenderer.send('cards:navigate', { platform, url }),
   goBackCard: (platform: PlatformId) => ipcRenderer.send('cards:go-back', platform),
   reloadCard: (platform: PlatformId) => ipcRenderer.send('cards:reload', platform),
-  setCardZoom: (platform: PlatformId, zoomFactor: number) =>
-    ipcRenderer.invoke('cards:set-zoom', { platform, zoomFactor }),
+  setCardZoom: (platform: PlatformId, zoomFactor: number, anchor?: { localX: number; localY: number }) =>
+    ipcRenderer.invoke('cards:set-zoom', { platform, zoomFactor, anchor }),
   focusPlatformCard: (platform: PlatformId) => ipcRenderer.send('cards:focus-webcontents', platform),
   notifyPlatformSelected: (platform: PlatformId) => ipcRenderer.send('cards:platform-selected', platform),
 

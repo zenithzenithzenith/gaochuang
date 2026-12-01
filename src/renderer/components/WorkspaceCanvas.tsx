@@ -120,9 +120,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [camera, setCamera] = useState<CameraState>({ panX: 0, panY: 0, zoom: 1 });
   const [ctrlMode, setCtrlMode] = useState(false);
   const [shiftZoomMode, setShiftZoomMode] = useState(false);
+  const [shiftHoveredPlatform, setShiftHoveredPlatform] = useState<PlatformId | null>(null);
   const [workspaceSize, setWorkspaceSize] = useState({ width: 0, height: 0 });
   const initializedLayoutRef = useRef(false);
-  const shiftAnchorRef = useRef<{ anchorX: number; anchorY: number; lastX: number; lastY: number } | null>(null);
 
   const cardsRef = useRef(cards);
   cardsRef.current = cards;
@@ -263,8 +263,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     };
   }, []);
 
-  // Zoom camera anchored smoothly at cursor position (clientX, clientY)
-  const applyCameraZoomFactorAt = useCallback((clientX: number, clientY: number, zoomFactor: number, extraPanX = 0) => {
+  // Zoom overall canvas camera anchored smoothly at cursor position (Ctrl + Wheel)
+  const applyCameraWheel = useCallback((clientX: number, clientY: number, deltaX: number, deltaY: number) => {
     const el = canvasRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -272,10 +272,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const cy = clientY - rect.top;
 
     setCamera((prev) => {
+      const zoomFactor = Math.exp(-deltaY * 0.0014);
       const nextZoom = Math.round(clamp(prev.zoom * zoomFactor, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM) * 1000) / 1000;
       const worldX = (cx - prev.panX) / prev.zoom;
       const worldY = (cy - prev.panY) / prev.zoom;
-      const nextPanX = cx - worldX * nextZoom + extraPanX;
+      const nextPanX = cx - worldX * nextZoom - deltaX * 0.85;
       const nextPanY = cy - worldY * nextZoom;
       return {
         panX: Math.round(nextPanX * 10) / 10,
@@ -285,40 +286,55 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     });
   }, []);
 
-  const applyCameraWheel = useCallback(
-    (clientX: number, clientY: number, deltaX: number, deltaY: number, isShiftZoom = false) => {
-      if (isShiftZoom) {
-        // On Windows/Chromium, Shift + vertical wheel maps to deltaX; handle both smoothly
-        const primaryDelta = Math.abs(deltaY) >= Math.abs(deltaX) ? deltaY : deltaX;
-        const zoomFactor = Math.exp(-primaryDelta * 0.0016);
-        applyCameraZoomFactorAt(clientX, clientY, zoomFactor, 0);
+  // Hit-test topmost non-collapsed work page card containing (clientX, clientY)
+  const findHoveredCardAt = useCallback((clientX: number, clientY: number) => {
+    const sorted = [...cardsRef.current].sort((a, b) => b.zOrder - a.zOrder);
+    for (const card of sorted) {
+      if (card.collapsed) continue;
+      const slot = bodySlotRefs.current[card.platform];
+      if (!slot) continue;
+      const rect = slot.getBoundingClientRect();
+      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+        return {
+          card,
+          localX: clientX - rect.left,
+          localY: clientY - rect.top
+        };
+      }
+    }
+    return null;
+  }, []);
+
+  // Shift long-press + Wheel over a work page card: zoom ONLY that page's internal webpage layout centered at cursor
+  const applyHoveredCardWheelZoom = useCallback(
+    (clientX: number, clientY: number, deltaX: number, deltaY: number) => {
+      const hit = findHoveredCardAt(clientX, clientY);
+      if (!hit) {
+        setShiftHoveredPlatform(null);
         return;
       }
-      const zoomFactor = Math.exp(-deltaY * 0.0014);
-      applyCameraZoomFactorAt(clientX, clientY, zoomFactor, -deltaX * 0.85);
-    },
-    [applyCameraZoomFactorAt]
-  );
 
-  const applyShiftHoverSlide = useCallback(
-    (clientX: number, clientY: number) => {
-      const anchor = shiftAnchorRef.current;
-      if (!anchor) {
-        shiftAnchorRef.current = { anchorX: clientX, anchorY: clientY, lastX: clientX, lastY: clientY };
-        return;
-      }
-      const dx = clientX - anchor.lastX;
-      const dy = clientY - anchor.lastY;
-      anchor.lastX = clientX;
-      anchor.lastY = clientY;
+      setShiftHoveredPlatform(hit.card.platform);
+      // Windows/Chromium maps Shift + vertical wheel into deltaX; support both vertical & horizontal wheel seamlessly
+      const primaryDelta = Math.abs(deltaY) >= Math.abs(deltaX) ? deltaY : deltaX;
+      if (Math.abs(primaryDelta) < 0.5) return;
 
-      // Slide right or up to zoom in, left or down to zoom out, anchored at the initial hover spot
-      const delta = dx - dy;
-      if (Math.abs(delta) < 0.5) return;
-      const zoomFactor = Math.exp(delta * 0.0042);
-      applyCameraZoomFactorAt(anchor.anchorX, anchor.anchorY, zoomFactor, 0);
+      const zoomFactor = Math.exp(-primaryDelta * 0.0016);
+      const nextUserZoom = Math.round(clamp(hit.card.userZoom * zoomFactor, 0.5, 2.0) * 100) / 100;
+      if (Math.abs(nextUserZoom - hit.card.userZoom) < 0.005) return;
+
+      const combinedZoom = Math.round(clamp(nextUserZoom * cameraRef.current.zoom, 0.25, 2.5) * 100) / 100;
+      lastAppliedZoomRef.current[hit.card.platform] = combinedZoom;
+      void window.gaoChuangApi.setCardZoom(hit.card.platform, combinedZoom, {
+        localX: hit.localX,
+        localY: hit.localY
+      });
+
+      setCards((prev) =>
+        prev.map((c) => (c.platform === hit.card.platform ? { ...c, userZoom: nextUserZoom } : c))
+      );
     },
-    [applyCameraZoomFactorAt]
+    [findHoveredCardAt]
   );
 
   const applyInteractionPoint = useCallback((clientX: number, clientY: number) => {
@@ -407,7 +423,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
   }, []);
 
-  // Subscribe to global Ctrl camera mode, Shift long-press hover zoom & shield pointer/wheel events
+  // Subscribe to global Ctrl camera mode, Shift long-press hovered-page wheel zoom & shield pointer/wheel events
   useEffect(() => {
     const offCtrl = window.gaoChuangApi.onCtrlModeChanged((active) => {
       setCtrlMode(active);
@@ -419,13 +435,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const offShiftZoom = window.gaoChuangApi.onShiftZoomModeChanged((active) => {
       setShiftZoomMode(active);
       if (!active) {
-        shiftAnchorRef.current = null;
+        setShiftHoveredPlatform(null);
       }
     });
 
     const onMouseMove = (e: MouseEvent) => {
       if (shiftZoomModeRef.current && !interactionRef.current) {
-        applyShiftHoverSlide(e.clientX, e.clientY);
+        const hit = findHoveredCardAt(e.clientX, e.clientY);
+        setShiftHoveredPlatform(hit ? hit.card.platform : null);
         return;
       }
       if (!interactionRef.current) return;
@@ -443,16 +460,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const offShield = window.gaoChuangApi.onShieldPointer((ev: ShieldPointerEvent) => {
       if (ev.type === 'wheel') {
         if (shiftZoomModeRef.current) {
-          shiftAnchorRef.current = {
-            anchorX: ev.contentX,
-            anchorY: ev.contentY,
-            lastX: ev.contentX,
-            lastY: ev.contentY
-          };
-          applyCameraWheel(ev.contentX, ev.contentY, ev.deltaX || 0, ev.deltaY || 0, true);
+          applyHoveredCardWheelZoom(ev.contentX, ev.contentY, ev.deltaX || 0, ev.deltaY || 0);
           return;
         }
-        applyCameraWheel(ev.contentX, ev.contentY, ev.deltaX || 0, ev.deltaY || 0, false);
+        if (ctrlModeRef.current) {
+          applyCameraWheel(ev.contentX, ev.contentY, ev.deltaX || 0, ev.deltaY || 0);
+        }
         return;
       }
 
@@ -482,7 +495,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       if (ev.type === 'move') {
         if (shiftZoomModeRef.current && !interactionRef.current) {
-          applyShiftHoverSlide(ev.contentX, ev.contentY);
+          // Track which work page is hovered for HUD feedback; NEVER zoom on pointer movement!
+          const hit = findHoveredCardAt(ev.contentX, ev.contentY);
+          setShiftHoveredPlatform(hit ? hit.card.platform : null);
           return;
         }
         if (!interactionRef.current) return;
@@ -501,7 +516,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [applyCameraWheel, applyInteractionPoint, applyShiftHoverSlide, endInteraction]);
+  }, [applyCameraWheel, applyHoveredCardWheelZoom, applyInteractionPoint, endInteraction, findHoveredCardAt]);
 
   const startCardInteraction = (
     e: React.MouseEvent,
@@ -563,11 +578,17 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   };
 
   const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    const isShift = e.shiftKey || shiftZoomModeRef.current;
     const isCtrl = e.ctrlKey || ctrlModeRef.current;
-    if (!isCtrl && !isShift) return;
-    e.preventDefault();
-    applyCameraWheel(e.clientX, e.clientY, e.deltaX, e.deltaY, isShift && !isCtrl);
+    const isShift = e.shiftKey || shiftZoomModeRef.current;
+    if (isCtrl) {
+      e.preventDefault();
+      applyCameraWheel(e.clientX, e.clientY, e.deltaX, e.deltaY);
+      return;
+    }
+    if (isShift) {
+      e.preventDefault();
+      applyHoveredCardWheelZoom(e.clientX, e.clientY, e.deltaX, e.deltaY);
+    }
   };
 
   const adjustCardUserZoom = (platform: PlatformId, nextUserZoom: number) => {
@@ -749,11 +770,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             type="button"
             className="camera-hud-pill"
             onClick={() => setCamera({ panX: 0, panY: 0, zoom: 1 })}
-            title="按住 Ctrl 拖拽平移/滚轮缩放，长按 Shift 悬停滑动鼠标或滚轮以鼠标为中心缩放；点击复位 100%"
+            title="按住 Ctrl 拖拽平移/滚轮缩放整体画布；长按 Shift 悬停工作页滚轮以鼠标为中心缩放该页排版"
           >
-            {shiftZoomMode ? 'Shift 缩放中 · ' : ctrlMode ? '视角控制中 · ' : ''}
-            {Math.round(camera.zoom * 100)}%
-            {cameraModified ? ' · 复位' : ''}
+            {shiftZoomMode
+              ? (() => {
+                  const targetCard = shiftHoveredPlatform
+                    ? cards.find((c) => c.platform === shiftHoveredPlatform)
+                    : null;
+                  if (targetCard) {
+                    return `Shift 排版缩放 · ${targetCard.displayName} ${Math.round(targetCard.userZoom * 100)}%`;
+                  }
+                  return 'Shift 排版缩放 · 悬停工作页滚轮';
+                })()
+              : `${ctrlMode ? '视角控制中 · ' : ''}${Math.round(camera.zoom * 100)}%${cameraModified ? ' · 复位' : ''}`}
           </button>
         )}
       </div>

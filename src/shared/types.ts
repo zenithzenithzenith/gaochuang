@@ -236,7 +236,11 @@ export interface GaoChuangApi {
   navigateCard: (platform: PlatformId, url: string) => void;
   goBackCard: (platform: PlatformId) => void;
   reloadCard: (platform: PlatformId) => void;
-  setCardZoom: (platform: PlatformId, zoomFactor: number) => Promise<{ zoomFactor: number }>;
+  setCardZoom: (
+    platform: PlatformId,
+    zoomFactor: number,
+    anchor?: { localX: number; localY: number }
+  ) => Promise<{ zoomFactor: number }>;
   focusPlatformCard: (platform: PlatformId) => void;
   notifyPlatformSelected: (platform: PlatformId) => void;
 
