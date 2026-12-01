@@ -1,0 +1,847 @@
+import type {
+  AgentGenerationResult,
+  AgentSettings,
+  GenerateDualRequest,
+  PlatformDraft,
+  PlatformId,
+  ReleaseMaterial,
+  RewriteParagraphRequest
+} from '../shared/types';
+import { extractMaterialFacts, runFactCheck } from '../shared/fact-check';
+
+const LOCAL_MODEL_LABEL = '本地结构化生成器（未连接外部大模型）';
+const LLM_TIMEOUT_MS = 45_000;
+
+interface ParsedMaterial {
+  title: string;
+  highlights: string[];
+  versions: string[];
+  commands: string[];
+  constraints: string[];
+  imageNames: string[];
+}
+
+interface LlmDraftPayload {
+  title?: unknown;
+  body?: unknown;
+  topics?: unknown;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function normalizeXhsTitle(rawTitle: string, fallbackTitle: string): string {
+  const cleaned = rawTitle.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const base = cleaned || fallbackTitle.replace(/[\r\n]+/g, ' ').trim() || '版本更新速览';
+  const chars = Array.from(base);
+  if (chars.length <= 20) {
+    return base;
+  }
+  return chars.slice(0, 20).join('').trim();
+}
+
+function normalizeTopics(rawTopics: unknown, fallbackTopics: string[], maxCount: number): string[] {
+  if (!Array.isArray(rawTopics)) {
+    return fallbackTopics.slice(0, maxCount);
+  }
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawTopics) {
+    if (typeof item !== 'string') continue;
+    const topic = item.replace(/[\r\n]+/g, '').replace(/^#/, '').trim();
+    if (!topic) continue;
+    const key = topic.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(topic);
+    if (cleaned.length >= maxCount) break;
+  }
+  return cleaned.length > 0 ? cleaned : fallbackTopics.slice(0, maxCount);
+}
+
+function extractMaterialTitle(material: ReleaseMaterial): string {
+  if (material.title.trim()) {
+    return material.title.trim();
+  }
+  for (const line of material.content.split(/\r?\n/)) {
+    const match = line.match(/^\s*#\s+(.+)$/);
+    if (match?.[1]?.trim()) {
+      return match[1].trim();
+    }
+  }
+  return '版本更新说明';
+}
+
+function parseMaterial(material: ReleaseMaterial): ParsedMaterial {
+  const facts = extractMaterialFacts(material.content);
+  const title = extractMaterialTitle(material);
+  const withoutCode = material.content.replace(/```[\s\S]*?```/g, '\n');
+
+  const highlights: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rawLine of withoutCode.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const bulletMatch = trimmed.match(/^(?:[-*+]|\d+[.)])\s+(.+)$/);
+    const candidate = (bulletMatch?.[1] ?? trimmed).trim();
+    if (candidate.length < 6 || candidate.length > 160) continue;
+    if (/^[^。；;!?！？]{1,12}[：:]$/.test(candidate)) continue;
+    // Avoid duplicating pure constraint lines in highlights if we already have them in constraints
+    const isConstraint = facts.constraints.some(
+      (c) => candidate.includes(c) || c.includes(candidate)
+    );
+    if (isConstraint) continue;
+
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    highlights.push(candidate);
+    if (highlights.length >= 6) break;
+  }
+
+  return {
+    title,
+    highlights,
+    versions: facts.versions,
+    commands: facts.commands,
+    constraints: facts.constraints,
+    imageNames: material.images.map((img) => img.name).filter(Boolean)
+  };
+}
+
+function buildXhsTopics(parsed: ParsedMaterial, content: string): string[] {
+  const pool = ['效率工具', '独立开发', '桌面应用', '创作工作台', '版本更新'];
+  const extras: string[] = [];
+  if (/electron/i.test(content)) extras.push('Electron');
+  if (/小红书/.test(content)) extras.push('小红书运营');
+  if (/csdn/i.test(content)) extras.push('CSDN');
+  if (/windows/i.test(content)) extras.push('Windows工具');
+
+  const combined = [...extras, ...pool];
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const t of combined) {
+    const k = t.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    deduped.push(t);
+    if (deduped.length >= 5) break;
+  }
+  return deduped;
+}
+
+function buildCsdnTopics(content: string): string[] {
+  const topics = ['桌面应用', '效率工具', '版本发布'];
+  if (/electron/i.test(content)) topics.unshift('Electron');
+  if (/windows/i.test(content)) topics.push('Windows');
+  if (/markdown|csdn/i.test(content)) topics.push('技术写作');
+  return topics.slice(0, 6);
+}
+
+function buildLocalXhsDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string
+): PlatformDraft {
+  const primaryVersion = parsed.versions[0] ?? '';
+  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const rawXhsTitle = primaryVersion
+    ? `${cleanTitle.replace(primaryVersion, '').trim().slice(0, 10)} ${primaryVersion} 实测`.trim()
+    : cleanTitle;
+  const title = normalizeXhsTitle(rawXhsTitle, '新版本实测分享');
+
+  const paragraphs: string[] = [];
+  const versionLine =
+    parsed.versions.length > 0
+      ? `这次整理了 ${parsed.title}（涉及 ${parsed.versions.join('、')}），把重点体验和避坑点一次性说清楚。`
+      : `这次整理了 ${parsed.title} 的核心更新和实操要点，分享给一起做内容同步的朋友。`;
+  paragraphs.push(versionLine);
+
+  if (parsed.highlights.length > 0) {
+    const topHighlights = parsed.highlights.slice(0, 4).map((h) => `• ${h}`).join('\n');
+    paragraphs.push(`实测最好用的几个点：\n${topHighlights}`);
+  }
+
+  if (parsed.commands.length > 0) {
+    const cmdLine = parsed.commands.slice(0, 3).map((c) => `\`${c}\``).join('、');
+    paragraphs.push(`常用启动/构建命令也留在这里方便自查：${cmdLine}。`);
+  }
+
+  if (parsed.constraints.length > 0) {
+    const constraintLines = parsed.constraints.slice(0, 5).map((c) => `- ${c}`).join('\n');
+    paragraphs.push(`使用前先看清这几条限制，免得踩坑：\n${constraintLines}`);
+  }
+
+  if (parsed.imageNames.length > 0) {
+    paragraphs.push(`配图建议按顺序放：${parsed.imageNames.join('、')}，方便对照界面核对。`);
+  }
+
+  if (instruction?.trim()) {
+    paragraphs.push(`补充说明：${instruction.trim()}`);
+  }
+
+  return {
+    platform: 'xhs',
+    title,
+    body: paragraphs.join('\n\n'),
+    topics: buildXhsTopics(parsed, material.content),
+    imageIds: material.images.map((img) => img.id),
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
+function buildLocalCsdnDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string
+): PlatformDraft {
+  const title = parsed.title.includes('发布') || parsed.title.includes('指南')
+    ? parsed.title
+    : `${parsed.title}：功能解析与实操说明`;
+
+  const sections: string[] = [];
+  sections.push(`# ${title}`);
+
+  if (instruction?.trim()) {
+    sections.push(`> 写作要求：${instruction.trim()}`);
+  }
+
+  sections.push('## 版本亮点');
+  if (parsed.highlights.length > 0) {
+    sections.push(parsed.highlights.map((h) => `- ${h}`).join('\n'));
+  } else {
+    sections.push(`- 围绕 ${parsed.title} 完成核心流程整理与草稿验证。`);
+  }
+
+  sections.push('## 环境与前提');
+  if (parsed.versions.length > 0) {
+    sections.push(`- 涉及版本与运行环境：${parsed.versions.join(' / ')}`);
+  } else {
+    sections.push('- 请确认本地运行环境与基础依赖已就绪。');
+  }
+
+  if (parsed.commands.length > 0) {
+    sections.push('## 实操命令');
+    sections.push(['```bash', ...parsed.commands, '```'].join('\n'));
+  }
+
+  sections.push('## 配图与核对位置');
+  if (parsed.imageNames.length > 0) {
+    sections.push(
+      parsed.imageNames
+        .map((name, idx) => `- 图 ${idx + 1}：\`${name}\`（建议插在对应步骤或草稿核对段落下方）`)
+        .join('\n')
+    );
+  } else {
+    sections.push('- 可在双页工作台与草稿箱重开确认阶段分别补充截图。');
+  }
+
+  sections.push('## 注意事项与已知限制');
+  if (parsed.constraints.length > 0) {
+    sections.push(parsed.constraints.map((c) => `- ${c}`).join('\n'));
+  } else {
+    sections.push('- 建议先在草稿箱完成最终预览与人工核对后再决定是否发布。');
+  }
+
+  return {
+    platform: 'csdn',
+    title,
+    body: sections.join('\n\n'),
+    topics: buildCsdnTopics(material.content),
+    imageIds: material.images.map((img) => img.id),
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
+function splitParagraphs(body: string): { paragraphs: string[]; separator: string } {
+  const normalized = body.replace(/\r\n/g, '\n');
+  const blockParagraphs = normalized
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (blockParagraphs.length > 1) {
+    return { paragraphs: blockParagraphs, separator: '\n\n' };
+  }
+
+  const lineParagraphs = normalized
+    .split('\n')
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  return {
+    paragraphs: lineParagraphs.length > 0 ? lineParagraphs : [normalized.trim()].filter(Boolean),
+    separator: lineParagraphs.length > 1 ? '\n' : '\n\n'
+  };
+}
+
+function rewriteParagraphLocally(
+  originalParagraph: string,
+  platform: PlatformId,
+  instruction: string,
+  parsed: ParsedMaterial
+): string {
+  const instr = instruction.trim();
+  let updated = originalParagraph.trim();
+
+  if (/精简|简短|缩短/.test(instr)) {
+    const sentences = updated.split(/[。！？\n]+/).map((s) => s.trim()).filter(Boolean);
+    updated = sentences.slice(0, Math.max(1, Math.ceil(sentences.length / 2))).join('。');
+    if (updated && !/[。！？]$/.test(updated)) {
+      updated += '。';
+    }
+  }
+
+  if (/口语|自然|小红书/.test(instr) || platform === 'xhs') {
+    updated = updated.replace(/^[-*]\s+/, '');
+  }
+
+  if (/命令|代码|指令/.test(instr) && parsed.commands.length > 0) {
+    const missingCmds = parsed.commands.filter((c) => !updated.includes(c));
+    if (missingCmds.length > 0) {
+      updated = `${updated}\n参考命令：${missingCmds.map((c) => `\`${c}\``).join('、')}`;
+    }
+  }
+
+  if (/限制|注意|前提|版本/.test(instr)) {
+    const missingVersions = parsed.versions.filter((v) => !updated.includes(v));
+    if (missingVersions.length > 0) {
+      updated = `${updated}（环境版本：${missingVersions.join('、')}）`;
+    }
+  }
+
+  // Ensure the paragraph reflects the instruction even when no specific rule matched
+  if (updated === originalParagraph.trim()) {
+    updated = `${updated}（已按「${instr}」优化表述）`;
+  }
+
+  return updated;
+}
+
+function parseJsonFromModelText(rawText: string): Record<string, unknown> {
+  const trimmed = rawText.trim();
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch?.[1]?.trim() ?? trimmed;
+
+  try {
+    const parsed: unknown = JSON.parse(candidate);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      const sliced = candidate.slice(firstBrace, lastBrace + 1);
+      const parsed: unknown = JSON.parse(sliced);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    }
+  }
+
+  throw new Error('模型返回内容不是合法的 JSON 对象');
+}
+
+async function callOpenAiCompatible(
+  settings: AgentSettings,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string> {
+  const baseUrl = (settings.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const model = settings.model.trim() || 'gpt-4o-mini';
+
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${settings.apiKey.trim()}`
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.4,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt }
+      ]
+    }),
+    signal: AbortSignal.timeout(LLM_TIMEOUT_MS)
+  });
+
+  if (!response.ok) {
+    const errBody = await response.text().catch(() => '');
+    throw new Error(`OpenAI-compatible 接口返回 HTTP ${response.status}${errBody ? `: ${errBody.slice(0, 200)}` : ''}`);
+  }
+
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const content = data.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) {
+    throw new Error('OpenAI-compatible 接口未返回有效文本内容');
+  }
+  return content;
+}
+
+async function callGemini(
+  settings: AgentSettings,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string> {
+  const model = settings.model.trim() || 'gemini-2.5-flash';
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': settings.apiKey.trim()
+    },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: systemPrompt }]
+      },
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: userPrompt }]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.4,
+        responseMimeType: 'application/json'
+      }
+    }),
+    signal: AbortSignal.timeout(LLM_TIMEOUT_MS)
+  });
+
+  if (!response.ok) {
+    const errBody = await response.text().catch(() => '');
+    throw new Error(`Gemini 接口返回 HTTP ${response.status}${errBody ? `: ${errBody.slice(0, 200)}` : ''}`);
+  }
+
+  const data = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const text = data.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text ?? '')
+    .join('')
+    .trim();
+
+  if (!text) {
+    throw new Error('Gemini 接口未返回有效文本内容');
+  }
+  return text;
+}
+
+async function invokeLlm(
+  settings: AgentSettings,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string> {
+  if (settings.provider === 'gemini') {
+    return callGemini(settings, systemPrompt, userPrompt);
+  }
+  return callOpenAiCompatible(settings, systemPrompt, userPrompt);
+}
+
+function shouldUseLlm(settings: AgentSettings): boolean {
+  return settings.mode !== 'structured-local' && settings.apiKey.trim().length > 0;
+}
+
+function applyLlmDraftPayload(
+  platform: PlatformId,
+  payload: LlmDraftPayload,
+  material: ReleaseMaterial,
+  fallbackDraft: PlatformDraft,
+  modelLabel: string
+): PlatformDraft {
+  const rawTitle = typeof payload.title === 'string' && payload.title.trim()
+    ? payload.title.trim()
+    : fallbackDraft.title;
+  const body = typeof payload.body === 'string' && payload.body.trim()
+    ? payload.body.trim()
+    : fallbackDraft.body;
+
+  const title = platform === 'xhs'
+    ? normalizeXhsTitle(rawTitle, fallbackDraft.title)
+    : rawTitle.replace(/[\r\n]+/g, ' ').trim();
+
+  const topics = normalizeTopics(
+    payload.topics,
+    fallbackDraft.topics,
+    platform === 'xhs' ? 6 : 8
+  );
+
+  return {
+    platform,
+    title,
+    body,
+    topics,
+    imageIds:
+      fallbackDraft.imageIds.length > 0
+        ? fallbackDraft.imageIds
+        : material.images.map((img) => img.id),
+    updatedAt: nowIso(),
+    generatedBy: 'llm',
+    modelLabel
+  };
+}
+
+function generateLocalResult(
+  req: GenerateDualRequest,
+  notice?: string
+): AgentGenerationResult {
+  const parsed = parseMaterial(req.material);
+  const nextXhs =
+    req.target === 'both' || req.target === 'xhs'
+      ? buildLocalXhsDraft(req.material, parsed, req.instruction)
+      : undefined;
+  const nextCsdn =
+    req.target === 'both' || req.target === 'csdn'
+      ? buildLocalCsdnDraft(req.material, parsed, req.instruction)
+      : undefined;
+
+  const factCheck = runFactCheck(
+    req.material.content,
+    nextXhs ?? req.currentDrafts.xhs,
+    nextCsdn ?? req.currentDrafts.csdn
+  );
+
+  return {
+    ok: true,
+    modeUsed: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL,
+    ...(notice ? { notice } : {}),
+    ...(nextXhs ? { xhs: nextXhs } : {}),
+    ...(nextCsdn ? { csdn: nextCsdn } : {}),
+    factCheck
+  };
+}
+
+export async function generatePlatformDrafts(
+  req: GenerateDualRequest,
+  settings: AgentSettings
+): Promise<AgentGenerationResult> {
+  if (!shouldUseLlm(settings)) {
+    return generateLocalResult(req);
+  }
+
+  const parsed = parseMaterial(req.material);
+  const modelLabel = settings.model.trim() || settings.provider;
+  const systemPrompt = [
+    '你是「稿窗」桌面创作助手，只负责根据用户提供的素材生成或改写平台草稿，不接触任何账号或发布操作。',
+    '请严格输出合法 JSON，不要输出多余解释。',
+    '要求：保留素材中的关键版本号、命令行指令与限制条件；小红书标题必须为单行且不超过 20 个字符，话题 4-6 个；CSDN 使用规范 Markdown 结构。'
+  ].join('\n');
+
+  const targetDesc =
+    req.target === 'both'
+      ? '同时输出 "xhs" 和 "csdn" 两个字段'
+      : req.target === 'xhs'
+        ? '仅输出 "xhs" 字段'
+        : '仅输出 "csdn" 字段';
+
+  const userPrompt = JSON.stringify(
+    {
+      task: targetDesc,
+      instruction: req.instruction ?? '',
+      materialTitle: req.material.title,
+      materialContent: req.material.content,
+      imageNames: req.material.images.map((img) => img.name),
+      outputSchema: {
+        ...(req.target === 'both' || req.target === 'xhs'
+          ? { xhs: { title: 'string (<=20 chars, single line)', body: 'string', topics: ['string'] } }
+          : {}),
+        ...(req.target === 'both' || req.target === 'csdn'
+          ? { csdn: { title: 'string', body: 'string (markdown)', topics: ['string'] } }
+          : {})
+      }
+    },
+    null,
+    2
+  );
+
+  try {
+    const rawResponse = await invokeLlm(settings, systemPrompt, userPrompt);
+    const json = parseJsonFromModelText(rawResponse);
+
+    let nextXhs: PlatformDraft | undefined;
+    let nextCsdn: PlatformDraft | undefined;
+
+    if (req.target === 'both' || req.target === 'xhs') {
+      const xhsPayload = json.xhs;
+      if (!xhsPayload || typeof xhsPayload !== 'object' || Array.isArray(xhsPayload)) {
+        throw new Error('模型返回的 JSON 缺少 xhs 字段');
+      }
+      const fallbackXhs = buildLocalXhsDraft(req.material, parsed, req.instruction);
+      nextXhs = applyLlmDraftPayload(
+        'xhs',
+        xhsPayload as LlmDraftPayload,
+        req.material,
+        fallbackXhs,
+        modelLabel
+      );
+    }
+
+    if (req.target === 'both' || req.target === 'csdn') {
+      const csdnPayload = json.csdn;
+      if (!csdnPayload || typeof csdnPayload !== 'object' || Array.isArray(csdnPayload)) {
+        throw new Error('模型返回的 JSON 缺少 csdn 字段');
+      }
+      const fallbackCsdn = buildLocalCsdnDraft(req.material, parsed, req.instruction);
+      nextCsdn = applyLlmDraftPayload(
+        'csdn',
+        csdnPayload as LlmDraftPayload,
+        req.material,
+        fallbackCsdn,
+        modelLabel
+      );
+    }
+
+    const factCheck = runFactCheck(
+      req.material.content,
+      nextXhs ?? req.currentDrafts.xhs,
+      nextCsdn ?? req.currentDrafts.csdn
+    );
+
+    return {
+      ok: true,
+      modeUsed: 'llm',
+      modelLabel,
+      ...(nextXhs ? { xhs: nextXhs } : {}),
+      ...(nextCsdn ? { csdn: nextCsdn } : {}),
+      factCheck
+    };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    if (settings.mode === 'auto') {
+      return generateLocalResult(
+        req,
+        `外部大模型调用失败（${reason}），已自动降级为本地结构化生成器。`
+      );
+    }
+
+    return {
+      ok: false,
+      modeUsed: 'llm',
+      modelLabel,
+      factCheck: runFactCheck(
+        req.material.content,
+        req.currentDrafts.xhs,
+        req.currentDrafts.csdn
+      ),
+      error: `外部大模型生成失败：${reason}`
+    };
+  }
+}
+
+function emptyDraftFor(platform: PlatformId): PlatformDraft {
+  return {
+    platform,
+    title: '',
+    body: '',
+    topics: [],
+    imageIds: [],
+    updatedAt: null,
+    generatedBy: 'manual',
+    modelLabel: ''
+  };
+}
+
+function buildFactCheckForSinglePlatform(
+  materialContent: string,
+  platform: PlatformId,
+  draft: PlatformDraft
+) {
+  return platform === 'xhs'
+    ? runFactCheck(materialContent, draft, emptyDraftFor('csdn'))
+    : runFactCheck(materialContent, emptyDraftFor('xhs'), draft);
+}
+
+function rewriteLocalResult(
+  req: RewriteParagraphRequest,
+  notice?: string
+): AgentGenerationResult {
+  const parsed = parseMaterial(req.material);
+
+  if (req.paragraphIndex === null) {
+    const regenerated =
+      req.platform === 'xhs'
+        ? buildLocalXhsDraft(req.material, parsed, req.instruction)
+        : buildLocalCsdnDraft(req.material, parsed, req.instruction);
+
+    const updatedDraft: PlatformDraft = {
+      ...regenerated,
+      imageIds:
+        req.material.images.length > 0
+          ? req.material.images.map((img) => img.id)
+          : req.draft.imageIds
+    };
+
+    return {
+      ok: true,
+      modeUsed: 'structured-local',
+      modelLabel: LOCAL_MODEL_LABEL,
+      ...(notice ? { notice } : {}),
+      ...(req.platform === 'xhs' ? { xhs: updatedDraft } : { csdn: updatedDraft }),
+      factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, updatedDraft)
+    };
+  }
+
+  const { paragraphs, separator } = splitParagraphs(req.draft.body);
+  if (req.paragraphIndex < 0 || req.paragraphIndex >= paragraphs.length) {
+    return {
+      ok: false,
+      modeUsed: 'structured-local',
+      modelLabel: LOCAL_MODEL_LABEL,
+      factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, req.draft),
+      error: `段落索引 ${req.paragraphIndex} 超出范围（当前共 ${paragraphs.length} 个非空段落）`
+    };
+  }
+
+  const nextParagraphs = paragraphs.map((p, idx) =>
+    idx === req.paragraphIndex
+      ? rewriteParagraphLocally(p, req.platform, req.instruction, parsed)
+      : p
+  );
+
+  const updatedDraft: PlatformDraft = {
+    ...req.draft,
+    title:
+      req.platform === 'xhs'
+        ? normalizeXhsTitle(req.draft.title, '版本更新速览')
+        : req.draft.title,
+    body: nextParagraphs.join(separator),
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+
+  return {
+    ok: true,
+    modeUsed: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL,
+    ...(notice ? { notice } : {}),
+    ...(req.platform === 'xhs' ? { xhs: updatedDraft } : { csdn: updatedDraft }),
+    factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, updatedDraft)
+  };
+}
+
+export async function rewritePlatformDraft(
+  req: RewriteParagraphRequest,
+  settings: AgentSettings
+): Promise<AgentGenerationResult> {
+  if (!shouldUseLlm(settings)) {
+    return rewriteLocalResult(req);
+  }
+
+  const modelLabel = settings.model.trim() || settings.provider;
+  const { paragraphs, separator } = splitParagraphs(req.draft.body);
+
+  if (
+    req.paragraphIndex !== null &&
+    (req.paragraphIndex < 0 || req.paragraphIndex >= paragraphs.length)
+  ) {
+    return {
+      ok: false,
+      modeUsed: 'llm',
+      modelLabel,
+      factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, req.draft),
+      error: `段落索引 ${req.paragraphIndex} 超出范围（当前共 ${paragraphs.length} 个非空段落）`
+    };
+  }
+
+  const systemPrompt = [
+    '你是「稿窗」桌面创作改写助手，只负责根据指令改写用户选中的草稿或段落。',
+    '请严格输出合法 JSON，不要输出多余解释。',
+    '要求：忠实保留素材中的版本号、命令行与限制条件，不得编造不存在的功能。'
+  ].join('\n');
+
+  const isParagraphMode = req.paragraphIndex !== null;
+  const targetParagraph = isParagraphMode ? paragraphs[req.paragraphIndex as number] : undefined;
+
+  const userPrompt = JSON.stringify(
+    {
+      platform: req.platform,
+      mode: isParagraphMode ? 'single-paragraph' : 'full-draft',
+      instruction: req.instruction,
+      materialContent: req.material.content,
+      currentTitle: req.draft.title,
+      ...(isParagraphMode
+        ? { targetParagraph }
+        : { currentBody: req.draft.body, currentTopics: req.draft.topics }),
+      outputSchema: isParagraphMode
+        ? { paragraph: 'string (rewritten paragraph only)' }
+        : { title: 'string', body: 'string', topics: ['string'] }
+    },
+    null,
+    2
+  );
+
+  try {
+    const rawResponse = await invokeLlm(settings, systemPrompt, userPrompt);
+    const json = parseJsonFromModelText(rawResponse);
+
+    let updatedDraft: PlatformDraft;
+
+    if (isParagraphMode) {
+      const rewritten = json.paragraph;
+      if (typeof rewritten !== 'string' || !rewritten.trim()) {
+        throw new Error('模型返回的 JSON 缺少有效的 paragraph 字段');
+      }
+      const nextParagraphs = paragraphs.map((p, idx) =>
+        idx === req.paragraphIndex ? rewritten.trim() : p
+      );
+      updatedDraft = {
+        ...req.draft,
+        title:
+          req.platform === 'xhs'
+            ? normalizeXhsTitle(req.draft.title, '版本更新速览')
+            : req.draft.title,
+        body: nextParagraphs.join(separator),
+        updatedAt: nowIso(),
+        generatedBy: 'llm',
+        modelLabel
+      };
+    } else {
+      updatedDraft = applyLlmDraftPayload(
+        req.platform,
+        json as LlmDraftPayload,
+        req.material,
+        req.draft,
+        modelLabel
+      );
+    }
+
+    return {
+      ok: true,
+      modeUsed: 'llm',
+      modelLabel,
+      ...(req.platform === 'xhs' ? { xhs: updatedDraft } : { csdn: updatedDraft }),
+      factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, updatedDraft)
+    };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    if (settings.mode === 'auto') {
+      return rewriteLocalResult(
+        req,
+        `外部大模型改写失败（${reason}），已自动降级为本地结构化生成器。`
+      );
+    }
+
+    return {
+      ok: false,
+      modeUsed: 'llm',
+      modelLabel,
+      factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, req.draft),
+      error: `外部大模型改写失败：${reason}`
+    };
+  }
+}

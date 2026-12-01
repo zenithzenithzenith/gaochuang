@@ -1,0 +1,9 @@
+node_modules/
+dist-electron/
+dist-renderer/
+release/
+recordings/
+.env
+.env.*
+!.env.example
+*.log

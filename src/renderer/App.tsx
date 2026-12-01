@@ -1,0 +1,286 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type {
+  AppMenuCommand,
+  BootstrapInfo,
+  PlatformId,
+  PlatformPageStatus,
+  TitleMenuId
+} from '../shared/types';
+import { WorkspaceCanvas } from './components/WorkspaceCanvas';
+
+const TITLE_MENUS: Array<{ id: TitleMenuId; label: string }> = [
+  { id: 'file', label: '文件' },
+  { id: 'edit', label: '编辑' },
+  { id: 'view', label: '视图' },
+  { id: 'window', label: '窗口' }
+];
+
+function formatRecTime(sec: number): string {
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+export const App: React.FC = () => {
+  const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
+  const [activeMenuIdx, setActiveMenuIdx] = useState(0);
+  const [resetCameraTick, setResetCameraTick] = useState(0);
+  const [pageStatuses, setPageStatuses] = useState<Record<PlatformId, PlatformPageStatus>>({
+    xhs: {
+      platform: 'xhs',
+      url: 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image',
+      state: 'loading',
+      zoomFactor: 1
+    },
+    csdn: {
+      platform: 'csdn',
+      url: 'https://editor.csdn.net/md/',
+      state: 'loading',
+      zoomFactor: 1
+    }
+  });
+
+  // Built-in window recorder state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const recTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const menuBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const toggleRecordingRef = useRef<() => Promise<void>>(async () => {});
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 4200);
+  };
+
+  const handleToggleRecording = async () => {
+    if (isRecording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      return;
+    }
+
+    const source = await window.gaoChuangApi.getRecordingSource();
+    if (!source.ok || !source.sourceId) {
+      showToast(source.error || '无法获取窗口录屏源');
+      return;
+    }
+
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          audio: false,
+          video: { frameRate: { ideal: 30, max: 30 } }
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            mandatory: {
+              chromeMediaSource: 'desktop',
+              chromeMediaSourceId: source.sourceId,
+              maxWidth: 1920,
+              maxHeight: 1200,
+              maxFrameRate: 30
+            }
+          } as unknown as MediaTrackConstraints
+        });
+      }
+
+      mediaStreamRef.current = stream;
+      chunksRef.current = [];
+
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 3_000_000 });
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        if (recTimerRef.current) {
+          window.clearInterval(recTimerRef.current);
+          recTimerRef.current = null;
+        }
+        stream.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+        mediaRecorderRef.current = null;
+        setIsRecording(false);
+
+        const blob = new Blob(chunksRef.current, { type: mimeType });
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const d = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const fileName = `gaochuang-demo-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.webm`;
+        const saved = await window.gaoChuangApi.saveRecordingChunk(fileName, bytes);
+        if (saved.ok && saved.savedPath) {
+          showToast(`录屏已保存：${fileName}`);
+        } else {
+          showToast(`保存录屏失败：${saved.error || '未知错误'}`);
+        }
+      };
+
+      recorder.start(1000);
+      setRecordingSeconds(0);
+      setIsRecording(true);
+      recTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((s) => s + 1);
+      }, 1000);
+      showToast('已开始录制演示视频');
+    } catch (err) {
+      showToast(`启动录屏失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  toggleRecordingRef.current = handleToggleRecording;
+
+  useEffect(() => {
+    let active = true;
+
+    async function init() {
+      const info = await window.gaoChuangApi.getBootstrapInfo();
+      if (!active) return;
+      document.documentElement.dataset.theme = info.theme;
+      setBootstrap(info);
+      requestAnimationFrame(() => {
+        window.gaoChuangApi.notifyUiFirstFrame();
+      });
+    }
+
+    void init();
+
+    const offStatus = window.gaoChuangApi.onCardStatusChanged((st) => {
+      setPageStatuses((prev) => ({ ...prev, [st.platform]: st }));
+    });
+
+    const offZoom = window.gaoChuangApi.onCardZoomChanged(({ platform, zoomFactor }) => {
+      setPageStatuses((prev) => ({
+        ...prev,
+        [platform]: { ...prev[platform], zoomFactor }
+      }));
+    });
+
+    const offMenu = window.gaoChuangApi.onMenuCommand((cmd: AppMenuCommand) => {
+      if (cmd === 'toggle-recording') {
+        void toggleRecordingRef.current();
+      } else if (cmd === 'theme-light') {
+        document.documentElement.dataset.theme = 'light';
+      } else if (cmd === 'theme-dark') {
+        document.documentElement.dataset.theme = 'dark';
+      } else if (cmd === 'reload-xhs') {
+        window.gaoChuangApi.reloadCard('xhs');
+      } else if (cmd === 'reload-csdn') {
+        window.gaoChuangApi.reloadCard('csdn');
+      } else if (cmd === 'reset-camera') {
+        setResetCameraTick((t) => t + 1);
+      }
+    });
+
+    return () => {
+      active = false;
+      offStatus();
+      offZoom();
+      offMenu();
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const openTitleMenu = (menuId: TitleMenuId, btnEl: HTMLButtonElement | null) => {
+    if (!btnEl) return;
+    const rect = btnEl.getBoundingClientRect();
+    window.gaoChuangApi.popupAppMenu(menuId, Math.round(rect.left), Math.round(rect.bottom + 2), isRecording);
+  };
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number, menuId: TitleMenuId) => {
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = (idx + 1) % TITLE_MENUS.length;
+      setActiveMenuIdx(next);
+      menuBtnRefs.current[next]?.focus();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const next = (idx - 1 + TITLE_MENUS.length) % TITLE_MENUS.length;
+      setActiveMenuIdx(next);
+      menuBtnRefs.current[next]?.focus();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      openTitleMenu(menuId, menuBtnRefs.current[idx]);
+    }
+  };
+
+  if (!bootstrap) {
+    return (
+      <div style={{ padding: 24, color: 'var(--text-secondary)' }}>
+        正在初始化「稿窗」工作台...
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-frame">
+      <header className="app-titlebar">
+        <div className="titlebar-left">
+          <div className="titlebar-menubar" role="menubar" aria-label="应用菜单">
+            {TITLE_MENUS.map((item, idx) => (
+              <button
+                key={item.id}
+                ref={(el) => {
+                  menuBtnRefs.current[idx] = el;
+                }}
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                tabIndex={idx === activeMenuIdx ? 0 : -1}
+                className="menubar-trigger"
+                onClick={(e) => {
+                  setActiveMenuIdx(idx);
+                  openTitleMenu(item.id, e.currentTarget);
+                }}
+                onKeyDown={(e) => handleMenuKeyDown(e, idx, item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {isRecording && (
+            <button
+              type="button"
+              className="titlebar-rec-badge"
+              onClick={() => void handleToggleRecording()}
+              title="点击停止录制演示视频"
+            >
+              <span className="rec-dot" />
+              <span>{formatRecTime(recordingSeconds)}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="titlebar-drag-spacer" />
+        <div className="titlebar-overlay-safe-zone" aria-hidden="true" />
+      </header>
+
+      <div className="app-shell">
+        <WorkspaceCanvas
+          pages={bootstrap.pages}
+          pageStatuses={pageStatuses}
+          resetCameraTick={resetCameraTick}
+          onSelectActivePlatform={(p) => window.gaoChuangApi.notifyPlatformSelected(p)}
+        />
+      </div>
+
+      {toastMsg && (
+        <div className="canvas-toast" role="status" aria-live="polite">
+          {toastMsg}
+        </div>
+      )}
+    </div>
+  );
+};

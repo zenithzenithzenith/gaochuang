@@ -1,0 +1,159 @@
+import type { PlatformId } from './types';
+
+export type WindowOpenRoute = 'in-card' | 'popup-window' | 'external';
+
+export const PLATFORM_HOME_URLS: Record<PlatformId, string> = {
+  xhs: 'https://creator.xiaohongshu.com/new/home',
+  csdn: 'https://mp.csdn.net/mp_blog/creation/home'
+};
+
+export type CardBackAction =
+  | { action: 'go-to-index'; index: number; url: string }
+  | { action: 'navigate-home'; url: string }
+  | { action: 'noop' };
+
+const AUTH_HOST_PATTERNS = [
+  /^passport\.csdn\.net$/i,
+  /^open\.weixin\.qq\.com$/i,
+  /^graph\.qq\.com$/i,
+  /^api\.weibo\.com$/i,
+  /^github\.com$/i,
+  /^accounts\.google\.com$/i,
+  /^login\./i,
+  /^auth\./i
+];
+
+const AUTH_PATH_PATTERN = /(\/login\b|\/oauth\b|\/authorize\b|\/qrlogin\b|\/sso\b|\/passport\b)/i;
+
+const CSDN_SAME_SITE_HOSTS = [
+  /(^|\.)csdn\.net$/i
+];
+
+const XHS_SAME_SITE_HOSTS = [
+  /(^|\.)xiaohongshu\.com$/i
+];
+
+function hasExplicitPopupFeatures(features: string): boolean {
+  const f = (features || '').toLowerCase();
+  if (!f.trim()) return false;
+  return /\b(popup|width=|height=|menubar=no|toolbar=no|dialog)\b/.test(f);
+}
+
+/**
+ * Decide how a target="_blank" or window.open() request from a platform card should be handled.
+ * - OAuth / login / QR / explicit popup dialogs stay in a child popup BrowserWindow sharing the same session partition.
+ * - CSDN draft-box "编辑" (mp.csdn.net -> editor.csdn.net/md?articleId=...) and Xiaohongshu creator links load inside the SAME card!
+ */
+export function classifyWindowOpen(
+  platform: PlatformId,
+  rawUrl: string,
+  features = ''
+): WindowOpenRoute {
+  if (!rawUrl || rawUrl === 'about:blank') {
+    return 'popup-window';
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return 'popup-window';
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return 'external';
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const pathAndQuery = `${parsed.pathname}${parsed.search}`;
+
+  if (AUTH_HOST_PATTERNS.some((re) => re.test(host)) || AUTH_PATH_PATTERN.test(pathAndQuery)) {
+    return 'popup-window';
+  }
+
+  if (hasExplicitPopupFeatures(features)) {
+    return 'popup-window';
+  }
+
+  if (platform === 'csdn') {
+    if (CSDN_SAME_SITE_HOSTS.some((re) => re.test(host))) {
+      return 'in-card';
+    }
+    return 'external';
+  }
+
+  if (platform === 'xhs') {
+    if (XHS_SAME_SITE_HOSTS.some((re) => re.test(host))) {
+      return 'in-card';
+    }
+    return 'external';
+  }
+
+  return 'external';
+}
+
+export function isCsdnEditorUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return /^editor\.csdn\.net$/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isSkippableHistoryUrl(rawUrl: string): boolean {
+  if (!rawUrl || rawUrl === 'about:blank') return true;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+    const host = parsed.hostname.toLowerCase();
+    const pathAndQuery = `${parsed.pathname}${parsed.search}`;
+    return (
+      AUTH_HOST_PATTERNS.some((re) => re.test(host)) ||
+      AUTH_PATH_PATTERN.test(pathAndQuery)
+    );
+  } catch {
+    return true;
+  }
+}
+
+function isPlatformHomeUrl(platform: PlatformId, rawUrl: string): boolean {
+  try {
+    const cur = new URL(rawUrl);
+    const home = new URL(PLATFORM_HOME_URLS[platform]);
+    return (
+      cur.origin.toLowerCase() === home.origin.toLowerCase() &&
+      cur.pathname.replace(/\/+$/, '') === home.pathname.replace(/\/+$/, '')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve what the card's "返回" button should do:
+ * 1. Walk backward through navigation history skipping login/passport/blank redirect hops.
+ * 2. If a real prior page exists, jump directly to that history entry.
+ * 3. If no valid prior page exists (already at earliest step or only login hops behind),
+ *    navigate directly to the platform's creator home page instead of dead-clicking.
+ */
+export function resolveCardBackAction(
+  platform: PlatformId,
+  currentUrl: string,
+  historyUrls: string[],
+  activeIndex: number
+): CardBackAction {
+  const start = Math.min(activeIndex - 1, historyUrls.length - 1);
+  for (let i = start; i >= 0; i -= 1) {
+    const candidate = historyUrls[i] || '';
+    if (candidate === currentUrl) continue;
+    if (isSkippableHistoryUrl(candidate)) continue;
+    return { action: 'go-to-index', index: i, url: candidate };
+  }
+
+  if (isPlatformHomeUrl(platform, currentUrl)) {
+    return { action: 'noop' };
+  }
+
+  return { action: 'navigate-home', url: PLATFORM_HOME_URLS[platform] };
+}

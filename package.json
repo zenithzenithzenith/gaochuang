@@ -1,0 +1,35 @@
+{
+  "name": "gaochuang",
+  "productName": "稿窗",
+  "version": "0.1.0",
+  "private": true,
+  "description": "稿窗 — 面向创作者的跨平台桌面创作工作台（小红书 + CSDN 真实编辑页并行承载）",
+  "author": "GaoChuang Team",
+  "license": "MIT",
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build:renderer": "tsc -p tsconfig.json --noEmit && vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "start": "npm run build && electron .",
+    "start:built": "electron .",
+    "test": "node --test tests/*.test.mjs",
+    "pack:dir": "npm run build && electron-builder --win dir --config electron-builder.json5",
+    "pack:portable": "npm run build && electron-builder --win portable --config electron-builder.json5"
+  },
+  "dependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "45.5.0",
+    "electron-builder": "^26.0.12",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

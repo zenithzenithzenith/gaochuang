@@ -1,0 +1,35 @@
+{
+  appId: 'com.gaochuang.desktop',
+  productName: '稿窗',
+  executableName: 'GaoChuang',
+  electronDist: 'node_modules/electron/dist',
+  copyright: 'Copyright © 2026 GaoChuang Team',
+  directories: {
+    output: 'release'
+  },
+  files: [
+    'dist-electron/**/*',
+    'dist-renderer/**/*',
+    'demo-assets/**/*',
+    'package.json'
+  ],
+  extraResources: [
+    {
+      from: 'demo-assets',
+      to: 'demo-assets'
+    }
+  ],
+  asar: true,
+  win: {
+    target: [
+      {
+        target: 'dir',
+        arch: ['x64']
+      }
+    ],
+    signAndEditExecutable: false
+  },
+  portable: {
+    artifactName: 'GaoChuang-${version}-win-x64-portable.exe'
+  }
+}

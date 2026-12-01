@@ -1,0 +1,269 @@
+export type PlatformId = 'xhs' | 'csdn';
+
+export type ThemeMode = 'light' | 'dark';
+
+export type DockState = 'hidden' | 'pill' | 'expanded';
+
+export type TitleMenuId = 'file' | 'edit' | 'view' | 'window';
+
+export type AppMenuCommand =
+  | 'import-note'
+  | 'import-images'
+  | 'load-demo'
+  | 'save-project'
+  | 'open-data-dir'
+  | 'open-recordings-dir'
+  | 'toggle-recording'
+  | 'toggle-sidebar'
+  | 'reset-camera'
+  | 'tab-material'
+  | 'tab-draft'
+  | 'tab-settings'
+  | 'reload-xhs'
+  | 'reload-csdn'
+  | 'theme-light'
+  | 'theme-dark';
+
+export interface ImageAsset {
+  id: string;
+  name: string;
+  path: string;
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  previewDataUrl?: string;
+}
+
+export interface ReleaseMaterial {
+  title: string;
+  sourcePath: string | null;
+  content: string;
+  importedAt: string | null;
+  images: ImageAsset[];
+}
+
+export interface PlatformDraft {
+  platform: PlatformId;
+  title: string;
+  body: string;
+  topics: string[];
+  imageIds: string[];
+  updatedAt: string | null;
+  generatedBy: 'manual' | 'structured-local' | 'llm';
+  modelLabel: string;
+}
+
+export interface DraftRevision {
+  id: string;
+  createdAt: string;
+  reason: string;
+  platform: PlatformId | 'both';
+  xhs: PlatformDraft;
+  csdn: PlatformDraft;
+}
+
+export interface DeliveryStageStatus {
+  localSavedAt: string | null;
+  localFilePath: string;
+  xhsFilledAt: string | null;
+  xhsFillSummary: string;
+  xhsDraftVerifiedAt: string | null;
+  xhsDraftId: string | null;
+  xhsVerifyMethod: 'none' | 'indexeddb-receipt' | 'reopen-check' | 'manual';
+  xhsBannerObserved: boolean;
+  xhsBannerText: string;
+  csdnFilledAt: string | null;
+  csdnFillSummary: string;
+  csdnDraftVerifiedAt: string | null;
+  csdnDraftUrl: string | null;
+  csdnVerifyMethod: 'none' | 'save-banner' | 'reopen-check' | 'manual';
+}
+
+export interface ProjectDocument {
+  version: 1;
+  projectName: string;
+  material: ReleaseMaterial;
+  drafts: {
+    xhs: PlatformDraft;
+    csdn: PlatformDraft;
+  };
+  revisions: DraftRevision[];
+  status: DeliveryStageStatus;
+}
+
+export interface AgentSettings {
+  mode: 'auto' | 'llm' | 'structured-local';
+  provider: 'openai-compatible' | 'gemini';
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export interface FactCheckItem {
+  kind: 'version' | 'command' | 'constraint';
+  value: string;
+  inXhs: boolean;
+  inCsdn: boolean;
+}
+
+export interface FactCheckReport {
+  extractedVersions: string[];
+  extractedCommands: string[];
+  extractedConstraints: string[];
+  items: FactCheckItem[];
+}
+
+export interface GenerateDualRequest {
+  material: ReleaseMaterial;
+  instruction?: string;
+  target: 'both' | PlatformId;
+  currentDrafts: {
+    xhs: PlatformDraft;
+    csdn: PlatformDraft;
+  };
+}
+
+export interface RewriteParagraphRequest {
+  platform: PlatformId;
+  draft: PlatformDraft;
+  material: ReleaseMaterial;
+  paragraphIndex: number | null;
+  instruction: string;
+}
+
+export interface AgentGenerationResult {
+  ok: boolean;
+  modeUsed: 'llm' | 'structured-local';
+  modelLabel: string;
+  notice?: string;
+  xhs?: PlatformDraft;
+  csdn?: PlatformDraft;
+  factCheck: FactCheckReport;
+  error?: string;
+}
+
+export interface CardBoundsPayload {
+  platform: PlatformId;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+  zOrder: number;
+}
+
+export interface PlatformPageStatus {
+  platform: PlatformId;
+  url: string;
+  state: 'loading' | 'login_required' | 'editor_ready' | 'draftbox' | 'unknown';
+  zoomFactor: number;
+  bannerObserved?: boolean;
+  bannerText?: string;
+}
+
+export interface AdapterResult {
+  ok: boolean;
+  status: string;
+  message: string;
+  platform: PlatformId;
+  details?: Record<string, unknown>;
+  manualSteps?: string[];
+}
+
+export interface PerfMetricEvent {
+  event: 'window_show_requested' | 'ui_first_frame' | 'editor_dom_visible' | 'editor_input_echo';
+  host: 'gaochuang-electron';
+  platform?: PlatformId;
+  state?: string;
+  elapsed_ms: number;
+  url?: string;
+  timestamp_ms: number;
+}
+
+export interface BootstrapInfo {
+  appVersion: string;
+  electronVersion: string;
+  defaultUserAgent: string;
+  userDataDir: string;
+  projectFilePath: string;
+  recordingsDir: string;
+  scaleFactor: number;
+  contentBounds: { x: number; y: number; width: number; height: number };
+  pages: 'dual' | 'xhs' | 'csdn';
+  theme: ThemeMode;
+}
+
+export interface ShieldPointerEvent {
+  type: 'down' | 'move' | 'up' | 'wheel';
+  screenX: number;
+  screenY: number;
+  contentX: number;
+  contentY: number;
+  buttons: number;
+  deltaX?: number;
+  deltaY?: number;
+}
+
+export interface RecordingSourceInfo {
+  ok: boolean;
+  sourceId?: string;
+  sourceName?: string;
+  recordingsDir: string;
+  error?: string;
+}
+
+export interface GaoChuangApi {
+  getBootstrapInfo: () => Promise<BootstrapInfo>;
+  notifyUiFirstFrame: () => void;
+
+  // Project & material persistence
+  loadProject: () => Promise<ProjectDocument>;
+  saveProject: (project: ProjectDocument, revisionReason?: string, revisionPlatform?: PlatformId | 'both') => Promise<{ ok: boolean; savedAt: string; project: ProjectDocument }>;
+  importReleaseNoteFile: () => Promise<{ canceled: boolean; title?: string; sourcePath?: string; content?: string; error?: string }>;
+  importImageFiles: () => Promise<{ canceled: boolean; images: ImageAsset[]; error?: string }>;
+  loadDemoAssets: () => Promise<{ ok: boolean; title: string; sourcePath: string; content: string; images: ImageAsset[]; error?: string }>;
+
+  // Agent settings & generation
+  loadAgentSettings: () => Promise<AgentSettings>;
+  saveAgentSettings: (settings: AgentSettings) => Promise<{ ok: boolean }>;
+  generateDrafts: (req: GenerateDualRequest) => Promise<AgentGenerationResult>;
+  rewriteDraft: (req: RewriteParagraphRequest) => Promise<AgentGenerationResult>;
+
+  // Workspace cards, topmost dockView & native WebContentsView sync
+  syncCardBounds: (cards: CardBoundsPayload[]) => void;
+  setDockState: (state: DockState) => void;
+  setInteractionShield: (active: boolean, cursor?: string, bounds?: { x: number; y: number; width: number; height: number }) => void;
+  navigateCard: (platform: PlatformId, url: string) => void;
+  goBackCard: (platform: PlatformId) => void;
+  reloadCard: (platform: PlatformId) => void;
+  setCardZoom: (platform: PlatformId, zoomFactor: number) => Promise<{ zoomFactor: number }>;
+  focusPlatformCard: (platform: PlatformId) => void;
+  notifyPlatformSelected: (platform: PlatformId) => void;
+
+  // Platform draft adapters (explicit per-platform delivery, NEVER publish)
+  inspectPlatformPage: (platform: PlatformId) => Promise<AdapterResult>;
+  fillPlatformDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;
+  savePlatformDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;
+  verifyReopenedDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;
+  probePlatformInputEcho: (platform: PlatformId) => Promise<AdapterResult>;
+
+  // Utilities, Native Menu & Recording
+  popupAppMenu: (menuId: TitleMenuId, x: number, y: number, isRecording?: boolean) => void;
+  setTheme: (theme: ThemeMode) => Promise<{ theme: ThemeMode }>;
+  copyText: (text: string) => Promise<boolean>;
+  openPathInExplorer: (targetPath: string) => Promise<boolean>;
+  getRecordingSource: () => Promise<RecordingSourceInfo>;
+  saveRecordingChunk: (fileName: string, buffer: Uint8Array) => Promise<{ ok: boolean; savedPath?: string; error?: string }>;
+
+  // Events from main
+  onMenuCommand: (cb: (command: AppMenuCommand) => void) => () => void;
+  onCardStatusChanged: (cb: (status: PlatformPageStatus) => void) => () => void;
+  onWindowResized: (cb: (bounds: { x: number; y: number; width: number; height: number }) => void) => () => void;
+  onPerfMetric: (cb: (metric: PerfMetricEvent) => void) => () => void;
+  onShieldPointer: (cb: (ev: ShieldPointerEvent) => void) => () => void;
+  onCardZoomChanged: (cb: (payload: { platform: PlatformId; zoomFactor: number }) => void) => () => void;
+  onCtrlModeChanged: (cb: (active: boolean) => void) => () => void;
+  onShiftZoomModeChanged: (cb: (active: boolean) => void) => () => void;
+  onPlatformSelected: (cb: (platform: PlatformId) => void) => () => void;
+  onDockStateChanged: (cb: (state: DockState) => void) => () => void;
+}
