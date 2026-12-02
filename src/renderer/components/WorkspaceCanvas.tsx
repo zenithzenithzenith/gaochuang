@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  NoteDropResult,
-  PrototypeStickyNote,
-  WorkspaceCardSnapshot
+import {
+  PLATFORM_DISPLAY_NAMES,
+  type MaterialNote,
+  type MaterialNoteKind
+} from '../../shared/creator-contract';
+import {
+  accentForNoteKind,
+  type NoteDropResult,
+  type WorkspaceCardSnapshot
 } from '../../shared/creator-prototype';
 import type {
   CardBoundsPayload,
@@ -12,15 +17,18 @@ import type {
   ShieldPointerEvent
 } from '../../shared/types';
 
-interface PlacedCanvasNote {
-  uid: string;
-  noteId: string;
-  title: string;
-  excerpt: string;
-  accent: PrototypeStickyNote['accent'];
-  canvasX: number;
-  canvasY: number;
-  timestamp: string;
+function formatNoteKindLabel(kind: MaterialNoteKind): string {
+  switch (kind) {
+    case 'link':
+      return '链接';
+    case 'image':
+      return '图片';
+    case 'video':
+      return '视频';
+    case 'text':
+    default:
+      return '文本';
+  }
 }
 
 interface CardLayout {
@@ -71,8 +79,10 @@ interface ActiveInteraction {
 interface WorkspaceCanvasProps {
   pages: 'dual' | 'xhs' | 'csdn';
   pageStatuses: Record<PlatformId, PlatformPageStatus>;
+  notes: MaterialNote[];
   resetCameraTick: number;
   onSelectActivePlatform: (platform: PlatformId) => void;
+  onRemoveNoteFromCanvas: (noteId: string) => void;
 }
 
 const LOGO_TILE_SIZE = 54;
@@ -178,9 +188,11 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
 
 export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   pages,
-  pageStatuses: _pageStatuses,
+  pageStatuses,
+  notes,
   resetCameraTick,
-  onSelectActivePlatform
+  onSelectActivePlatform,
+  onRemoveNoteFromCanvas
 }) => {
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const bodySlotRefs = useRef<Record<PlatformId, HTMLDivElement | null>>({ xhs: null, csdn: null });
@@ -200,7 +212,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [isDraggingSelection, setIsDraggingSelection] = useState(false);
   const [qBouncing, setQBouncing] = useState<Record<PlatformId, boolean>>({ xhs: false, csdn: false });
   const [workspaceSize, setWorkspaceSize] = useState({ width: 0, height: 0 });
-  const [placedNotes, setPlacedNotes] = useState<PlacedCanvasNote[]>([]);
   const [dropHitPlatform, setDropHitPlatform] = useState<PlatformId | null>(null);
   const dropHitTimerRef = useRef<number | null>(null);
   const initializedLayoutRef = useRef(false);
@@ -209,6 +220,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   cardsRef.current = cards;
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
+  const pageStatusesRef = useRef(pageStatuses);
+  pageStatusesRef.current = pageStatuses;
   const ctrlModeRef = useRef(ctrlMode);
   ctrlModeRef.current = ctrlMode;
   const shiftZoomModeRef = useRef(shiftZoomMode);
@@ -238,21 +251,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   useEffect(() => {
     const offDrop = window.gaoChuangApi.onNoteDropped((res: NoteDropResult) => {
-      if (res.kind === 'canvas-blank') {
-        setPlacedNotes((prev) => [
-          ...prev.slice(-11),
-          {
-            uid: `${res.noteId}_${Date.now()}`,
-            noteId: res.noteId,
-            title: res.noteTitle,
-            excerpt: res.excerpt,
-            accent: res.accent,
-            canvasX: res.output.canvasX,
-            canvasY: res.output.canvasY,
-            timestamp: res.timestamp
-          }
-        ]);
-      } else {
+      if (res.kind === 'platform-card') {
         setDropHitPlatform(res.output.platformId);
         if (dropHitTimerRef.current !== null) {
           window.clearTimeout(dropHitTimerRef.current);
@@ -344,7 +343,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         height: h,
         visible,
         collapsed: card.collapsed,
-        zOrder: card.zOrder
+        zOrder: card.zOrder,
+        pageState: pageStatusesRef.current[card.platform]?.state || 'unknown'
       });
 
       return {
@@ -1130,34 +1130,56 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           );
         })}
 
-        {placedNotes.map((note) => {
-          const sx = Math.round(camera.panX + note.canvasX * camera.zoom);
-          const sy = Math.round(camera.panY + note.canvasY * camera.zoom);
-          return (
-            <article
-              key={note.uid}
-              className={`canvas-sticky-note accent-${note.accent}`}
-              style={{ left: sx, top: sy }}
-              onMouseDown={(e) => e.stopPropagation()}
-            >
-              <div className="canvas-sticky-head">
-                <strong>{note.title}</strong>
-                <button
-                  type="button"
-                  className="canvas-sticky-close"
-                  aria-label={`移除便签 ${note.title}`}
-                  onClick={() => setPlacedNotes((prev) => prev.filter((item) => item.uid !== note.uid))}
-                >
-                  ×
-                </button>
-              </div>
-              <p className="canvas-sticky-excerpt">{note.excerpt}</p>
-              <div className="canvas-sticky-coords">
-                画布坐标 ({note.canvasX}, {note.canvasY})
-              </div>
-            </article>
-          );
-        })}
+        {notes
+          .filter((note): note is MaterialNote & { canvasPosition: { canvasX: number; canvasY: number } } =>
+            Boolean(note.canvasPosition)
+          )
+          .map((note) => {
+            const sx = Math.round(camera.panX + note.canvasPosition.canvasX * camera.zoom);
+            const sy = Math.round(camera.panY + note.canvasPosition.canvasY * camera.zoom);
+            const accent = accentForNoteKind(note.kind);
+            const excerpt =
+              note.kind === 'link' && note.url
+                ? note.content || note.url
+                : note.content || note.sourcePath || '';
+            return (
+              <article
+                key={note.id}
+                data-note-id={note.id}
+                className={`canvas-sticky-note accent-${accent}`}
+                style={{ left: sx, top: sy }}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <div className="canvas-sticky-head">
+                  <strong>{note.title}</strong>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="sticky-note-tag">{formatNoteKindLabel(note.kind)}</span>
+                    <button
+                      type="button"
+                      className="canvas-sticky-close"
+                      title="移回左侧素材托盘（保留便签内容与平台绑定）"
+                      aria-label={`移回托盘：${note.title}`}
+                      onClick={() => onRemoveNoteFromCanvas(note.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                {excerpt && <p className="canvas-sticky-excerpt">{excerpt}</p>}
+                <div className="canvas-sticky-coords">
+                  <span>
+                    画布 ({note.canvasPosition.canvasX}, {note.canvasPosition.canvasY})
+                  </span>
+                  {note.boundPlatformIds.length > 0 && (
+                    <span>
+                      {' · 绑定: '}
+                      {note.boundPlatformIds.map((pid) => PLATFORM_DISPLAY_NAMES[pid]).join('/')}
+                    </span>
+                  )}
+                </div>
+              </article>
+            );
+          })}
 
         {marqueeRect && (
           <div

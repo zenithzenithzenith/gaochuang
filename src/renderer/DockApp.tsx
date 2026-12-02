@@ -1,11 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  PLATFORM_DISPLAY_NAMES,
+  type CreatorRunEvent,
+  type CreatorRuntimeState,
+  type MaterialNote,
+  type MaterialNoteKind,
+  type PlatformDraftSlotProps
+} from '../shared/creator-contract';
+import { syncReleaseMaterialToNotes } from '../shared/project-migration';
 import type {
   AdapterResult,
   AgentSettings,
   AppMenuCommand,
   BootstrapInfo,
   DockState,
-  DraftRevision,
   PerfMetricEvent,
   PlatformDraft,
   PlatformId,
@@ -21,9 +29,21 @@ function formatNowShort(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+const INITIAL_CREATOR_RUNTIME: CreatorRuntimeState = {
+  openPlatforms: [],
+  activeRun: null,
+  latestResultsByPlatform: {},
+  pendingCandidatesByPlatform: {},
+  draftEditSeqByPlatform: { xhs: 0, csdn: 0 },
+  readOnlyFutureVersion: false,
+  migrationWarnings: []
+};
+
 export const DockApp: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
   const [project, setProject] = useState<ProjectDocument | null>(null);
+  const [creatorRuntime, setCreatorRuntime] = useState<CreatorRuntimeState>(INITIAL_CREATOR_RUNTIME);
+  const [migrationBanner, setMigrationBanner] = useState<string | null>(null);
   const [settings, setSettings] = useState<AgentSettings>({
     mode: 'auto',
     provider: 'openai-compatible',
@@ -63,6 +83,8 @@ export const DockApp: React.FC = () => {
   bootstrapRef.current = bootstrap;
   const activePlatformRef = useRef<PlatformId>(activePlatform);
   activePlatformRef.current = activePlatform;
+  const dockStateRef = useRef<DockState>(dockState);
+  dockStateRef.current = dockState;
 
   const updateDockState = useCallback((next: DockState) => {
     setDockState(next);
@@ -75,10 +97,16 @@ export const DockApp: React.FC = () => {
       revisionReason?: string,
       revisionPlatform: PlatformId | 'both' = 'both'
     ) => {
-      setProject(nextProject);
-      const res = await window.gaoChuangApi.saveProject(nextProject, revisionReason, revisionPlatform);
+      const synced = syncReleaseMaterialToNotes(nextProject, formatNowShort());
+      setProject(synced);
+      const res = await window.gaoChuangApi.saveProject(synced, revisionReason, revisionPlatform);
       if (res.ok) {
         setProject(res.project);
+      } else if (res.readOnlyBlocked) {
+        setLastFeedback({
+          ok: false,
+          message: res.error || '当前处于高版本只读保护态，已阻止覆写磁盘原文件。'
+        });
       }
     },
     []
@@ -167,22 +195,105 @@ export const DockApp: React.FC = () => {
     let active = true;
 
     async function init() {
-      const [info, loadedProject, loadedSettings] = await Promise.all([
+      const [info, loadedProject, loadedSettings, runtime, migMeta] = await Promise.all([
         window.gaoChuangApi.getBootstrapInfo(),
         window.gaoChuangApi.loadProject(),
-        window.gaoChuangApi.loadAgentSettings()
+        window.gaoChuangApi.loadAgentSettings(),
+        window.gaoChuangApi.getCreatorRuntimeState(),
+        window.gaoChuangApi.getProjectMigrationMeta()
       ]);
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
       setBootstrap(info);
       setProject(loadedProject);
       setSettings(loadedSettings);
+      setCreatorRuntime(runtime);
+      if (migMeta.readOnlyFutureVersion) {
+        setMigrationBanner(migMeta.warnings[0] || '检测到更高版本存档，已进入只读保护模式。');
+      } else if (migMeta.backupCreatedPath) {
+        setMigrationBanner(migMeta.warnings[0] || `原损坏文件已备份至：${migMeta.backupCreatedPath}`);
+      } else if (migMeta.migratedFromVersion !== null) {
+        setMigrationBanner(`已兼容读取旧版存档（v${migMeta.migratedFromVersion} → v2），首次保存前将自动保留原文件备份。`);
+      }
       if (loadedProject.drafts.xhs.title || loadedProject.drafts.csdn.title) {
         setActiveTool('xhs');
       }
     }
 
     void init();
+
+    const offProject = window.gaoChuangApi.onProjectUpdated((nextProj) => {
+      setProject(nextProj);
+    });
+
+    const offRuntime = window.gaoChuangApi.onCreatorRuntimeStateChanged((state) => {
+      setCreatorRuntime(state);
+    });
+
+    const offCreatorEvent = window.gaoChuangApi.onCreatorEvent((event: CreatorRunEvent) => {
+      if (event.type === 'run-started') {
+        const firstPlatform = event.snapshot.platformIds[0];
+        if (firstPlatform) {
+          setActivePlatform(firstPlatform);
+          setActiveTool(firstPlatform);
+        }
+        const names = event.snapshot.platformIds.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、');
+        setLastFeedback({
+          ok: true,
+          message: `正在生成所选平台（${names}）… 未选平台保持原样，不会写入官方网页。`
+        });
+      } else if (event.type === 'run-finished') {
+        const succeeded = event.snapshot.platformIds.filter(
+          (pid) => event.snapshot.results[pid]?.status === 'succeeded'
+        );
+        const failed = event.snapshot.platformIds.filter(
+          (pid) => event.snapshot.results[pid]?.status === 'failed'
+        );
+        const conflicted = succeeded.filter(
+          (pid) => event.snapshot.results[pid]?.conflictWithManualEdit
+        );
+
+        const focusPlatform = succeeded[0] || failed[0] || event.snapshot.platformIds[0];
+        if (focusPlatform) {
+          setActivePlatform(focusPlatform);
+          setActiveTool(focusPlatform);
+        }
+
+        // Automatically surface the left review panel on standard desktop windows when generation finishes
+        const winW = bootstrapRef.current?.contentBounds.width || 1280;
+        if ((succeeded.length > 0 || failed.length > 0) && winW >= 1020 && dockStateRef.current !== 'expanded') {
+          updateDockState('expanded');
+        }
+
+        if (conflicted.length > 0) {
+          setLastFeedback({
+            ok: true,
+            message: `${conflicted.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 在生成期间有手动编辑，新稿已作为待确认候选保留，请在审稿区确认是否采纳。`
+          });
+        } else if (succeeded.length > 0 && failed.length > 0) {
+          setLastFeedback({
+            ok: false,
+            message: `局部成功：${succeeded.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 已回传至左侧审稿；${failed.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 生成失败（原有稿件已保留，可单独重试）。`
+          });
+        } else if (succeeded.length > 0) {
+          setLastFeedback({
+            ok: true,
+            message: `已完成所选平台生成（${succeeded.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')}），请在此审阅/修改后手动点击「① 填入编辑页」。`
+          });
+        } else if (failed.length > 0) {
+          setLastFeedback({
+            ok: false,
+            message: `${failed.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 生成失败，原稿未被修改，可点击「仅重试当前平台」。`
+          });
+        }
+      }
+    });
+
+    const offOpenReview = window.gaoChuangApi.onOpenPlatformReview((platformId: PlatformId) => {
+      setActivePlatform(platformId);
+      setActiveTool(platformId);
+      setDockState('expanded');
+    });
 
     const offStatus = window.gaoChuangApi.onCardStatusChanged((st) => {
       setPageStatuses((prev) => ({ ...prev, [st.platform]: st }));
@@ -283,6 +394,10 @@ export const DockApp: React.FC = () => {
 
     return () => {
       active = false;
+      offProject();
+      offRuntime();
+      offCreatorEvent();
+      offOpenReview();
       offStatus();
       offPerf();
       offPlatform();
@@ -294,52 +409,89 @@ export const DockApp: React.FC = () => {
 
   const handleUpdateMaterial = (material: ReleaseMaterial) => {
     if (!project) return;
-    setProject({ ...project, material });
+    setProject(syncReleaseMaterialToNotes({ ...project, material }, formatNowShort()));
+  };
+
+  const handleCreateNote = async (draft: {
+    kind: MaterialNoteKind;
+    title: string;
+    content: string;
+    url?: string;
+  }) => {
+    const now = formatNowShort();
+    const note: MaterialNote = {
+      id: `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: draft.kind,
+      title: draft.title.trim() || '新建素材便签',
+      content: draft.content.trim(),
+      ...(draft.kind === 'link' ? { url: (draft.url || '').trim() || null } : {}),
+      sourcePath: null,
+      createdAt: now,
+      updatedAt: now,
+      placement: { kind: 'tray' },
+      canvasPosition: null,
+      boundPlatformIds: []
+    };
+    const res = await window.gaoChuangApi.upsertNote(note);
+    if (res.ok) {
+      setProject(res.project);
+      setLastFeedback({ ok: true, message: `已创建真实素材便签「${note.title}」（${note.id}）。` });
+    } else if (res.error) {
+      setLastFeedback({ ok: false, message: res.error });
+    }
+  };
+
+  const handleDeleteNote = async (noteId: string) => {
+    const res = await window.gaoChuangApi.deleteNote(noteId);
+    if (res.ok) {
+      setProject(res.project);
+    }
+  };
+
+  const handleClearNoteCanvasPosition = async (noteId: string) => {
+    const res = await window.gaoChuangApi.updateNotePlacement(noteId, null);
+    if (res.ok) {
+      setProject(res.project);
+    }
+  };
+
+  const handleToggleNotePlatformBinding = async (note: MaterialNote, platformId: PlatformId) => {
+    const bound = note.boundPlatformIds.includes(platformId);
+    const res = bound
+      ? await window.gaoChuangApi.unbindNotePlatform(note.id, platformId)
+      : await window.gaoChuangApi.bindNotePlatform(note.id, platformId);
+    if (res.ok) {
+      setProject(res.project);
+    }
   };
 
   const handleGenerate = async (target: 'both' | PlatformId, instruction?: string) => {
     const cur = projectRef.current;
     if (!cur) return;
+    // Route through Phase 2 CreatorOrchestrator so epoch, cancel, retry, and manual-edit conflict work consistently!
+    const openIds = creatorRuntime.openPlatforms.map((c) => c.platform);
+    const platformIds: PlatformId[] =
+      target === 'both'
+        ? openIds.length > 0
+          ? openIds
+          : ['xhs', 'csdn']
+        : [target];
+
+    // Ensure any unsaved release material edits are synced before orchestrator runs
+    await persistProject(cur);
     setBusyAction('agent');
     try {
-      const res = await window.gaoChuangApi.generateDrafts({
-        material: cur.material,
-        instruction,
-        target,
-        currentDrafts: cur.drafts
+      const res = await window.gaoChuangApi.runCreator({
+        instruction: instruction?.trim() || '',
+        materialIds: cur.notes.map((n) => n.id),
+        platformIds
       });
-      if (!res.ok) {
-        setLastFeedback({ ok: false, message: res.error || 'Agent 生成失败' });
-        return;
+      if (!res.accepted) {
+        setLastFeedback({
+          ok: false,
+          message: res.message || `生成请求被拒绝（${res.rejectedReason || 'INVALID_REQUEST'}）`
+        });
       }
-      const next: ProjectDocument = {
-        ...cur,
-        drafts: {
-          xhs: res.xhs ? res.xhs : cur.drafts.xhs,
-          csdn: res.csdn ? res.csdn : cur.drafts.csdn
-        }
-      };
-      await persistProject(
-        next,
-        target === 'both'
-          ? `生成双平台初稿（${res.modeUsed === 'llm' ? res.modelLabel : '本地结构化'}）`
-          : `重新生成 ${target === 'xhs' ? '小红书' : 'CSDN'} 稿件`,
-        target
-      );
-      if (target === 'both') {
-        setActiveTool('xhs');
-        setActivePlatform('xhs');
-      } else {
-        setActiveTool(target);
-        setActivePlatform(target);
-      }
-      updateDockState('expanded');
-      setLastFeedback({
-        ok: true,
-        message:
-          res.notice ||
-          `已完成${target === 'both' ? '双平台' : target === 'xhs' ? '小红书' : 'CSDN'}生成（来源：${res.modelLabel}）。可分别精修后填入右侧编辑页。`
-      });
     } finally {
       setBusyAction(null);
     }
@@ -352,39 +504,21 @@ export const DockApp: React.FC = () => {
   ) => {
     const cur = projectRef.current;
     if (!cur) return;
+    await persistProject(cur);
     setBusyAction('agent');
     try {
-      const res = await window.gaoChuangApi.rewriteDraft({
-        platform,
-        draft: cur.drafts[platform],
-        material: cur.material,
-        paragraphIndex,
-        instruction
+      const res = await window.gaoChuangApi.runCreator({
+        instruction,
+        materialIds: cur.notes.map((n) => n.id),
+        platformIds: [platform],
+        rewriteScope: { platform, paragraphIndex }
       });
-      if (!res.ok) {
-        setLastFeedback({ ok: false, message: res.error || '改写失败' });
-        return;
+      if (!res.accepted) {
+        setLastFeedback({
+          ok: false,
+          message: res.message || `定向改写被拒绝（${res.rejectedReason || 'INVALID_REQUEST'}）`
+        });
       }
-      const updatedDraft = platform === 'xhs' ? res.xhs : res.csdn;
-      if (!updatedDraft) return;
-      const next: ProjectDocument = {
-        ...cur,
-        drafts: {
-          ...cur.drafts,
-          [platform]: updatedDraft
-        }
-      };
-      await persistProject(
-        next,
-        `改写${platform === 'xhs' ? '小红书' : 'CSDN'}${paragraphIndex !== null ? `第 ${paragraphIndex + 1} 段` : '整篇'}`,
-        platform
-      );
-      setLastFeedback({
-        ok: true,
-        message:
-          res.notice ||
-          `已完成 ${platform === 'xhs' ? '小红书' : 'CSDN'} 定向改写（另一平台稿件未受影响）。`
-      });
     } finally {
       setBusyAction(null);
     }
@@ -399,19 +533,60 @@ export const DockApp: React.FC = () => {
         [platform]: draft
       }
     });
+    // Sync edit sequence & latest manual draft to main process so in-flight AI runs trigger conflict protection
+    // instead of silently overwriting user edits.
+    void window.gaoChuangApi.markDraftEdited(platform, draft);
   };
 
-  const handleRestoreRevision = async (rev: DraftRevision) => {
-    if (!project) return;
-    const next: ProjectDocument = {
-      ...project,
-      drafts: {
-        xhs: structuredClone(rev.xhs),
-        csdn: structuredClone(rev.csdn)
-      }
-    };
-    await persistProject(next, `恢复历史快照 (${rev.createdAt})`);
-    setLastFeedback({ ok: true, message: `已恢复到 ${rev.createdAt} 的版本快照。` });
+  const handleAcceptCandidate = async (platform: PlatformId) => {
+    const res = await window.gaoChuangApi.acceptPendingCandidate(platform);
+    if (res.ok) {
+      setProject(res.project);
+      setLastFeedback({
+        ok: true,
+        message: `已先自动备份你的手稿，并采纳 ${PLATFORM_DISPLAY_NAMES[platform]} 的 AI 候选稿。`
+      });
+    } else if (res.error) {
+      setLastFeedback({ ok: false, message: res.error });
+    }
+  };
+
+  const handleDismissCandidate = async (platform: PlatformId) => {
+    const res = await window.gaoChuangApi.dismissPendingCandidate(platform);
+    if (res.ok) {
+      setLastFeedback({
+        ok: true,
+        message: `已保留你当前手动编辑的 ${PLATFORM_DISPLAY_NAMES[platform]} 稿件。`
+      });
+    }
+  };
+
+  const handleRetryPlatform = async (platform: PlatformId) => {
+    const res = await window.gaoChuangApi.retryCreatorPlatform({ platformId: platform });
+    if (!res.accepted) {
+      setLastFeedback({ ok: false, message: res.message || '单平台重试失败。' });
+    }
+  };
+
+  const handleCancelPlatform = async (platform: PlatformId) => {
+    await window.gaoChuangApi.cancelCreatorRun({ platformIds: [platform] });
+  };
+
+  const handleRestoreRevisionForPlatform = async (
+    revisionId: string,
+    target: PlatformId | 'both'
+  ) => {
+    const res = await window.gaoChuangApi.restoreRevisionForPlatform(revisionId, target);
+    if (res.ok) {
+      setProject(res.project);
+      const label = target === 'both' ? '双平台' : PLATFORM_DISPLAY_NAMES[target];
+      setLastFeedback({
+        ok: true,
+        message: `已自动备份恢复前当前稿，并完成 ${label} 版本恢复。`
+      });
+    } else {
+      setLastFeedback({ ok: false, message: res.error || '版本恢复失败。' });
+    }
   };
 
   const handleFillPlatform = async (platform: PlatformId) => {
@@ -574,6 +749,31 @@ export const DockApp: React.FC = () => {
     return null;
   }
 
+  // [Codex Integration Hook]
+  // Exact §7.1 `PlatformDraftSlotProps` map ready for OpenCode's controlled editor components in `src/renderer/creator/`.
+  const platformDraftSlots: Record<PlatformId, PlatformDraftSlotProps> = {
+    xhs: {
+      platformId: 'xhs',
+      draft: project.drafts.xhs,
+      runResult: creatorRuntime.latestResultsByPlatform.xhs || null,
+      pendingCandidateDraft: creatorRuntime.pendingCandidatesByPlatform.xhs?.draft || null,
+      onEditDraft: (next) => handleUpdateDraft('xhs', next),
+      onAcceptCandidate: () => void handleAcceptCandidate('xhs'),
+      onDismissCandidate: () => void handleDismissCandidate('xhs'),
+      onExplicitFillWebpage: () => void handleFillPlatform('xhs')
+    },
+    csdn: {
+      platformId: 'csdn',
+      draft: project.drafts.csdn,
+      runResult: creatorRuntime.latestResultsByPlatform.csdn || null,
+      pendingCandidateDraft: creatorRuntime.pendingCandidatesByPlatform.csdn?.draft || null,
+      onEditDraft: (next) => handleUpdateDraft('csdn', next),
+      onAcceptCandidate: () => void handleAcceptCandidate('csdn'),
+      onDismissCandidate: () => void handleDismissCandidate('csdn'),
+      onExplicitFillWebpage: () => void handleFillPlatform('csdn')
+    }
+  };
+
   return (
     <FloatingToolDock
       dockState={dockState}
@@ -581,6 +781,10 @@ export const DockApp: React.FC = () => {
       onChangeDockState={updateDockState}
       onSelectTool={setActiveTool}
       project={project}
+      creatorRuntime={creatorRuntime}
+      platformDraftSlots={platformDraftSlots}
+      migrationBanner={migrationBanner}
+      onDismissMigrationBanner={() => setMigrationBanner(null)}
       activePlatform={activePlatform}
       busyAction={busyAction}
       lastFeedback={lastFeedback}
@@ -590,6 +794,10 @@ export const DockApp: React.FC = () => {
       perfMetrics={perfMetrics}
       settingsNotice={settingsNotice}
       onUpdateMaterial={handleUpdateMaterial}
+      onCreateNote={(draft) => void handleCreateNote(draft)}
+      onDeleteNote={(noteId) => void handleDeleteNote(noteId)}
+      onClearNoteCanvasPosition={(noteId) => void handleClearNoteCanvasPosition(noteId)}
+      onToggleNotePlatformBinding={(note, pid) => void handleToggleNotePlatformBinding(note, pid)}
       onImportNote={() => void handleImportNote()}
       onImportImages={() => void handleImportImages()}
       onLoadDemo={() => void handleLoadDemo()}
@@ -597,9 +805,13 @@ export const DockApp: React.FC = () => {
       onSelectPlatform={setActivePlatform}
       onUpdateDraft={handleUpdateDraft}
       onSaveLocal={(reason) => void persistProject(project, reason)}
-      onRestoreRevision={(rev) => void handleRestoreRevision(rev)}
+      onRestoreRevisionForPlatform={(revId, target) => void handleRestoreRevisionForPlatform(revId, target)}
       onRegenerateSingle={(p, instr) => void handleGenerate(p, instr)}
       onRewriteParagraph={(p, idx, instr) => void handleRewriteParagraph(p, idx, instr)}
+      onRetryPlatform={(p) => void handleRetryPlatform(p)}
+      onCancelPlatform={(p) => void handleCancelPlatform(p)}
+      onAcceptCandidate={(p) => void handleAcceptCandidate(p)}
+      onDismissCandidate={(p) => void handleDismissCandidate(p)}
       onFillPlatform={(p) => void handleFillPlatform(p)}
       onSavePlatformDraft={(p) => void handleSavePlatformDraft(p)}
       onOpenPlatformDraftBox={handleOpenPlatformDraftBox}

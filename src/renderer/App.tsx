@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import type {
   AppMenuCommand,
   BootstrapInfo,
+  MaterialNote,
   PlatformId,
   PlatformPageStatus,
+  ProjectDocument,
   TitleMenuId
 } from '../shared/types';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
@@ -23,6 +25,7 @@ function formatRecTime(sec: number): string {
 
 export const App: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
+  const [projectNotes, setProjectNotes] = useState<MaterialNote[]>([]);
   const [activeMenuIdx, setActiveMenuIdx] = useState(0);
   const [resetCameraTick, setResetCameraTick] = useState(0);
   const [pageStatuses, setPageStatuses] = useState<Record<PlatformId, PlatformPageStatus>>({
@@ -145,16 +148,24 @@ export const App: React.FC = () => {
     let active = true;
 
     async function init() {
-      const info = await window.gaoChuangApi.getBootstrapInfo();
+      const [info, proj] = await Promise.all([
+        window.gaoChuangApi.getBootstrapInfo(),
+        window.gaoChuangApi.loadProject()
+      ]);
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
       setBootstrap(info);
+      setProjectNotes(proj.notes || []);
       requestAnimationFrame(() => {
         window.gaoChuangApi.notifyUiFirstFrame();
       });
     }
 
     void init();
+
+    const offProject = window.gaoChuangApi.onProjectUpdated((proj: ProjectDocument) => {
+      setProjectNotes(proj.notes || []);
+    });
 
     const offStatus = window.gaoChuangApi.onCardStatusChanged((st) => {
       setPageStatuses((prev) => ({ ...prev, [st.platform]: st }));
@@ -224,6 +235,7 @@ export const App: React.FC = () => {
       offCreator();
       offNoteDrop();
       offNoteCancel();
+      offProject();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -307,8 +319,12 @@ export const App: React.FC = () => {
         <WorkspaceCanvas
           pages={bootstrap.pages}
           pageStatuses={pageStatuses}
+          notes={projectNotes}
           resetCameraTick={resetCameraTick}
           onSelectActivePlatform={(p) => window.gaoChuangApi.notifyPlatformSelected(p)}
+          onRemoveNoteFromCanvas={(noteId) => {
+            void window.gaoChuangApi.updateNotePlacement(noteId, null);
+          }}
         />
       </div>
 

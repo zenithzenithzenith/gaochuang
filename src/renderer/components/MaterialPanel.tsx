@@ -1,12 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  PROTOTYPE_TEST_NOTES,
+  KNOWN_PLATFORM_IDS,
+  PLATFORM_DISPLAY_NAMES,
+  type MaterialNote,
+  type MaterialNoteKind,
+  type WorkspacePlatformCard
+} from '../../shared/creator-contract';
+import {
+  accentForNoteKind,
   type NoteDragCancelEvent,
-  type NoteDropResult,
-  type PrototypeStickyNote
+  type NoteDropResult
 } from '../../shared/creator-prototype';
 import { extractMaterialFacts } from '../../shared/fact-check';
-import type { ImageAsset, ReleaseMaterial } from '../../shared/types';
+import type { ImageAsset, PlatformId, ReleaseMaterial } from '../../shared/types';
 
 interface DragLogEntry {
   id: string;
@@ -21,8 +27,14 @@ export type MaterialSection = 'note' | 'images';
 interface MaterialPanelProps {
   section: MaterialSection;
   material: ReleaseMaterial;
+  notes: MaterialNote[];
+  openPlatforms: WorkspacePlatformCard[];
   busy: boolean;
   onUpdateMaterial: (next: ReleaseMaterial) => void;
+  onCreateNote: (draft: { kind: MaterialNoteKind; title: string; content: string; url?: string }) => void;
+  onDeleteNote: (noteId: string) => void;
+  onClearNoteCanvasPosition: (noteId: string) => void;
+  onToggleNotePlatformBinding: (note: MaterialNote, platformId: PlatformId) => void;
   onImportNote: () => void;
   onImportImages: () => void;
   onLoadDemo: () => void;
@@ -35,11 +47,41 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatKindLabel(kind: MaterialNoteKind): string {
+  switch (kind) {
+    case 'link':
+      return '链接';
+    case 'image':
+      return '图片';
+    case 'video':
+      return '视频';
+    case 'text':
+    default:
+      return '文本';
+  }
+}
+
+function getNoteExcerpt(note: MaterialNote): string {
+  if (note.kind === 'link') {
+    return note.content.trim() || note.url || '公开链接素材（抓取留给集成阶段）';
+  }
+  if (note.kind === 'image') {
+    return note.sourcePath || note.content || note.title;
+  }
+  return note.content.trim() || note.title;
+}
+
 export const MaterialPanel: React.FC<MaterialPanelProps> = ({
   section,
   material,
+  notes,
+  openPlatforms,
   busy,
   onUpdateMaterial,
+  onCreateNote,
+  onDeleteNote,
+  onClearNoteCanvasPosition,
+  onToggleNotePlatformBinding,
   onImportNote,
   onImportImages,
   onLoadDemo,
@@ -49,13 +91,24 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
   const [draggingNoteId, setDraggingNoteId] = useState<string | null>(null);
   const [dragLogs, setDragLogs] = useState<DragLogEntry[]>([]);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newKind, setNewKind] = useState<MaterialNoteKind>('text');
+  const [newTitle, setNewTitle] = useState('');
+  const [newUrl, setNewUrl] = useState('');
+  const [newContent, setNewContent] = useState('');
+
   const dragSessionRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
     started: boolean;
-    note: PrototypeStickyNote;
+    note: MaterialNote;
   } | null>(null);
+
+  const targetPlatforms = useMemo<PlatformId[]>(() => {
+    const ids = openPlatforms.map((card) => card.platform);
+    return ids.length > 0 ? ids : [...KNOWN_PLATFORM_IDS];
+  }, [openPlatforms]);
 
   useEffect(() => {
     const offDrop = window.gaoChuangApi.onNoteDropped((res: NoteDropResult) => {
@@ -66,14 +119,14 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
           ? {
               id: `drop_${Date.now()}`,
               kind: 'platform',
-              summary: `命中平台卡片 · ${res.noteTitle}`,
+              summary: `绑定至平台 · ${res.noteTitle} (${res.noteId})`,
               payloadJson: JSON.stringify(res.output),
               timestamp: res.timestamp
             }
           : {
               id: `drop_${Date.now()}`,
               kind: 'canvas',
-              summary: `命中空白画布 · ${res.noteTitle}`,
+              summary: `放置至画布 · ${res.noteTitle} (${res.noteId})`,
               payloadJson: JSON.stringify(res.output),
               timestamp: res.timestamp
             };
@@ -101,8 +154,11 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
     };
   }, []);
 
-  const handleNotePointerDown = (e: React.PointerEvent<HTMLDivElement>, note: PrototypeStickyNote) => {
+  const handleNotePointerDown = (e: React.PointerEvent<HTMLDivElement>, note: MaterialNote) => {
     if (e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest('button, input, a')) {
+      return;
+    }
     e.preventDefault();
     dragSessionRef.current = {
       pointerId: e.pointerId,
@@ -146,8 +202,8 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
         noteId: session.note.id,
         title: session.note.title,
         kind: session.note.kind,
-        excerpt: session.note.excerpt,
-        accent: session.note.accent,
+        excerpt: getNoteExcerpt(session.note),
+        accent: accentForNoteKind(session.note.kind),
         ...pointer
       });
       return;
@@ -193,8 +249,6 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
   const handleNoteLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     const session = dragSessionRef.current;
     if (!session || session.pointerId !== e.pointerId) return;
-    // If left mouse button is still held down, dragOverlayView handles move/up seamlessly;
-    // only clear local ref if button was already released without pointerup.
     if (e.buttons === 0) {
       const wasStarted = session.started;
       dragSessionRef.current = null;
@@ -205,39 +259,208 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
     }
   };
 
+  const handleCreateNoteSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim() && !newContent.trim() && !newUrl.trim()) return;
+    onCreateNote({
+      kind: newKind,
+      title: newTitle.trim() || (newKind === 'link' ? newUrl.trim().slice(0, 28) : '新建便签'),
+      content: newContent.trim(),
+      ...(newKind === 'link' ? { url: newUrl.trim() } : {})
+    });
+    setNewTitle('');
+    setNewUrl('');
+    setNewContent('');
+    setShowAddForm(false);
+  };
+
   const stickyNotesTray = (
-    <section className="panel-card note-drag-tray" aria-label="测试素材便签跨视图拖放原型">
+    <section className="panel-card note-drag-tray" aria-label="持久化素材便签与跨视图拖放">
       <div className="panel-title-row">
-        <h3 className="panel-title">素材便签（跨视图拖放原型）</h3>
-        <span className="badge">不写官方页</span>
-      </div>
-      <p className="hint-text">
-        按住任一便签向右拖到空白画布（输出画布坐标）或叠放最前的真实平台卡片（仅输出平台 ID）。支持 Esc、失焦与拖出窗口恢复。
-      </p>
-      <div className="sticky-note-list">
-        {PROTOTYPE_TEST_NOTES.map((note) => (
-          <div
-            key={note.id}
-            role="button"
-            tabIndex={0}
-            aria-label={`拖拽测试便签：${note.title}`}
-            className={`sticky-note-card accent-${note.accent} ${draggingNoteId === note.id ? 'is-dragging' : ''}`}
-            onPointerDown={(e) => handleNotePointerDown(e, note)}
-            onPointerMove={handleNotePointerMove}
-            onPointerUp={handleNotePointerUp}
-            onPointerCancel={handleNotePointerCancel}
-            onLostPointerCapture={handleNoteLostPointerCapture}
+        <h3 className="panel-title">素材便签（{notes.length}）</h3>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="badge">不写官方页</span>
+          <button
+            type="button"
+            className="btn btn-xs"
+            aria-expanded={showAddForm}
+            onClick={() => setShowAddForm((prev) => !prev)}
           >
-            <div className="sticky-note-head">
-              <span className="sticky-note-title">{note.title}</span>
-              <span className="sticky-note-tag">
-                {note.kind === 'image' ? '截图' : note.kind === 'snippet' ? '命令' : '文本'}
-              </span>
-            </div>
-            <div className="sticky-note-excerpt">{note.excerpt}</div>
-          </div>
-        ))}
+            {showAddForm ? '收起' : '+ 新建'}
+          </button>
+        </div>
       </div>
+
+      <p className="hint-text">
+        拖到空白画布持久化坐标，拖到真实卡片追加多目标平台绑定（绑定不移动画布坐标，且绝不写入官网）。
+      </p>
+
+      {showAddForm && (
+        <form className="note-add-form" onSubmit={handleCreateNoteSubmit}>
+          <div className="note-kind-row" role="group" aria-label="选择素材类型">
+            {(['text', 'link', 'video'] as MaterialNoteKind[]).map((k) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={newKind === k}
+                className={`btn btn-xs ${newKind === k ? 'btn-primary' : ''}`}
+                onClick={() => setNewKind(k)}
+              >
+                {formatKindLabel(k)}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={onImportImages}
+              title="导入本地图片文件并自动生成图片素材便签"
+            >
+              + 导入图片
+            </button>
+          </div>
+          <div className="field">
+            <label htmlFor="new-note-title" className="visually-hidden">便签标题</label>
+            <input
+              id="new-note-title"
+              name="noteTitle"
+              className="input"
+              type="text"
+              value={newTitle}
+              placeholder={`输入${formatKindLabel(newKind)}便签标题...`}
+              onChange={(e) => setNewTitle(e.target.value)}
+            />
+          </div>
+          {newKind === 'link' && (
+            <div className="field">
+              <label htmlFor="new-note-url" className="visually-hidden">公开链接地址</label>
+              <input
+                id="new-note-url"
+                name="noteUrl"
+                className="input"
+                type="url"
+                value={newUrl}
+                placeholder="https://example.com/...（公开链接读取留给集成）"
+                onChange={(e) => setNewUrl(e.target.value)}
+              />
+            </div>
+          )}
+          <div className="field">
+            <label htmlFor="new-note-content" className="visually-hidden">便签内容</label>
+            <textarea
+              id="new-note-content"
+              name="noteContent"
+              className="textarea"
+              rows={2}
+              value={newContent}
+              placeholder={
+                newKind === 'video'
+                  ? '输入视频摘要、时间点或脚本备注...'
+                  : '输入正文、要点或命令说明...'
+              }
+              onChange={(e) => setNewContent(e.target.value)}
+            />
+          </div>
+          <div className="btn-row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-xs" onClick={() => setShowAddForm(false)}>
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary btn-xs"
+              disabled={!newTitle.trim() && !newContent.trim() && !newUrl.trim()}
+            >
+              保存便签
+            </button>
+          </div>
+        </form>
+      )}
+
+      {notes.length === 0 ? (
+        <div className="notice-box">
+          暂无持久化素材便签。点击右上角「+ 新建」添加文本/链接/视频便签，或点击下方「加载示例素材」自动生成真实素材便签。
+        </div>
+      ) : (
+        <div className="sticky-note-list">
+          {notes.map((note) => {
+            const accent = accentForNoteKind(note.kind);
+            const excerpt = getNoteExcerpt(note);
+            return (
+              <div
+                key={note.id}
+                data-note-id={note.id}
+                role="group"
+                aria-label={`可拖拽素材便签：${note.title}`}
+                className={`sticky-note-card accent-${accent} ${draggingNoteId === note.id ? 'is-dragging' : ''}`}
+                onPointerDown={(e) => handleNotePointerDown(e, note)}
+                onPointerMove={handleNotePointerMove}
+                onPointerUp={handleNotePointerUp}
+                onPointerCancel={handleNotePointerCancel}
+                onLostPointerCapture={handleNoteLostPointerCapture}
+              >
+                <div className="sticky-note-head">
+                  <span className="sticky-note-title" title={note.id}>{note.title}</span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className="sticky-note-tag">{formatKindLabel(note.kind)}</span>
+                    <button
+                      type="button"
+                      className="sticky-note-icon-btn"
+                      aria-label={`删除便签 ${note.title}`}
+                      title="删除该素材便签"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => onDeleteNote(note.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                <div className="sticky-note-excerpt">{excerpt}</div>
+                <div className="sticky-note-meta-bar">
+                  <div className="sticky-note-bind-row">
+                    {targetPlatforms.map((pid) => {
+                      const bound = note.boundPlatformIds.includes(pid);
+                      return (
+                        <button
+                          key={pid}
+                          type="button"
+                          aria-pressed={bound}
+                          className={`note-bind-pill platform-${pid} ${bound ? 'is-bound' : ''}`}
+                          title={
+                            bound
+                              ? `已绑定至 ${PLATFORM_DISPLAY_NAMES[pid]}，点击取消绑定（不移动画布位置）`
+                              : `绑定至 ${PLATFORM_DISPLAY_NAMES[pid]}（不移动画布位置）`
+                          }
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={() => onToggleNotePlatformBinding(note, pid)}
+                        >
+                          {bound ? '✓ ' : '+ '}
+                          {PLATFORM_DISPLAY_NAMES[pid]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {note.canvasPosition && (
+                    <div className="sticky-note-pos-chip">
+                      <span>
+                        ({note.canvasPosition.canvasX}, {note.canvasPosition.canvasY})
+                      </span>
+                      <button
+                        type="button"
+                        className="sticky-note-icon-btn"
+                        aria-label={`将 ${note.title} 移回托盘`}
+                        title="移回托盘（保留平台绑定）"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => onClearNoteCanvasPosition(note.id)}
+                      >
+                        ↩
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {dragLogs.length > 0 && (
         <div className="drop-log-box" aria-label="最近拖放命中结果">
@@ -277,7 +500,7 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
     });
   };
 
-  const canGenerate = material.content.trim().length >= 10;
+  const canGenerate = material.content.trim().length >= 10 || notes.length > 0;
 
   if (section === 'images') {
     return (
@@ -481,10 +704,10 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
           onClick={onGenerateBoth}
           style={{ width: '100%', padding: '9px 12px' }}
         >
-          {busy ? '正在生成双平台初稿...' : '生成小红书图文 + CSDN 教程初稿 →'}
+          {busy ? '正在生成所选平台初稿...' : '生成已打开平台初稿 →'}
         </button>
         {!canGenerate && (
-          <p className="hint-text">请先导入或输入至少 10 个字的发布说明，再生成双平台稿件。</p>
+          <p className="hint-text">请先导入/输入发布说明，或添加至少一条素材便签。</p>
         )}
       </section>
     </>

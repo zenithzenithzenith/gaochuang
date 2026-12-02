@@ -1087,6 +1087,10 @@ html.dock-view-root .btn:not(.btn-primary):not(.btn-xhs):not(.btn-csdn):not(.btn
   border-radius: var(--radius-sm);
 }
 
+.segment-group.cols-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .segment-btn {
   border: none;
   border-radius: 5px;
@@ -2142,4 +2146,269 @@ details.disclosure[open] > summary {
 .card-board.is-drop-hit.hit-xhs {
   outline-color: #e11d48;
   box-shadow: 0 0 0 8px rgba(225, 29, 72, 0.26), var(--shadow-card);
+}
+
+/* ===== Batch 2: Production Creator Run Status, Real Notes & Per-Platform Version Preview ===== */
+.creator-echo-box.is-warn {
+  border-color: var(--status-warn-border);
+  background: var(--status-warn-bg);
+  color: var(--status-warn-text);
+  font-family: inherit;
+}
+
+.creator-run-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+}
+
+.creator-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.creator-run-row-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.creator-run-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.creator-run-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.creator-run-error {
+  font-size: 11px;
+  color: var(--status-err);
+}
+
+.creator-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.creator-status-pill.is-running {
+  border-color: var(--accent-csdn);
+  background: var(--accent-csdn-soft);
+  color: var(--accent-csdn);
+}
+
+.creator-status-pill.is-ok {
+  border-color: var(--status-ok-border);
+  background: var(--status-ok-bg);
+  color: var(--status-ok-text);
+}
+
+.creator-status-pill.is-warn {
+  border-color: var(--status-warn-border);
+  background: var(--status-warn-bg);
+  color: var(--status-warn-text);
+}
+
+.creator-status-pill.is-err {
+  border-color: rgba(220, 38, 38, 0.4);
+  background: rgba(254, 242, 242, 0.9);
+  color: #b91c1c;
+}
+
+[data-theme="dark"] .creator-status-pill.is-err {
+  background: rgba(127, 29, 29, 0.32);
+  color: #fca5a5;
+}
+
+.sticky-note-card.accent-violet {
+  border-color: rgba(139, 92, 246, 0.45);
+  background: rgba(245, 243, 255, 0.8);
+}
+
+[data-theme="dark"] .sticky-note-card.accent-violet {
+  background: rgba(76, 29, 149, 0.28);
+  border-color: rgba(167, 139, 250, 0.4);
+}
+
+.canvas-sticky-note.accent-violet {
+  border-color: #8b5cf6;
+  background: rgba(245, 243, 255, 0.96);
+}
+
+.note-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.note-kind-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sticky-note-meta-bar {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sticky-note-bind-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.note-bind-pill {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.note-bind-pill.platform-xhs.is-bound {
+  border-color: var(--accent-xhs);
+  background: var(--accent-xhs-soft);
+  color: var(--accent-xhs);
+}
+
+.note-bind-pill.platform-csdn.is-bound {
+  border-color: var(--accent-csdn);
+  background: var(--accent-csdn-soft);
+  color: var(--accent-csdn);
+}
+
+.sticky-note-pos-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  font-family: "Cascadia Code", Consolas, monospace;
+  color: var(--status-ok-text);
+  background: var(--status-ok-bg);
+  border: 1px solid var(--status-ok-border);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.sticky-note-icon-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 3px;
+  border-radius: 4px;
+}
+
+.sticky-note-icon-btn:hover,
+.sticky-note-icon-btn:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.candidate-conflict-card {
+  margin-top: 6px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1.5px solid var(--status-warn-border);
+  background: var(--status-warn-bg);
+  color: var(--status-warn-text);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.candidate-preview-snippet,
+.revision-preview-text {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.revision-preview-card {
+  margin-bottom: 8px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-csdn);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.revision-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.revision-item-card {
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+.revision-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sticky-note-card:hover {
+    transform: none;
+  }
 }

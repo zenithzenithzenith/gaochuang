@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  CreatorCancelRequest,
+  CreatorRetryPlatformRequest,
+  CreatorRunEvent,
+  CreatorRunSubmitInput,
+  CreatorRuntimeState,
+  MaterialNote,
+  NoteCanvasPosition
+} from '../shared/creator-contract';
+import type {
   CreatorPanelStatePayload,
   NoteDragCancelEvent,
   NoteDragCancelReason,
@@ -31,8 +40,19 @@ const api: GaoChuangApi = {
   notifyUiFirstFrame: () => ipcRenderer.send('app:ui-first-frame'),
 
   loadProject: () => ipcRenderer.invoke('project:load'),
+  getProjectMigrationMeta: () => ipcRenderer.invoke('project:get-migration-meta'),
   saveProject: (project: ProjectDocument, revisionReason?: string, revisionPlatform?: PlatformId | 'both') =>
     ipcRenderer.invoke('project:save', { project, revisionReason, revisionPlatform }),
+  restoreRevisionForPlatform: (revisionId: string, target: PlatformId | 'both') =>
+    ipcRenderer.invoke('project:restore-revision', { revisionId, target }),
+  upsertNote: (note: MaterialNote) => ipcRenderer.invoke('notes:upsert', { note }),
+  deleteNote: (noteId: string) => ipcRenderer.invoke('notes:delete', { noteId }),
+  updateNotePlacement: (noteId: string, position: NoteCanvasPosition | null) =>
+    ipcRenderer.invoke('notes:update-placement', { noteId, position }),
+  bindNotePlatform: (noteId: string, platformId: PlatformId) =>
+    ipcRenderer.invoke('notes:bind-platform', { noteId, platformId }),
+  unbindNotePlatform: (noteId: string, platformId: PlatformId) =>
+    ipcRenderer.invoke('notes:unbind-platform', { noteId, platformId }),
   importReleaseNoteFile: () => ipcRenderer.invoke('material:import-release-note'),
   importImageFiles: () => ipcRenderer.invoke('material:import-images'),
   loadDemoAssets: () => ipcRenderer.invoke('material:load-demo'),
@@ -41,6 +61,19 @@ const api: GaoChuangApi = {
   saveAgentSettings: (settings: AgentSettings) => ipcRenderer.invoke('agent:save-settings', settings),
   generateDrafts: (req) => ipcRenderer.invoke('agent:generate-drafts', req),
   rewriteDraft: (req) => ipcRenderer.invoke('agent:rewrite-draft', req),
+
+  getCreatorRuntimeState: () => ipcRenderer.invoke('creator:get-runtime-state'),
+  runCreator: (req: CreatorRunSubmitInput) => ipcRenderer.invoke('creator:run', req),
+  cancelCreatorRun: (req?: CreatorCancelRequest) => ipcRenderer.invoke('creator:cancel', req || {}),
+  retryCreatorPlatform: (req: CreatorRetryPlatformRequest) => ipcRenderer.invoke('creator:retry-platform', req),
+  markDraftEdited: (platformId: PlatformId, draft?: PlatformDraft) =>
+    ipcRenderer.invoke('creator:mark-draft-edited', { platformId, draft }),
+  acceptPendingCandidate: (platformId: PlatformId) =>
+    ipcRenderer.invoke('creator:accept-candidate', { platformId }),
+  dismissPendingCandidate: (platformId: PlatformId) =>
+    ipcRenderer.invoke('creator:dismiss-candidate', { platformId }),
+  openDockForPlatformReview: (platformId: PlatformId) =>
+    ipcRenderer.send('creator:open-dock-review', { platformId }),
 
   syncCardBounds: (cards: CardBoundsPayload[]) => ipcRenderer.send('cards:sync-bounds', cards),
   syncWorkspaceGeometry: (snapshot: WorkspaceGeometrySnapshot) =>
@@ -164,6 +197,26 @@ const api: GaoChuangApi = {
     const handler = (_e: Electron.IpcRendererEvent, event: NoteDragCancelEvent) => cb(event);
     ipcRenderer.on('note-drag:cancelled', handler);
     return () => ipcRenderer.removeListener('note-drag:cancelled', handler);
+  },
+  onProjectUpdated: (cb: (project: ProjectDocument) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, project: ProjectDocument) => cb(project);
+    ipcRenderer.on('project:updated', handler);
+    return () => ipcRenderer.removeListener('project:updated', handler);
+  },
+  onCreatorEvent: (cb: (event: CreatorRunEvent) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, event: CreatorRunEvent) => cb(event);
+    ipcRenderer.on('creator:event', handler);
+    return () => ipcRenderer.removeListener('creator:event', handler);
+  },
+  onCreatorRuntimeStateChanged: (cb: (state: CreatorRuntimeState) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, state: CreatorRuntimeState) => cb(state);
+    ipcRenderer.on('creator:runtime-state', handler);
+    return () => ipcRenderer.removeListener('creator:runtime-state', handler);
+  },
+  onOpenPlatformReview: (cb: (platformId: PlatformId) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, platformId: PlatformId) => cb(platformId);
+    ipcRenderer.on('creator:open-platform-review', handler);
+    return () => ipcRenderer.removeListener('creator:open-platform-review', handler);
   }
 };
 

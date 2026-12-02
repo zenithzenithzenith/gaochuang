@@ -1,0 +1,834 @@
+import type {
+  DeliveryStageStatus,
+  DraftRevision,
+  ImageAsset,
+  PlatformDraft,
+  PlatformId,
+  ReleaseMaterial
+} from './types';
+import {
+  bindNoteToPlatform,
+  isPlatformId,
+  normalizeMaterialNoteKind,
+  setNoteCanvasPosition,
+  unbindNoteFromPlatform,
+  type MaterialNote,
+  type MigrationResult,
+  type NoteCanvasPosition,
+  type ProjectDocumentV2
+} from './creator-contract';
+
+export const CURRENT_PROJECT_VERSION = 2;
+export const MAX_PROJECT_REVISIONS = 25;
+
+const XHS_VERIFY_METHODS = new Set(['none', 'indexeddb-receipt', 'reopen-check', 'manual']);
+const CSDN_VERIFY_METHODS = new Set(['none', 'save-banner', 'reopen-check', 'manual']);
+const GENERATED_BY_VALUES = new Set(['manual', 'structured-local', 'llm']);
+
+export interface MigrateProjectOptions {
+  /** 可选基准目录，用于解析第一批合成 schemaVersion:0 夹具中的相对 img.file 路径 */
+  baseDir?: string;
+}
+
+export interface ExtendedMigrationResult extends MigrationResult {
+  /** 输入根节点非对象或无法识别时为 true，供持久化层先创建 .corrupt.<ts>.bak 备份 */
+  needsCorruptBackup?: boolean;
+}
+
+export function formatLocalTimestamp(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function joinRelativePath(baseDir: string | undefined, relativeFile: string): string {
+  const trimmed = relativeFile.trim();
+  if (!baseDir || !trimmed) return trimmed;
+  // Already absolute (Windows drive letter, UNC, or POSIX root)
+  if (/^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(trimmed)) {
+    return trimmed;
+  }
+  const sep = baseDir.includes('\\') && !baseDir.includes('/') ? '\\' : '/';
+  const cleanBase = baseDir.replace(/[\\/]+$/, '');
+  const cleanRel = trimmed.replace(/^[.\\/]+/, '').replace(/[\\/]+/g, sep);
+  return `${cleanBase}${sep}${cleanRel}`;
+}
+
+function sanitizeStringArray(raw: unknown, fallback: string[] = []): string[] {
+  if (raw === undefined) {
+    return [...fallback];
+  }
+  if (Array.isArray(raw)) {
+    return raw.filter((item): item is string => typeof item === 'string');
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    return trimmed
+      .split(/[,，\r\n]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export function createEmptyDraft(platform: PlatformId): PlatformDraft {
+  return {
+    platform,
+    title: '',
+    body: '',
+    topics: platform === 'xhs' ? ['独立开发', '效率工具'] : [],
+    imageIds: [],
+    updatedAt: null,
+    generatedBy: 'manual',
+    modelLabel: '手工编辑'
+  };
+}
+
+export function createDefaultStatus(projectFilePath: string): DeliveryStageStatus {
+  return {
+    localSavedAt: null,
+    localFilePath: projectFilePath,
+    xhsFilledAt: null,
+    xhsFillSummary: '',
+    xhsDraftVerifiedAt: null,
+    xhsDraftId: null,
+    xhsVerifyMethod: 'none',
+    xhsBannerObserved: false,
+    xhsBannerText: '',
+    csdnFilledAt: null,
+    csdnFillSummary: '',
+    csdnDraftVerifiedAt: null,
+    csdnDraftUrl: null,
+    csdnVerifyMethod: 'none'
+  };
+}
+
+export function createDefaultProjectV2(projectFilePath: string): ProjectDocumentV2 {
+  return {
+    version: CURRENT_PROJECT_VERSION,
+    projectName: '默认发布项目',
+    material: {
+      title: '',
+      sourcePath: null,
+      content: '',
+      importedAt: null,
+      images: []
+    },
+    notes: [],
+    openPlatforms: ['xhs', 'csdn'],
+    drafts: {
+      xhs: createEmptyDraft('xhs'),
+      csdn: createEmptyDraft('csdn')
+    },
+    revisions: [],
+    status: createDefaultStatus(projectFilePath)
+  };
+}
+
+function sanitizeDraft(platform: PlatformId, raw: unknown, warnings: string[]): PlatformDraft {
+  const fallback = createEmptyDraft(platform);
+  if (!isPlainRecord(raw)) {
+    return fallback;
+  }
+
+  const generatedByRaw = raw.generatedBy;
+  const generatedBy: PlatformDraft['generatedBy'] =
+    typeof generatedByRaw === 'string' && GENERATED_BY_VALUES.has(generatedByRaw)
+      ? (generatedByRaw as PlatformDraft['generatedBy'])
+      : 'manual';
+  if (generatedByRaw !== undefined && generatedBy !== generatedByRaw) {
+    warnings.push(`drafts.${platform}.generatedBy 值非法，已回退为 manual。`);
+  }
+
+  if (raw.topics !== undefined && !Array.isArray(raw.topics)) {
+    warnings.push(`drafts.${platform}.topics 非数组，已做容错归一化。`);
+  }
+  if (raw.imageIds !== undefined && !Array.isArray(raw.imageIds)) {
+    warnings.push(`drafts.${platform}.imageIds 非数组，已做容错归一化。`);
+  }
+
+  return {
+    platform,
+    // Strictly preserve raw title/body without truncating >20 char XHS titles or stripping newlines (FIX-10)
+    title: typeof raw.title === 'string' ? raw.title : fallback.title,
+    body: typeof raw.body === 'string' ? raw.body : fallback.body,
+    topics: sanitizeStringArray(raw.topics, fallback.topics),
+    imageIds: sanitizeStringArray(raw.imageIds, []),
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+    generatedBy,
+    modelLabel: typeof raw.modelLabel === 'string' ? raw.modelLabel : fallback.modelLabel
+  };
+}
+
+function sanitizeImageAsset(
+  raw: unknown,
+  index: number,
+  baseDir: string | undefined,
+  warnings: string[]
+): ImageAsset | null {
+  if (!isPlainRecord(raw)) {
+    warnings.push(`material.images[${index}] 非对象，已跳过。`);
+    return null;
+  }
+
+  const rawPath =
+    typeof raw.path === 'string' && raw.path.trim()
+      ? raw.path
+      : typeof raw.file === 'string' && raw.file.trim()
+        ? joinRelativePath(baseDir, raw.file)
+        : '';
+
+  const nameFromPath = rawPath ? rawPath.split(/[\\/]/).pop() || '' : '';
+  const name =
+    typeof raw.name === 'string' && raw.name.trim()
+      ? raw.name
+      : nameFromPath || `image_${index + 1}.png`;
+
+  const id =
+    typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id
+      : `img_legacy_${index + 1}`;
+
+  const rawSize = typeof raw.sizeBytes === 'number' ? raw.sizeBytes : typeof raw.bytes === 'number' ? raw.bytes : 0;
+  const sizeBytes = Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : 0;
+
+  const asset: ImageAsset = {
+    id,
+    name,
+    path: rawPath,
+    sizeBytes
+  };
+
+  if (typeof raw.width === 'number' && Number.isFinite(raw.width) && raw.width > 0) {
+    asset.width = raw.width;
+  }
+  if (typeof raw.height === 'number' && Number.isFinite(raw.height) && raw.height > 0) {
+    asset.height = raw.height;
+  }
+  if (typeof raw.previewDataUrl === 'string' && raw.previewDataUrl.startsWith('data:')) {
+    asset.previewDataUrl = raw.previewDataUrl;
+  }
+
+  return asset;
+}
+
+function sanitizeMaterial(
+  raw: unknown,
+  baseDir: string | undefined,
+  warnings: string[]
+): ReleaseMaterial {
+  if (!isPlainRecord(raw)) {
+    return {
+      title: '',
+      sourcePath: null,
+      content: '',
+      importedAt: null,
+      images: []
+    };
+  }
+
+  let images: ImageAsset[] = [];
+  if (Array.isArray(raw.images)) {
+    images = raw.images
+      .map((item, index) => sanitizeImageAsset(item, index, baseDir, warnings))
+      .filter((item): item is ImageAsset => item !== null);
+  } else if (raw.images !== undefined) {
+    warnings.push('material.images 非数组，已归一化为空数组。');
+  }
+
+  return {
+    title: typeof raw.title === 'string' ? raw.title : '',
+    sourcePath: typeof raw.sourcePath === 'string' ? raw.sourcePath : null,
+    content: typeof raw.content === 'string' ? raw.content : '',
+    importedAt: typeof raw.importedAt === 'string' ? raw.importedAt : null,
+    images
+  };
+}
+
+function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageStatus {
+  const fallback = createDefaultStatus(projectFilePath);
+  if (!isPlainRecord(raw)) {
+    return fallback;
+  }
+
+  const xhsVerifyRaw = raw.xhsVerifyMethod;
+  const csdnVerifyRaw = raw.csdnVerifyMethod;
+
+  return {
+    localSavedAt: typeof raw.localSavedAt === 'string' ? raw.localSavedAt : null,
+    localFilePath: projectFilePath,
+    xhsFilledAt: typeof raw.xhsFilledAt === 'string' ? raw.xhsFilledAt : null,
+    xhsFillSummary: typeof raw.xhsFillSummary === 'string' ? raw.xhsFillSummary : '',
+    xhsDraftVerifiedAt: typeof raw.xhsDraftVerifiedAt === 'string' ? raw.xhsDraftVerifiedAt : null,
+    xhsDraftId: typeof raw.xhsDraftId === 'string' ? raw.xhsDraftId : null,
+    xhsVerifyMethod:
+      typeof xhsVerifyRaw === 'string' && XHS_VERIFY_METHODS.has(xhsVerifyRaw)
+        ? (xhsVerifyRaw as DeliveryStageStatus['xhsVerifyMethod'])
+        : 'none',
+    xhsBannerObserved: Boolean(raw.xhsBannerObserved),
+    xhsBannerText: typeof raw.xhsBannerText === 'string' ? raw.xhsBannerText : '',
+    csdnFilledAt: typeof raw.csdnFilledAt === 'string' ? raw.csdnFilledAt : null,
+    csdnFillSummary: typeof raw.csdnFillSummary === 'string' ? raw.csdnFillSummary : '',
+    csdnDraftVerifiedAt: typeof raw.csdnDraftVerifiedAt === 'string' ? raw.csdnDraftVerifiedAt : null,
+    csdnDraftUrl: typeof raw.csdnDraftUrl === 'string' ? raw.csdnDraftUrl : null,
+    csdnVerifyMethod:
+      typeof csdnVerifyRaw === 'string' && CSDN_VERIFY_METHODS.has(csdnVerifyRaw)
+        ? (csdnVerifyRaw as DeliveryStageStatus['csdnVerifyMethod'])
+        : 'none'
+  };
+}
+
+function sanitizeRevisions(raw: unknown, warnings: string[]): DraftRevision[] {
+  if (raw === undefined || raw === null) {
+    return [];
+  }
+  if (!Array.isArray(raw)) {
+    warnings.push('revisions 非数组，已归一化为空数组。');
+    return [];
+  }
+
+  const out: DraftRevision[] = [];
+  raw.forEach((item, index) => {
+    if (!isPlainRecord(item)) {
+      warnings.push(`revisions[${index}] 非对象，已跳过。`);
+      return;
+    }
+    const platformRaw = item.platform;
+    const platform: DraftRevision['platform'] =
+      platformRaw === 'xhs' || platformRaw === 'csdn' || platformRaw === 'both'
+        ? platformRaw
+        : 'both';
+    out.push({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id : `rev_legacy_${index + 1}`,
+      createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
+      reason: typeof item.reason === 'string' ? item.reason : '历史版本',
+      platform,
+      xhs: sanitizeDraft('xhs', item.xhs, warnings),
+      csdn: sanitizeDraft('csdn', item.csdn, warnings)
+    });
+  });
+
+  return out;
+}
+
+function dedupePlatformIds(values: unknown[]): PlatformId[] {
+  const seen = new Set<PlatformId>();
+  const out: PlatformId[] = [];
+  for (const item of values) {
+    if (isPlatformId(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function sanitizeNote(raw: unknown, index: number, fallbackTs: string): MaterialNote | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `note_migrated_${index + 1}`;
+  const kind = normalizeMaterialNoteKind(raw.kind);
+  const title = typeof raw.title === 'string' ? raw.title : '未命名素材';
+  const content = typeof raw.content === 'string' ? raw.content : '';
+  const url = typeof raw.url === 'string' ? raw.url : null;
+  const sourcePath = typeof raw.sourcePath === 'string' ? raw.sourcePath : null;
+  const imageAssetId = typeof raw.imageAssetId === 'string' && raw.imageAssetId.trim() ? raw.imageAssetId : undefined;
+  const createdAt = typeof raw.createdAt === 'string' ? raw.createdAt : fallbackTs;
+  const updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : createdAt;
+
+  // Separate canvas position and multi-target platform bindings (migrating legacy placement.kind==='platform-card' cleanly)
+  const rawBound = Array.isArray(raw.boundPlatformIds) ? raw.boundPlatformIds : [];
+  const boundIds = dedupePlatformIds(rawBound);
+
+  let canvasPosition: NoteCanvasPosition | null = null;
+  if (
+    isPlainRecord(raw.canvasPosition) &&
+    typeof raw.canvasPosition.canvasX === 'number' &&
+    Number.isFinite(raw.canvasPosition.canvasX) &&
+    typeof raw.canvasPosition.canvasY === 'number' &&
+    Number.isFinite(raw.canvasPosition.canvasY)
+  ) {
+    canvasPosition = {
+      canvasX: Math.round(raw.canvasPosition.canvasX),
+      canvasY: Math.round(raw.canvasPosition.canvasY)
+    };
+  } else if (isPlainRecord(raw.placement)) {
+    if (
+      raw.placement.kind === 'canvas' &&
+      typeof raw.placement.canvasX === 'number' &&
+      Number.isFinite(raw.placement.canvasX) &&
+      typeof raw.placement.canvasY === 'number' &&
+      Number.isFinite(raw.placement.canvasY)
+    ) {
+      canvasPosition = {
+        canvasX: Math.round(raw.placement.canvasX),
+        canvasY: Math.round(raw.placement.canvasY)
+      };
+    } else if (raw.placement.kind === 'platform-card' && isPlatformId(raw.placement.platformId)) {
+      if (!boundIds.includes(raw.placement.platformId)) {
+        boundIds.push(raw.placement.platformId);
+      }
+    }
+  }
+
+  return {
+    id,
+    kind,
+    title,
+    content,
+    ...(kind === 'link' || url ? { url } : {}),
+    sourcePath,
+    ...(imageAssetId ? { imageAssetId } : {}),
+    createdAt,
+    updatedAt,
+    placement: canvasPosition
+      ? { kind: 'canvas', canvasX: canvasPosition.canvasX, canvasY: canvasPosition.canvasY }
+      : { kind: 'tray' },
+    canvasPosition,
+    boundPlatformIds: boundIds
+  };
+}
+
+function buildLegacyMaterialNotes(material: ReleaseMaterial, fallbackTs: string): MaterialNote[] {
+  const notes: MaterialNote[] = [];
+  const hasReleaseText = material.title.trim().length > 0 || material.content.trim().length > 0;
+  if (hasReleaseText) {
+    const ts = material.importedAt ?? fallbackTs;
+    notes.push({
+      id: 'note_legacy_release',
+      kind: 'text',
+      title: material.title.trim() || '历史发布说明',
+      content: material.content,
+      sourcePath: material.sourcePath ?? null,
+      createdAt: ts,
+      updatedAt: ts,
+      placement: { kind: 'tray' },
+      canvasPosition: null,
+      boundPlatformIds: []
+    });
+  }
+
+  for (const img of material.images) {
+    const ts = material.importedAt ?? fallbackTs;
+    notes.push({
+      id: `note_img_${img.id}`,
+      kind: 'image',
+      title: img.name,
+      content: img.path || img.name,
+      sourcePath: img.path || null,
+      imageAssetId: img.id,
+      createdAt: ts,
+      updatedAt: ts,
+      placement: { kind: 'tray' },
+      canvasPosition: null,
+      boundPlatformIds: []
+    });
+  }
+
+  return notes;
+}
+
+function hasV1ShapeKeys(raw: Record<string, unknown>): boolean {
+  return (
+    'material' in raw ||
+    'drafts' in raw ||
+    'projectName' in raw ||
+    'revisions' in raw ||
+    'status' in raw
+  );
+}
+
+/**
+ * Pure v1 -> v2 (and synthetic schemaVersion:0 test fixture) migration and v2 defensive normalization.
+ * - Deterministic & idempotent: migrate(migrate(v1).document) deep-equals migrate(v1).document.
+ * - Zero Electron / Node fs imports so node:test, main, and renderer all execute the exact same logic.
+ */
+export function migrateProjectDocument(
+  raw: unknown,
+  projectFilePath: string,
+  options?: MigrateProjectOptions
+): ExtendedMigrationResult {
+  if (raw === undefined) {
+    return {
+      ok: true,
+      document: createDefaultProjectV2(projectFilePath),
+      migratedFromVersion: null,
+      warnings: [],
+      readOnlyFutureVersion: false
+    };
+  }
+
+  if (!isPlainRecord(raw)) {
+    return {
+      ok: false,
+      document: createDefaultProjectV2(projectFilePath),
+      migratedFromVersion: null,
+      warnings: ['项目文件根节点不是合法 JSON 对象，已回退默认项目并需要备份原文件。'],
+      readOnlyFutureVersion: false,
+      needsCorruptBackup: true
+    };
+  }
+
+  // Future version protection: version > 2 MUST NOT be overwritten
+  if (typeof raw.version === 'number') {
+    if (!Number.isFinite(raw.version) || raw.version < 1) {
+      return {
+        ok: false,
+        document: createDefaultProjectV2(projectFilePath),
+        migratedFromVersion: null,
+        warnings: [`项目文件 version 字段非法（${String(raw.version)}），已回退默认项目并需要备份原文件。`],
+        readOnlyFutureVersion: false,
+        needsCorruptBackup: true
+      };
+    }
+    if (raw.version > CURRENT_PROJECT_VERSION) {
+      return {
+        ok: false,
+        document: createDefaultProjectV2(projectFilePath),
+        migratedFromVersion: raw.version,
+        warnings: [
+          `检测到更高版本项目文件（version: ${raw.version} > ${CURRENT_PROJECT_VERSION}），已进入只读保护态，禁止覆写磁盘原文件，请升级客户端后编辑。`
+        ],
+        readOnlyFutureVersion: true
+      };
+    }
+  } else if (raw.version !== undefined) {
+    return {
+      ok: false,
+      document: createDefaultProjectV2(projectFilePath),
+      migratedFromVersion: null,
+      warnings: ['项目文件 version 字段类型非法，已回退默认项目并需要备份原文件。'],
+      readOnlyFutureVersion: false,
+      needsCorruptBackup: true
+    };
+  }
+
+  const warnings: string[] = [];
+  const isV2 = raw.version === CURRENT_PROJECT_VERSION;
+  const isSyntheticV0 = raw.version === undefined && raw.schemaVersion === 0;
+  const isV1 =
+    raw.version === 1 ||
+    (raw.version === undefined && raw.schemaVersion === undefined && hasV1ShapeKeys(raw));
+
+  if (!isV2 && !isV1 && !isSyntheticV0) {
+    return {
+      ok: false,
+      document: createDefaultProjectV2(projectFilePath),
+      migratedFromVersion: null,
+      warnings: ['项目文件缺少有效结构字段，无法识别为 v1/v2 项目，已回退默认项目并需要备份原文件。'],
+      readOnlyFutureVersion: false,
+      needsCorruptBackup: true
+    };
+  }
+
+  if (isSyntheticV0) {
+    warnings.push('已兼容迁移第一批合成测试夹具（schemaVersion: 0）为 v2 结构。');
+  } else if (raw.version === undefined && isV1) {
+    warnings.push('旧存档缺少顶层 version 字段，已按 v1 结构兼容迁移至 v2。');
+  }
+
+  const material = sanitizeMaterial(raw.material, options?.baseDir, warnings);
+  const rawDrafts = isPlainRecord(raw.drafts) ? raw.drafts : {};
+  const drafts: Record<PlatformId, PlatformDraft> = {
+    xhs: sanitizeDraft('xhs', rawDrafts.xhs, warnings),
+    csdn: sanitizeDraft('csdn', rawDrafts.csdn, warnings)
+  };
+  const revisions = sanitizeRevisions(raw.revisions, warnings);
+  const status = sanitizeStatus(raw.status, projectFilePath);
+  const fallbackTs = status.localSavedAt || material.importedAt || '';
+
+  let notes: MaterialNote[];
+  if (isV2 && Array.isArray(raw.notes)) {
+    const seenIds = new Set<string>();
+    notes = [];
+    raw.notes.forEach((item, index) => {
+      const clean = sanitizeNote(item, index, fallbackTs);
+      if (clean && !seenIds.has(clean.id)) {
+        seenIds.add(clean.id);
+        notes.push(clean);
+      }
+    });
+  } else if (isV2) {
+    warnings.push('v2 存档缺少有效 notes 数组，已按 material 回填素材便签。');
+    notes = buildLegacyMaterialNotes(material, fallbackTs);
+  } else {
+    // v1 or synthetic v0: derive notes deterministically from non-empty material & images (FIX-03: empty material -> [])
+    notes = buildLegacyMaterialNotes(material, fallbackTs);
+  }
+
+  const openPlatforms: PlatformId[] =
+    isV2 && Array.isArray(raw.openPlatforms)
+      ? dedupePlatformIds(raw.openPlatforms)
+      : ['xhs', 'csdn'];
+
+  const projectName =
+    typeof raw.projectName === 'string' && raw.projectName.trim()
+      ? raw.projectName
+      : '默认发布项目';
+
+  const document: ProjectDocumentV2 = {
+    version: CURRENT_PROJECT_VERSION,
+    projectName,
+    material,
+    notes,
+    openPlatforms,
+    drafts,
+    revisions,
+    status
+  };
+
+  return {
+    ok: true,
+    document,
+    migratedFromVersion: isV2 ? null : isSyntheticV0 ? 0 : 1,
+    warnings,
+    readOnlyFutureVersion: false
+  };
+}
+
+/**
+ * Pure save preparation: appends optional revision snapshot (capped at 25),
+ * updates localSavedAt & localFilePath, and strips previewDataUrl from the serializable payload.
+ */
+export function prepareProjectForSave(
+  project: ProjectDocumentV2,
+  projectFilePath: string,
+  revisionReason?: string,
+  revisionPlatform: PlatformId | 'both' = 'both',
+  savedAt = formatLocalTimestamp()
+): {
+  savedAt: string;
+  project: ProjectDocumentV2;
+  serializable: ProjectDocumentV2;
+} {
+  const revisions: DraftRevision[] = Array.isArray(project.revisions) ? [...project.revisions] : [];
+
+  if (revisionReason && revisionReason.trim()) {
+    const snap: DraftRevision = {
+      id: `rev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: savedAt,
+      reason: revisionReason.trim(),
+      platform: revisionPlatform,
+      xhs: structuredClone(project.drafts.xhs),
+      csdn: structuredClone(project.drafts.csdn)
+    };
+    revisions.unshift(snap);
+    if (revisions.length > MAX_PROJECT_REVISIONS) {
+      revisions.length = MAX_PROJECT_REVISIONS;
+    }
+  }
+
+  const updated: ProjectDocumentV2 = {
+    ...project,
+    version: CURRENT_PROJECT_VERSION,
+    revisions,
+    status: {
+      ...project.status,
+      localSavedAt: savedAt,
+      localFilePath: projectFilePath
+    }
+  };
+
+  const serializable: ProjectDocumentV2 = {
+    ...updated,
+    material: {
+      ...updated.material,
+      images: updated.material.images.map(({ previewDataUrl: _omit, ...rest }) => rest)
+    }
+  };
+
+  return { savedAt, project: updated, serializable };
+}
+
+/**
+ * Per-platform (or dual-platform) revision restore.
+ * ALWAYS snapshots the current draft(s) BEFORE replacing so current work is never lost!
+ */
+export function restoreRevisionForPlatform(
+  project: ProjectDocumentV2,
+  revisionId: string,
+  target: PlatformId | 'both',
+  savedAt = formatLocalTimestamp()
+): {
+  ok: boolean;
+  project: ProjectDocumentV2;
+  backupRevision?: DraftRevision;
+  restoredRevision?: DraftRevision;
+  error?: string;
+} {
+  const targetRevision = project.revisions.find((rev) => rev.id === revisionId);
+  if (!targetRevision) {
+    return {
+      ok: false,
+      project,
+      error: `未找到版本快照：${revisionId}`
+    };
+  }
+
+  const targetLabel = target === 'both' ? '双平台' : target === 'xhs' ? '小红书' : 'CSDN';
+  const backupRevision: DraftRevision = {
+    id: `rev_pre_restore_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: savedAt,
+    reason: `恢复前自动保存当前稿（${targetLabel}）`,
+    platform: target,
+    xhs: structuredClone(project.drafts.xhs),
+    csdn: structuredClone(project.drafts.csdn)
+  };
+
+  const nextDrafts: Record<PlatformId, PlatformDraft> = {
+    xhs: target === 'xhs' || target === 'both' ? structuredClone(targetRevision.xhs) : project.drafts.xhs,
+    csdn: target === 'csdn' || target === 'both' ? structuredClone(targetRevision.csdn) : project.drafts.csdn
+  };
+
+  const nextRevisions = [backupRevision, ...project.revisions].slice(0, MAX_PROJECT_REVISIONS);
+
+  return {
+    ok: true,
+    backupRevision,
+    restoredRevision: targetRevision,
+    project: {
+      ...project,
+      drafts: nextDrafts,
+      revisions: nextRevisions
+    }
+  };
+}
+
+/**
+ * Keep project.notes synchronized when legacy release note / images are imported or edited,
+ * while strictly preserving existing canvas positions & multi-target platform bindings.
+ */
+export function syncReleaseMaterialToNotes(
+  project: ProjectDocumentV2,
+  updatedAt = formatLocalTimestamp()
+): ProjectDocumentV2 {
+  const existingById = new Map<string, MaterialNote>();
+  for (const note of project.notes) {
+    existingById.set(note.id, note);
+  }
+
+  const nextNotes: MaterialNote[] = [...project.notes];
+  const upsertInPlace = (note: MaterialNote) => {
+    const idx = nextNotes.findIndex((item) => item.id === note.id);
+    if (idx >= 0) {
+      nextNotes[idx] = note;
+    } else {
+      nextNotes.unshift(note);
+    }
+  };
+
+  const hasText = project.material.title.trim().length > 0 || project.material.content.trim().length > 0;
+  if (hasText) {
+    const prev = existingById.get('note_legacy_release');
+    upsertInPlace({
+      id: 'note_legacy_release',
+      kind: 'text',
+      title: project.material.title.trim() || '发布说明',
+      content: project.material.content,
+      sourcePath: project.material.sourcePath ?? null,
+      createdAt: prev?.createdAt || project.material.importedAt || updatedAt,
+      updatedAt,
+      placement: prev ? prev.placement : { kind: 'tray' },
+      canvasPosition: prev ? prev.canvasPosition : null,
+      boundPlatformIds: prev ? [...prev.boundPlatformIds] : []
+    });
+  }
+
+  for (const img of project.material.images) {
+    const noteId = `note_img_${img.id}`;
+    const prev = existingById.get(noteId);
+    upsertInPlace({
+      id: noteId,
+      kind: 'image',
+      title: img.name,
+      content: img.path || img.name,
+      sourcePath: img.path || null,
+      imageAssetId: img.id,
+      createdAt: prev?.createdAt || project.material.importedAt || updatedAt,
+      updatedAt,
+      placement: prev ? prev.placement : { kind: 'tray' },
+      canvasPosition: prev ? prev.canvasPosition : null,
+      boundPlatformIds: prev ? [...prev.boundPlatformIds] : []
+    });
+  }
+
+  return {
+    ...project,
+    notes: nextNotes
+  };
+}
+
+export function upsertMaterialNote(
+  project: ProjectDocumentV2,
+  note: MaterialNote
+): ProjectDocumentV2 {
+  const idx = project.notes.findIndex((item) => item.id === note.id);
+  const nextNotes = [...project.notes];
+  if (idx >= 0) {
+    nextNotes[idx] = note;
+  } else {
+    nextNotes.unshift(note);
+  }
+  return {
+    ...project,
+    notes: nextNotes
+  };
+}
+
+export function deleteMaterialNote(
+  project: ProjectDocumentV2,
+  noteId: string
+): ProjectDocumentV2 {
+  return {
+    ...project,
+    notes: project.notes.filter((note) => note.id !== noteId)
+  };
+}
+
+export function applyNoteCanvasDrop(
+  project: ProjectDocumentV2,
+  noteId: string,
+  position: NoteCanvasPosition | null,
+  updatedAt = formatLocalTimestamp()
+): ProjectDocumentV2 {
+  let changed = false;
+  const nextNotes = project.notes.map((note) => {
+    if (note.id !== noteId) return note;
+    changed = true;
+    return setNoteCanvasPosition(note, position, updatedAt);
+  });
+  return changed ? { ...project, notes: nextNotes } : project;
+}
+
+export function applyNotePlatformBind(
+  project: ProjectDocumentV2,
+  noteId: string,
+  platformId: PlatformId,
+  updatedAt = formatLocalTimestamp()
+): ProjectDocumentV2 {
+  let changed = false;
+  const nextNotes = project.notes.map((note) => {
+    if (note.id !== noteId) return note;
+    changed = true;
+    return bindNoteToPlatform(note, platformId, updatedAt);
+  });
+  return changed ? { ...project, notes: nextNotes } : project;
+}
+
+export function applyNotePlatformUnbind(
+  project: ProjectDocumentV2,
+  noteId: string,
+  platformId: PlatformId,
+  updatedAt = formatLocalTimestamp()
+): ProjectDocumentV2 {
+  let changed = false;
+  const nextNotes = project.notes.map((note) => {
+    if (note.id !== noteId) return note;
+    changed = true;
+    return unbindNoteFromPlatform(note, platformId, updatedAt);
+  });
+  return changed ? { ...project, notes: nextNotes } : project;
+}

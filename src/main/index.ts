@@ -26,9 +26,14 @@ import type {
   AppMenuCommand,
   BootstrapInfo,
   CardBoundsPayload,
+  CreatorCancelRequest,
+  CreatorRetryPlatformRequest,
+  CreatorRunSubmitInput,
   DockState,
   GenerateDualRequest,
   ImageAsset,
+  MaterialNote,
+  NoteCanvasPosition,
   PerfMetricEvent,
   PlatformDraft,
   PlatformId,
@@ -36,8 +41,21 @@ import type {
   ProjectDocument,
   RewriteParagraphRequest,
   ThemeMode,
-  TitleMenuId
+  TitleMenuId,
+  WorkspacePlatformCard
 } from '../shared/types';
+import {
+  isPlatformId,
+  normalizeMaterialNoteKind,
+  PLATFORM_DISPLAY_NAMES
+} from '../shared/creator-contract';
+import {
+  applyNoteCanvasDrop,
+  applyNotePlatformBind,
+  applyNotePlatformUnbind,
+  deleteMaterialNote,
+  upsertMaterialNote
+} from '../shared/project-migration';
 import {
   computeCreatorPanelGeometry,
   resolveNoteDropTarget,
@@ -54,6 +72,10 @@ import {
   type WorkspaceGeometrySnapshot
 } from '../shared/creator-prototype';
 import { generatePlatformDrafts, rewritePlatformDraft } from './agent';
+import {
+  createLocalStructuredExecutor,
+  CreatorOrchestrator
+} from './creator-orchestrator';
 import { buildImageAsset, formatLocalTimestamp, LocalStore } from './store';
 import { resolveWindowRecordingSource, saveRecordingFile } from './recorder';
 import {
@@ -142,6 +164,14 @@ const PLATFORM_INITIAL_URLS: Record<PlatformId, string> = {
 
 const store = new LocalStore(options.workspaceStoreDir);
 const UI_PREFS_PATH = path.join(options.workspaceStoreDir, 'ui-prefs.json');
+let currentProject: ProjectDocument | null = null;
+
+function ensureProjectLoaded(): ProjectDocument {
+  if (!currentProject) {
+    currentProject = store.loadProject();
+  }
+  return currentProject;
+}
 
 function loadThemePref(): ThemeMode {
   try {
@@ -413,22 +443,84 @@ function raiseTopmostViews(): void {
   }
 }
 
-function getOpenPlatformSummaries(): CreatorPanelStatePayload['openPlatforms'] {
+function getOpenPlatformCards(): WorkspacePlatformCard[] {
   if (workspaceGeometry.cards.length > 0) {
-    return workspaceGeometry.cards.map((card) => ({
-      platform: card.platform,
-      displayName: card.displayName,
-      collapsed: card.collapsed
-    }));
+    const seen = new Set<PlatformId>();
+    const list: WorkspacePlatformCard[] = [];
+    for (const card of workspaceGeometry.cards) {
+      if (!isPlatformId(card.platform) || seen.has(card.platform)) continue;
+      seen.add(card.platform);
+      const rt = platforms.get(card.platform);
+      list.push({
+        platform: card.platform,
+        displayName: PLATFORM_DISPLAY_NAMES[card.platform] || card.displayName,
+        collapsed: Boolean(card.collapsed),
+        visible: Boolean(card.visible),
+        zOrder: card.zOrder,
+        bounds: {
+          x: Math.round(card.x || 0),
+          y: Math.round(card.y || 0),
+          width: Math.max(0, Math.round(card.width || 0)),
+          height: Math.max(0, Math.round(card.height || 0))
+        },
+        pageState: rt?.lastStatus.state || card.pageState || 'unknown'
+      });
+    }
+    return list;
   }
-  const fallback: CreatorPanelStatePayload['openPlatforms'] = [];
-  if (platforms.has('xhs')) {
-    fallback.push({ platform: 'xhs', displayName: '小红书', collapsed: false });
-  }
-  if (platforms.has('csdn')) {
-    fallback.push({ platform: 'csdn', displayName: 'CSDN', collapsed: false });
+
+  // Fallback before first renderer geometry sync: use strictly created platform WebContentsViews (stable IDs, never inferred from page title)
+  const fallback: WorkspacePlatformCard[] = [];
+  for (const [platform, rt] of platforms.entries()) {
+    const b = rt.view.getBounds();
+    fallback.push({
+      platform,
+      displayName: PLATFORM_DISPLAY_NAMES[platform],
+      collapsed: false,
+      visible: rt.view.getVisible(),
+      zOrder: platform === 'xhs' ? 11 : 12,
+      bounds: { x: b.x, y: b.y + TITLEBAR_HEIGHT, width: b.width, height: b.height },
+      pageState: rt.lastStatus.state
+    });
   }
   return fallback;
+}
+
+// [Codex Integration Hook]
+// Replace `createLocalStructuredExecutor()` below with DeepAI's single-platform model service
+// (`CreatorModelService.generateForPlatform` from `src/main/services/creator-model-service.ts`)
+// when integrating external model providers.
+const creatorOrchestrator = new CreatorOrchestrator({
+  getOpenPlatforms: () => getOpenPlatformCards(),
+  getProject: () => ensureProjectLoaded(),
+  saveProject: (project, revisionReason, revisionPlatform) => {
+    const saved = store.saveProject(project, revisionReason, revisionPlatform);
+    currentProject = saved.ok ? saved.project : project;
+    return saved;
+  },
+  getSettings: () => store.loadSettings(),
+  getMigrationInfo: () => {
+    const meta = store.getMigrationMeta();
+    return {
+      readOnlyFutureVersion: meta.readOnlyFutureVersion,
+      warnings: meta.warnings
+    };
+  },
+  executor: createLocalStructuredExecutor(),
+  onEvent: (event) => {
+    broadcastToUiViews('creator:event', event);
+  },
+  onProjectUpdated: (project) => {
+    currentProject = project;
+    broadcastToUiViews('project:updated', project);
+  },
+  onRuntimeStateChanged: (state) => {
+    broadcastToUiViews('creator:runtime-state', state);
+  }
+});
+
+function broadcastCreatorRuntimeState(): void {
+  broadcastToUiViews('creator:runtime-state', creatorOrchestrator.getRuntimeState());
 }
 
 function buildCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | null = null): CreatorPanelStatePayload {
@@ -445,7 +537,7 @@ function buildCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | null =
     dpiScale,
     lastFocusTarget: lastNonCreatorFocus,
     restoredFocusTarget,
-    openPlatforms: getOpenPlatformSummaries()
+    openPlatforms: getOpenPlatformCards()
   };
 }
 
@@ -583,6 +675,7 @@ function ensureDragOverlayView(): WebContentsView {
     .ghost-note{position:absolute;width:214px;padding:10px 12px;border-radius:12px;background:rgba(255,251,235,0.95);border:1.5px solid #f59e0b;color:#1e293b;box-shadow:0 16px 36px rgba(15,23,42,0.24);pointer-events:none;display:none;}
     .ghost-note.accent-sky{background:rgba(240,249,255,0.95);border-color:#0ea5e9;}
     .ghost-note.accent-rose{background:rgba(255,241,242,0.95);border-color:#f43f5e;}
+    .ghost-note.accent-violet{background:rgba(245,243,255,0.95);border-color:#8b5cf6;}
     .ghost-title{font-size:12px;font-weight:700;margin-bottom:4px;display:flex;justify-content:space-between;gap:6px;}
     .ghost-tag{font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(15,23,42,0.08);color:#334155;}
     .ghost-excerpt{font-size:11px;line-height:1.4;color:#475569;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
@@ -621,8 +714,15 @@ function ensureDragOverlayView(): WebContentsView {
 
       const t = state.target;
       ghost.className = 'ghost-note accent-' + (state.note.accent || 'amber');
-      ghostTitle.textContent = state.note.title || '测试便签';
-      ghostTag.textContent = state.note.kind === 'image' ? '图片便签' : state.note.kind === 'snippet' ? '命令便签' : '文本便签';
+      ghostTitle.textContent = state.note.title || '素材便签';
+      ghostTag.textContent =
+        state.note.kind === 'image'
+          ? '图片便签'
+          : state.note.kind === 'link'
+            ? '链接便签'
+            : state.note.kind === 'video'
+              ? '视频便签'
+              : '文本便签';
       ghostExcerpt.textContent = state.note.excerpt || '';
 
       const gx = Math.max(8, Math.min(window.innerWidth - 224, state.contentX + 16));
@@ -884,6 +984,18 @@ function finishNoteDragSession(pointer?: NoteDragPointerPayload): void {
           output: { canvasX: target.canvasX, canvasY: target.canvasY },
           timestamp
         };
+
+  // Persist real note canvas coordinates OR multi-target platform binding (strictly separated; binding NEVER moves canvas coordinates, NEVER writes to official webpage!)
+  const proj = ensureProjectLoaded();
+  const nextProj =
+    target.kind === 'platform-card'
+      ? applyNotePlatformBind(proj, note.noteId, target.platformId, timestamp)
+      : applyNoteCanvasDrop(proj, note.noteId, { canvasX: target.canvasX, canvasY: target.canvasY }, timestamp);
+  if (nextProj !== proj) {
+    const saved = store.saveProject(nextProj);
+    currentProject = saved.ok ? saved.project : nextProj;
+    broadcastToUiViews('project:updated', currentProject);
+  }
 
   broadcastToUiViews('note-drag:dropped', dropResult);
 }
@@ -1643,8 +1755,16 @@ function registerIpcHandlers(): void {
     });
   });
 
-  // Project & materials
-  ipcMain.handle('project:load', () => store.loadProject());
+  // Project & materials (v2 with v1 migration & original-file protection)
+  ipcMain.handle('project:load', () => {
+    currentProject = store.loadProject();
+    return currentProject;
+  });
+
+  ipcMain.handle('project:get-migration-meta', () => {
+    ensureProjectLoaded();
+    return store.getMigrationMeta();
+  });
 
   ipcMain.handle(
     'project:save',
@@ -1653,7 +1773,111 @@ function registerIpcHandlers(): void {
       payload: { project: ProjectDocument; revisionReason?: string; revisionPlatform?: PlatformId | 'both' }
     ) => {
       const saved = store.saveProject(payload.project, payload.revisionReason, payload.revisionPlatform);
-      return { ok: true, savedAt: saved.savedAt, project: saved.project };
+      if (saved.ok) {
+        currentProject = saved.project;
+        broadcastToUiViews('project:updated', currentProject);
+      } else {
+        currentProject = payload.project;
+      }
+      return {
+        ok: saved.ok,
+        savedAt: saved.savedAt,
+        project: saved.project,
+        readOnlyBlocked: saved.readOnlyBlocked,
+        error: saved.error
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'project:restore-revision',
+    (_event, payload: { revisionId: string; target: PlatformId | 'both' }) => {
+      const cur = ensureProjectLoaded();
+      const restored = store.restoreRevisionForPlatform(cur, payload.revisionId, payload.target);
+      if (restored.ok) {
+        currentProject = restored.project;
+        if (payload.target === 'both') {
+          creatorOrchestrator.markDraftEdited('xhs');
+          creatorOrchestrator.markDraftEdited('csdn');
+        } else {
+          creatorOrchestrator.markDraftEdited(payload.target);
+        }
+        broadcastToUiViews('project:updated', currentProject);
+      }
+      return {
+        ok: restored.ok,
+        project: restored.project,
+        backupRevisionId: restored.backupRevisionId,
+        error: restored.error
+      };
+    }
+  );
+
+  ipcMain.handle('notes:upsert', (_event, payload: { note: MaterialNote }) => {
+    const cur = ensureProjectLoaded();
+    if (!payload?.note?.id) {
+      return { ok: false, project: cur, error: '无效的素材便签数据。' };
+    }
+    const cleanNote: MaterialNote = {
+      ...payload.note,
+      kind: normalizeMaterialNoteKind(payload.note.kind),
+      boundPlatformIds: Array.from(new Set((payload.note.boundPlatformIds || []).filter(isPlatformId)))
+    };
+    const nextProj = upsertMaterialNote(cur, cleanNote);
+    const saved = store.saveProject(nextProj);
+    currentProject = saved.ok ? saved.project : nextProj;
+    broadcastToUiViews('project:updated', currentProject);
+    return { ok: saved.ok, project: currentProject, error: saved.error };
+  });
+
+  ipcMain.handle('notes:delete', (_event, payload: { noteId: string }) => {
+    const cur = ensureProjectLoaded();
+    const nextProj = deleteMaterialNote(cur, payload?.noteId || '');
+    const saved = store.saveProject(nextProj);
+    currentProject = saved.ok ? saved.project : nextProj;
+    broadcastToUiViews('project:updated', currentProject);
+    return { ok: saved.ok, project: currentProject, error: saved.error };
+  });
+
+  ipcMain.handle(
+    'notes:update-placement',
+    (_event, payload: { noteId: string; position: NoteCanvasPosition | null }) => {
+      const cur = ensureProjectLoaded();
+      const nextProj = applyNoteCanvasDrop(cur, payload?.noteId || '', payload?.position ?? null);
+      const saved = store.saveProject(nextProj);
+      currentProject = saved.ok ? saved.project : nextProj;
+      broadcastToUiViews('project:updated', currentProject);
+      return { ok: saved.ok, project: currentProject, error: saved.error };
+    }
+  );
+
+  ipcMain.handle(
+    'notes:bind-platform',
+    (_event, payload: { noteId: string; platformId: PlatformId }) => {
+      const cur = ensureProjectLoaded();
+      if (!isPlatformId(payload?.platformId)) {
+        return { ok: false, project: cur, error: '无效的平台 ID。' };
+      }
+      const nextProj = applyNotePlatformBind(cur, payload.noteId, payload.platformId);
+      const saved = store.saveProject(nextProj);
+      currentProject = saved.ok ? saved.project : nextProj;
+      broadcastToUiViews('project:updated', currentProject);
+      return { ok: saved.ok, project: currentProject, error: saved.error };
+    }
+  );
+
+  ipcMain.handle(
+    'notes:unbind-platform',
+    (_event, payload: { noteId: string; platformId: PlatformId }) => {
+      const cur = ensureProjectLoaded();
+      if (!isPlatformId(payload?.platformId)) {
+        return { ok: false, project: cur, error: '无效的平台 ID。' };
+      }
+      const nextProj = applyNotePlatformUnbind(cur, payload.noteId, payload.platformId);
+      const saved = store.saveProject(nextProj);
+      currentProject = saved.ok ? saved.project : nextProj;
+      broadcastToUiViews('project:updated', currentProject);
+      return { ok: saved.ok, project: currentProject, error: saved.error };
     }
   );
 
@@ -1791,7 +2015,16 @@ function registerIpcHandlers(): void {
   ipcMain.on('workspace:sync-geometry', (_event, snapshot: WorkspaceGeometrySnapshot) => {
     if (!snapshot || !Array.isArray(snapshot.cards)) return;
     workspaceGeometry = snapshot;
+    const openCards = getOpenPlatformCards();
+    if (currentProject) {
+      currentProject = {
+        ...currentProject,
+        openPlatforms: openCards.map((c) => c.platform)
+      };
+    }
+    creatorOrchestrator.handleOpenPlatformsChanged(openCards);
     broadcastCreatorPanelState(null);
+    broadcastCreatorRuntimeState();
     if (activeNoteDrag) {
       refreshActiveNoteDragPosition();
     }
@@ -1810,6 +2043,60 @@ function registerIpcHandlers(): void {
 
   ipcMain.on('creator:set-open', (_event, payload: { open: boolean; source?: string }) => {
     setCreatorPanelOpen(Boolean(payload?.open));
+  });
+
+  ipcMain.handle('creator:get-runtime-state', () => creatorOrchestrator.getRuntimeState());
+
+  ipcMain.handle('creator:run', (_event, req: CreatorRunSubmitInput) => {
+    return creatorOrchestrator.submitRun(req);
+  });
+
+  ipcMain.handle('creator:cancel', (_event, req?: CreatorCancelRequest) => {
+    return creatorOrchestrator.cancelRun(req);
+  });
+
+  ipcMain.handle('creator:retry-platform', (_event, req: CreatorRetryPlatformRequest) => {
+    return creatorOrchestrator.retryPlatform(req);
+  });
+
+  ipcMain.handle(
+    'creator:mark-draft-edited',
+    (_event, payload: { platformId: PlatformId; draft?: PlatformDraft }) => {
+      if (!isPlatformId(payload?.platformId)) {
+        return { editSeq: 0 };
+      }
+      if (payload.draft) {
+        const cur = ensureProjectLoaded();
+        currentProject = {
+          ...cur,
+          drafts: {
+            ...cur.drafts,
+            [payload.platformId]: {
+              ...payload.draft,
+              platform: payload.platformId
+            }
+          }
+        };
+      }
+      return { editSeq: creatorOrchestrator.markDraftEdited(payload.platformId) };
+    }
+  );
+
+  ipcMain.handle('creator:accept-candidate', (_event, payload: { platformId: PlatformId }) => {
+    return creatorOrchestrator.acceptPendingCandidate(payload.platformId);
+  });
+
+  ipcMain.handle('creator:dismiss-candidate', (_event, payload: { platformId: PlatformId }) => {
+    return creatorOrchestrator.dismissPendingCandidate(payload.platformId);
+  });
+
+  ipcMain.on('creator:open-dock-review', (_event, payload: { platformId: PlatformId }) => {
+    if (!isPlatformId(payload?.platformId)) return;
+    if (!creatorPanelOpen) {
+      topOverlayLayer = 'dock';
+    }
+    animateDockToState('expanded', false);
+    broadcastToUiViews('creator:open-platform-review', payload.platformId);
   });
 
   ipcMain.on('note-drag:start', (_event, payload: NoteDragStartPayload) => {

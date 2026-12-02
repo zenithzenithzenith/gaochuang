@@ -1,4 +1,9 @@
-import type { PlatformId } from './types';
+import type {
+  LegacyMaterialNoteKind,
+  MaterialNoteKind,
+  WorkspacePlatformCard
+} from './creator-contract';
+import type { PlatformId, PlatformPageStatus } from './types';
 
 export const TITLEBAR_HEIGHT = 36;
 export const CREATOR_BOTTOM_MARGIN = 12;
@@ -28,6 +33,7 @@ export interface WorkspaceCardSnapshot {
   visible: boolean;
   collapsed: boolean;
   zOrder: number;
+  pageState?: PlatformPageStatus['state'];
 }
 
 export interface WorkspaceCameraSnapshot {
@@ -49,19 +55,33 @@ export interface CreatorPanelStatePayload {
   dpiScale: number;
   lastFocusTarget: FocusRestoreTarget;
   restoredFocusTarget?: FocusRestoreTarget | null;
-  openPlatforms: Array<{
-    platform: PlatformId;
-    displayName: string;
-    collapsed: boolean;
-  }>;
+  openPlatforms: WorkspacePlatformCard[];
+}
+
+export type NoteAccent = 'amber' | 'sky' | 'rose' | 'violet';
+
+export function accentForNoteKind(kind: LegacyMaterialNoteKind): NoteAccent {
+  switch (kind) {
+    case 'link':
+      return 'sky';
+    case 'image':
+      return 'rose';
+    case 'video':
+      return 'violet';
+    case 'snippet':
+      return 'sky';
+    case 'text':
+    default:
+      return 'amber';
+  }
 }
 
 export interface PrototypeStickyNote {
   id: string;
   title: string;
-  kind: 'text' | 'snippet' | 'image';
+  kind: MaterialNoteKind | 'snippet';
   excerpt: string;
-  accent: 'amber' | 'sky' | 'rose';
+  accent: NoteAccent;
 }
 
 export const PROTOTYPE_TEST_NOTES: PrototypeStickyNote[] = [
@@ -75,7 +95,7 @@ export const PROTOTYPE_TEST_NOTES: PrototypeStickyNote[] = [
   {
     id: 'note_cli_cmds',
     title: '实操命令便签',
-    kind: 'snippet',
+    kind: 'text',
     excerpt: 'npm run build && npm start（便携版直接运行 GaoChuang.exe）',
     accent: 'sky'
   },
@@ -91,9 +111,9 @@ export const PROTOTYPE_TEST_NOTES: PrototypeStickyNote[] = [
 export interface NoteDragStartPayload {
   noteId: string;
   title: string;
-  kind: PrototypeStickyNote['kind'];
+  kind: LegacyMaterialNoteKind;
   excerpt: string;
-  accent: PrototypeStickyNote['accent'];
+  accent: NoteAccent;
   contentX?: number;
   contentY?: number;
 }
@@ -150,7 +170,7 @@ export type NoteDropResult =
       noteId: string;
       noteTitle: string;
       excerpt: string;
-      accent: PrototypeStickyNote['accent'];
+      accent: NoteAccent;
       output: { canvasX: number; canvasY: number };
       timestamp: string;
     }
@@ -159,7 +179,7 @@ export type NoteDropResult =
       noteId: string;
       noteTitle: string;
       excerpt: string;
-      accent: PrototypeStickyNote['accent'];
+      accent: NoteAccent;
       output: { platformId: PlatformId };
       timestamp: string;
     };

@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type {
+  CreatorRuntimeState,
+  MaterialNote,
+  MaterialNoteKind,
+  PlatformDraftSlotProps
+} from '../../shared/creator-contract';
+import type {
   AdapterResult,
   AgentSettings,
   BootstrapInfo,
   DockState,
-  DraftRevision,
   PerfMetricEvent,
   PlatformDraft,
   PlatformId,
@@ -42,6 +47,10 @@ interface FloatingToolDockProps {
   onChangeDockState: (next: DockState) => void;
   onSelectTool: (tool: ToolId) => void;
   project: ProjectDocument;
+  creatorRuntime: CreatorRuntimeState;
+  platformDraftSlots: Record<PlatformId, PlatformDraftSlotProps>;
+  migrationBanner: string | null;
+  onDismissMigrationBanner: () => void;
   activePlatform: PlatformId;
   busyAction: string | null;
   lastFeedback: AdapterResult | { ok: boolean; message: string; manualSteps?: string[] } | null;
@@ -51,6 +60,10 @@ interface FloatingToolDockProps {
   perfMetrics: PerfMetricEvent[];
   settingsNotice: string;
   onUpdateMaterial: (next: ReleaseMaterial) => void;
+  onCreateNote: (draft: { kind: MaterialNoteKind; title: string; content: string; url?: string }) => void;
+  onDeleteNote: (noteId: string) => void;
+  onClearNoteCanvasPosition: (noteId: string) => void;
+  onToggleNotePlatformBinding: (note: MaterialNote, platformId: PlatformId) => void;
   onImportNote: () => void;
   onImportImages: () => void;
   onLoadDemo: () => void;
@@ -58,9 +71,13 @@ interface FloatingToolDockProps {
   onSelectPlatform: (platform: PlatformId) => void;
   onUpdateDraft: (platform: PlatformId, draft: PlatformDraft) => void;
   onSaveLocal: (reason?: string) => void;
-  onRestoreRevision: (rev: DraftRevision) => void;
+  onRestoreRevisionForPlatform: (revisionId: string, target: PlatformId | 'both') => void;
   onRegenerateSingle: (platform: PlatformId, instruction: string) => void;
   onRewriteParagraph: (platform: PlatformId, paragraphIndex: number | null, instruction: string) => void;
+  onRetryPlatform: (platform: PlatformId) => void;
+  onCancelPlatform: (platform: PlatformId) => void;
+  onAcceptCandidate: (platform: PlatformId) => void;
+  onDismissCandidate: (platform: PlatformId) => void;
   onFillPlatform: (platform: PlatformId) => void;
   onSavePlatformDraft: (platform: PlatformId) => void;
   onOpenPlatformDraftBox: (platform: PlatformId) => void;
@@ -149,6 +166,10 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   onChangeDockState,
   onSelectTool,
   project,
+  creatorRuntime,
+  platformDraftSlots,
+  migrationBanner,
+  onDismissMigrationBanner,
   activePlatform,
   busyAction,
   lastFeedback,
@@ -158,6 +179,10 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   perfMetrics,
   settingsNotice,
   onUpdateMaterial,
+  onCreateNote,
+  onDeleteNote,
+  onClearNoteCanvasPosition,
+  onToggleNotePlatformBinding,
   onImportNote,
   onImportImages,
   onLoadDemo,
@@ -165,9 +190,13 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   onSelectPlatform,
   onUpdateDraft,
   onSaveLocal,
-  onRestoreRevision,
+  onRestoreRevisionForPlatform,
   onRegenerateSingle,
   onRewriteParagraph,
+  onRetryPlatform,
+  onCancelPlatform,
+  onAcceptCandidate,
+  onDismissCandidate,
   onFillPlatform,
   onSavePlatformDraft,
   onOpenPlatformDraftBox,
@@ -465,12 +494,38 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
             </header>
 
             <div className="sidebar-scroll dock-panel-body">
+              {migrationBanner && (
+                <div
+                  className={`notice-box ${creatorRuntime.readOnlyFutureVersion ? 'err' : 'warn'}`}
+                  role={creatorRuntime.readOnlyFutureVersion ? 'alert' : 'status'}
+                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}
+                >
+                  <span>{migrationBanner}</span>
+                  {!creatorRuntime.readOnlyFutureVersion && (
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={onDismissMigrationBanner}
+                      aria-label="关闭迁移提示"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              )}
+
               {(activeTool === 'note' || activeTool === 'images') && (
                 <MaterialPanel
                   section={activeTool}
                   material={project.material}
+                  notes={project.notes || []}
+                  openPlatforms={creatorRuntime.openPlatforms}
                   busy={Boolean(busyAction)}
                   onUpdateMaterial={onUpdateMaterial}
+                  onCreateNote={onCreateNote}
+                  onDeleteNote={onDeleteNote}
+                  onClearNoteCanvasPosition={onClearNoteCanvasPosition}
+                  onToggleNotePlatformBinding={onToggleNotePlatformBinding}
                   onImportNote={onImportNote}
                   onImportImages={onImportImages}
                   onLoadDemo={onLoadDemo}
@@ -482,6 +537,8 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                 <DraftAgentPanel
                   section={activeTool}
                   project={project}
+                  creatorRuntime={creatorRuntime}
+                  platformDraftSlots={platformDraftSlots}
                   activePlatform={activePlatform}
                   busyAction={busyAction}
                   lastFeedback={lastFeedback}
@@ -489,10 +546,15 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                   onSelectPlatform={onSelectPlatform}
                   onUpdateDraft={onUpdateDraft}
                   onSaveLocal={onSaveLocal}
-                  onRestoreRevision={onRestoreRevision}
+                  onRestoreRevisionForPlatform={onRestoreRevisionForPlatform}
                   onGenerateBoth={onGenerateBoth}
                   onRegenerateSingle={onRegenerateSingle}
                   onRewriteParagraph={onRewriteParagraph}
+                  onRetryPlatform={onRetryPlatform}
+                  onCancelPlatform={onCancelPlatform}
+                  onAcceptCandidate={onAcceptCandidate}
+                  onDismissCandidate={onDismissCandidate}
+                  onToggleNotePlatformBinding={onToggleNotePlatformBinding}
                   onFillPlatform={onFillPlatform}
                   onSavePlatformDraft={onSavePlatformDraft}
                   onOpenPlatformDraftBox={onOpenPlatformDraftBox}

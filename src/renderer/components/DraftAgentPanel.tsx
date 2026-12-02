@@ -1,8 +1,14 @@
 import React, { useMemo, useState } from 'react';
+import {
+  PLATFORM_DISPLAY_NAMES,
+  type CreatorPlatformResult,
+  type CreatorRuntimeState,
+  type MaterialNote,
+  type PlatformDraftSlotProps
+} from '../../shared/creator-contract';
 import { runFactCheck, validateXhsDraft } from '../../shared/fact-check';
 import type {
   AdapterResult,
-  DraftRevision,
   PlatformDraft,
   PlatformId,
   PlatformPageStatus,
@@ -14,6 +20,8 @@ export type DraftSection = 'xhs' | 'csdn' | 'facts' | 'ai';
 interface DraftAgentPanelProps {
   section: DraftSection;
   project: ProjectDocument;
+  creatorRuntime: CreatorRuntimeState;
+  platformDraftSlots: Record<PlatformId, PlatformDraftSlotProps>;
   activePlatform: PlatformId;
   busyAction: string | null;
   lastFeedback: AdapterResult | { ok: boolean; message: string; manualSteps?: string[] } | null;
@@ -21,10 +29,15 @@ interface DraftAgentPanelProps {
   onSelectPlatform: (platform: PlatformId) => void;
   onUpdateDraft: (platform: PlatformId, draft: PlatformDraft) => void;
   onSaveLocal: (reason?: string) => void;
-  onRestoreRevision: (rev: DraftRevision) => void;
+  onRestoreRevisionForPlatform: (revisionId: string, target: PlatformId | 'both') => void;
   onGenerateBoth: () => void;
   onRegenerateSingle: (platform: PlatformId, instruction: string) => void;
   onRewriteParagraph: (platform: PlatformId, paragraphIndex: number | null, instruction: string) => void;
+  onRetryPlatform: (platform: PlatformId) => void;
+  onCancelPlatform: (platform: PlatformId) => void;
+  onAcceptCandidate: (platform: PlatformId) => void;
+  onDismissCandidate: (platform: PlatformId) => void;
+  onToggleNotePlatformBinding: (note: MaterialNote, platformId: PlatformId) => void;
   onFillPlatform: (platform: PlatformId) => void;
   onSavePlatformDraft: (platform: PlatformId) => void;
   onOpenPlatformDraftBox: (platform: PlatformId) => void;
@@ -41,9 +54,36 @@ const QUICK_INSTRUCTIONS = [
   '口语化改写，读起来更顺手'
 ];
 
+function formatReviewBadge(
+  result: CreatorPlatformResult | null,
+  hasPendingCandidate: boolean
+): { label: string; cls: string } {
+  if (!result) {
+    return { label: '尚未由 AI 生成', cls: 'is-muted' };
+  }
+  if (result.status === 'running' || result.status === 'pending') {
+    return { label: 'AI 生成中…', cls: 'is-running' };
+  }
+  if (hasPendingCandidate || result.conflictWithManualEdit) {
+    return { label: '有待确认候选（已保护手稿）', cls: 'is-warn' };
+  }
+  if (result.status === 'succeeded') {
+    return { label: '已生成 · 待审阅确认', cls: 'is-ok' };
+  }
+  if (result.status === 'failed') {
+    return { label: '生成失败（原稿已保留）', cls: 'is-err' };
+  }
+  if (result.status === 'aborted') {
+    return { label: '已取消', cls: 'is-muted' };
+  }
+  return { label: '迟到结果已忽略', cls: 'is-muted' };
+}
+
 export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
   section,
   project,
+  creatorRuntime,
+  platformDraftSlots,
   activePlatform,
   busyAction,
   lastFeedback,
@@ -51,10 +91,15 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
   onSelectPlatform,
   onUpdateDraft,
   onSaveLocal,
-  onRestoreRevision,
+  onRestoreRevisionForPlatform,
   onGenerateBoth,
   onRegenerateSingle,
   onRewriteParagraph,
+  onRetryPlatform,
+  onCancelPlatform,
+  onAcceptCandidate,
+  onDismissCandidate,
+  onToggleNotePlatformBinding,
   onFillPlatform,
   onSavePlatformDraft,
   onOpenPlatformDraftBox,
@@ -66,11 +111,26 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
   const [topicInput, setTopicInput] = useState('');
   const [rewriteInstruction, setRewriteInstruction] = useState('');
   const [selectedParagraph, setSelectedParagraph] = useState<string>('all');
+  const [revPlatformFilter, setRevPlatformFilter] = useState<'all' | PlatformId>('all');
+  const [previewRevision, setPreviewRevision] = useState<{
+    revisionId: string;
+    platform: PlatformId;
+  } | null>(null);
 
   const effectivePlatform: PlatformId =
     section === 'xhs' ? 'xhs' : section === 'csdn' ? 'csdn' : activePlatform;
 
-  const draft = project.drafts[effectivePlatform];
+  const slot = platformDraftSlots[effectivePlatform];
+  const draft = slot.draft;
+  const runResult = slot.runResult;
+  const pendingCandidate = creatorRuntime.pendingCandidatesByPlatform[effectivePlatform] || null;
+  const isPlatformRunning = runResult?.status === 'running' || runResult?.status === 'pending';
+
+  const boundNotes = useMemo(
+    () => (project.notes || []).filter((note) => note.boundPlatformIds.includes(effectivePlatform)),
+    [project.notes, effectivePlatform]
+  );
+
   const xhsValidation = useMemo(() => validateXhsDraft(project.drafts.xhs), [project.drafts.xhs]);
   const factReport = useMemo(
     () => runFactCheck(project.material.content, project.drafts.xhs, project.drafts.csdn),
@@ -128,7 +188,7 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
   const handleRewriteSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const instr = rewriteInstruction.trim();
-    if (!instr || busyAction) return;
+    if (!instr || busyAction || isPlatformRunning) return;
     if (selectedParagraph === 'regen') {
       onRegenerateSingle(effectivePlatform, instr);
     } else if (selectedParagraph === 'all') {
@@ -144,7 +204,7 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
   const xhsTitleInvalid = isXhs && (titleChars > 20 || /[\r\n]/.test(draft.title || ''));
   const status = project.status;
   const pageStatus = pageStatuses[effectivePlatform];
-  const canGenerate = project.material.content.trim().length >= 10;
+  const canGenerate = project.material.content.trim().length >= 10 || (project.notes || []).length > 0;
 
   const feedbackBox = lastFeedback && (
     <div
@@ -165,6 +225,14 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
 
   if (section === 'facts') {
     const totalMissing = factReport.items.filter((item) => !item.inXhs || !item.inCsdn).length;
+    const filteredRevisions = project.revisions.filter((rev) => {
+      if (revPlatformFilter === 'all') return true;
+      return rev.platform === 'both' || rev.platform === revPlatformFilter;
+    });
+    const activePreviewRev = previewRevision
+      ? project.revisions.find((r) => r.id === previewRevision.revisionId) || null
+      : null;
+
     return (
       <>
         <section className="panel-card subtle">
@@ -180,7 +248,7 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
             </button>
           </div>
           <p className="hint-text">
-            最近保存：{status.localSavedAt || '尚未手动或自动落盘'}。可在下方核对双平台事实保留情况或回退历史快照。
+            最近保存：{status.localSavedAt || '尚未手动或自动落盘'}。支持按平台独立预览历史版本并恢复（恢复前自动保存当前稿）。
           </p>
         </section>
 
@@ -206,29 +274,127 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
         </details>
 
         <details className="disclosure" open>
-          <summary>本地版本历史（共 {project.revisions.length} 个快照）</summary>
-          {project.revisions.length === 0 ? (
-            <p className="hint-text">生成初稿、改写或手动保存后，此处会保留历史快照以便随时回退。</p>
+          <summary>按平台版本历史（共 {project.revisions.length} 个快照）</summary>
+          <div className="segment-group cols-3" role="group" aria-label="按平台筛选历史快照" style={{ marginBottom: 8 }}>
+            {(['all', 'xhs', 'csdn'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                className={`segment-btn ${revPlatformFilter === tab ? 'active' : ''}`}
+                onClick={() => setRevPlatformFilter(tab)}
+              >
+                {tab === 'all' ? '全部' : PLATFORM_DISPLAY_NAMES[tab]}
+              </button>
+            ))}
+          </div>
+
+          {activePreviewRev && previewRevision && (
+            <div className="revision-preview-card" role="region" aria-label="版本预览">
+              <div className="panel-title-row">
+                <strong>
+                  预览 {PLATFORM_DISPLAY_NAMES[previewRevision.platform]} · {activePreviewRev.createdAt}
+                </strong>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => setPreviewRevision(null)}
+                >
+                  关闭预览
+                </button>
+              </div>
+              {(() => {
+                const snapDraft = activePreviewRev[previewRevision.platform];
+                return (
+                  <div className="revision-preview-body">
+                    <div className="hint-text">快照原因：{activePreviewRev.reason}</div>
+                    <div>
+                      <strong>标题：</strong>
+                      <span>{snapDraft.title || '（空标题）'}</span>
+                    </div>
+                    <div className="hint-text">
+                      来源：{snapDraft.modelLabel || snapDraft.generatedBy} · 话题 {snapDraft.topics.length} 个 · 配图 {snapDraft.imageIds.length} 张
+                    </div>
+                    <pre className="revision-preview-text">{snapDraft.body || '（空正文）'}</pre>
+                    <div className="btn-row">
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-xs"
+                        onClick={() => {
+                          onRestoreRevisionForPlatform(activePreviewRev.id, previewRevision.platform);
+                          setPreviewRevision(null);
+                        }}
+                      >
+                        仅恢复 {PLATFORM_DISPLAY_NAMES[previewRevision.platform]}（先备份当前稿）
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {filteredRevisions.length === 0 ? (
+            <p className="hint-text">生成初稿、改写或手动保存后，此处会保留历史快照以便按平台预览和回退。</p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {project.revisions.slice(0, 10).map((rev) => (
-                <div key={rev.id} className="stage-item">
-                  <div>
-                    <div style={{ fontWeight: 600 }}>{rev.reason}</div>
-                    <div className="hint-text">{rev.createdAt}</div>
+              {filteredRevisions.slice(0, 12).map((rev) => (
+                <div key={rev.id} className="revision-item-card">
+                  <div className="revision-item-head">
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{rev.reason}</div>
+                      <div className="hint-text">
+                        {rev.createdAt} · 范围：
+                        {rev.platform === 'both' ? '双平台' : PLATFORM_DISPLAY_NAMES[rev.platform]}
+                      </div>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-xs"
-                    onClick={() => onRestoreRevision(rev)}
-                  >
-                    恢复
-                  </button>
+                  <div className="btn-row" style={{ marginTop: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => setPreviewRevision({ revisionId: rev.id, platform: 'xhs' })}
+                    >
+                      预览小红书
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => setPreviewRevision({ revisionId: rev.id, platform: 'csdn' })}
+                    >
+                      预览 CSDN
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => onRestoreRevisionForPlatform(rev.id, 'xhs')}
+                      title="恢复前会自动保存当前稿件为历史快照，仅替换小红书稿件"
+                    >
+                      仅恢复小红书
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => onRestoreRevisionForPlatform(rev.id, 'csdn')}
+                      title="恢复前会自动保存当前稿件为历史快照，仅替换 CSDN 稿件"
+                    >
+                      仅恢复 CSDN
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => onRestoreRevisionForPlatform(rev.id, 'both')}
+                      title="恢复前会自动保存当前双平台稿件为历史快照"
+                    >
+                      恢复双平台
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
           )}
         </details>
+
+        {feedbackBox}
       </>
     );
   }
@@ -237,9 +403,9 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
     return (
       <>
         <section className="panel-card subtle">
-          <h2 className="panel-title">一键生成双平台初稿</h2>
+          <h2 className="panel-title">按已打开平台生成初稿</h2>
           <p className="hint-text">
-            基于左侧「发布说明」素材，一次性生成适配小红书图文与 CSDN 教程的独立初稿。
+            也可直接使用窗口底部正中「AI 创作面板 (Ctrl+J)」按需勾选单个或多个平台生成，结果仅回传至左侧审稿。
           </p>
           <button
             type="button"
@@ -248,10 +414,10 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
             onClick={onGenerateBoth}
             style={{ width: '100%', padding: '9px 12px' }}
           >
-            {busyAction === 'agent' ? '正在生成双平台初稿...' : '生成小红书图文 + CSDN 教程初稿 →'}
+            {busyAction === 'agent' ? '正在生成初稿...' : '生成已打开平台初稿 →'}
           </button>
           {!canGenerate && (
-            <p className="hint-text">请先在「发布说明」导入或输入至少 10 个字的素材，再生成双平台稿件。</p>
+            <p className="hint-text">请先在「发布说明」导入或新建至少一条素材，再生成稿件。</p>
           )}
         </section>
 
@@ -343,9 +509,11 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={Boolean(busyAction) || !rewriteInstruction.trim()}
+              disabled={Boolean(busyAction) || isPlatformRunning || !rewriteInstruction.trim()}
             >
-              {busyAction === 'agent' ? 'Agent 改写中...' : `执行改写（仅改 ${isXhs ? '小红书' : 'CSDN'}）`}
+              {busyAction === 'agent' || isPlatformRunning
+                ? 'Agent 改写中...'
+                : `执行改写（仅改 ${isXhs ? '小红书' : 'CSDN'}）`}
             </button>
           </form>
         </section>
@@ -355,8 +523,90 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
     );
   }
 
+  const reviewBadge = formatReviewBadge(runResult, Boolean(pendingCandidate));
+
   return (
     <>
+      {/* Per-Platform Reviewable Generation Status Card */}
+      <section className="panel-card subtle review-status-card" aria-label="AI 审稿与生成状态">
+        <div className="panel-title-row">
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className={`platform-dot ${effectivePlatform}`} />
+            <h2 className="panel-title">{isXhs ? '小红书审稿状态' : 'CSDN 审稿状态'}</h2>
+          </div>
+          <span className={`creator-status-pill ${reviewBadge.cls}`}>{reviewBadge.label}</span>
+        </div>
+
+        {runResult && (
+          <div className="hint-text" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <span>请求：{runResult.requestId}</span>
+            <span>代次：#{runResult.platformEpoch}</span>
+            {typeof runResult.latencyMs === 'number' && <span>耗时：{runResult.latencyMs}ms</span>}
+          </div>
+        )}
+
+        {runResult?.notice && <div className="hint-text">{runResult.notice}</div>}
+        {runResult?.error?.message && (
+          <div className="field-error" role="alert">
+            <span>{runResult.error.message}</span>
+          </div>
+        )}
+
+        <div className="btn-row">
+          {isPlatformRunning && (
+            <button
+              type="button"
+              className="btn btn-xs btn-danger-outline"
+              onClick={() => onCancelPlatform(effectivePlatform)}
+            >
+              取消本平台生成
+            </button>
+          )}
+          {(runResult?.status === 'failed' || runResult?.status === 'aborted') && (
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={() => onRetryPlatform(effectivePlatform)}
+            >
+              仅重试 {PLATFORM_DISPLAY_NAMES[effectivePlatform]}
+            </button>
+          )}
+        </div>
+
+        {/* Manual-Edit Conflict Pending Candidate Card */}
+        {pendingCandidate && (
+          <div className="candidate-conflict-card" role="alert">
+            <div className="panel-title-row">
+              <strong>AI 候选稿已就绪（生成期间你编辑了手稿）</strong>
+              <span className="badge warn">未覆盖当前手稿</span>
+            </div>
+            <div className="hint-text">
+              候选标题：{pendingCandidate.draft.title || '（空标题）'}
+            </div>
+            <pre className="candidate-preview-snippet">
+              {pendingCandidate.draft.body.slice(0, 260)}
+              {pendingCandidate.draft.body.length > 260 ? '…' : ''}
+            </pre>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                onClick={() => onAcceptCandidate(effectivePlatform)}
+              >
+                采纳 AI 候选稿（先自动备份手稿）
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={() => onDismissCandidate(effectivePlatform)}
+              >
+                保留当前手稿
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Three-stage separated status dashboard */}
       <section className="panel-card subtle">
         <div className="panel-title-row">
@@ -507,6 +757,32 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
             </div>
           </div>
         )}
+
+        {/* Bound Material Notes for this platform */}
+        <div className="field">
+          <label>已绑定到本平台的素材便签（{boundNotes.length}）</label>
+          {boundNotes.length === 0 ? (
+            <p className="hint-text">
+              暂无绑定便签。可将左栏素材便签拖到右侧{PLATFORM_DISPLAY_NAMES[effectivePlatform]}卡片，或在素材页点击绑定。
+            </p>
+          ) : (
+            <div className="chip-wrap">
+              {boundNotes.map((note) => (
+                <span key={note.id} className="chip" title={note.id}>
+                  {note.title}
+                  {note.canvasPosition && ` (${note.canvasPosition.canvasX},${note.canvasPosition.canvasY})`}
+                  <button
+                    type="button"
+                    aria-label={`取消绑定 ${note.title}`}
+                    onClick={() => onToggleNotePlatformBinding(note, effectivePlatform)}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Bound Images */}
         <div className="field">

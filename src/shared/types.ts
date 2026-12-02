@@ -1,4 +1,15 @@
 import type {
+  CreatorCancelRequest,
+  CreatorRetryPlatformRequest,
+  CreatorRunEvent,
+  CreatorRunSubmitInput,
+  CreatorRunSubmitResponse,
+  CreatorRuntimeState,
+  MaterialNote,
+  NoteCanvasPosition,
+  ProjectDocumentV2
+} from './creator-contract';
+import type {
   CreatorPanelStatePayload,
   NoteDragCancelEvent,
   NoteDragCancelReason,
@@ -7,6 +18,8 @@ import type {
   NoteDropResult,
   WorkspaceGeometrySnapshot
 } from './creator-prototype';
+
+export * from './creator-contract';
 
 export type PlatformId = 'xhs' | 'csdn';
 
@@ -90,7 +103,7 @@ export interface DeliveryStageStatus {
   csdnVerifyMethod: 'none' | 'save-banner' | 'reopen-check' | 'manual';
 }
 
-export interface ProjectDocument {
+export interface ProjectDocumentV1 {
   version: 1;
   projectName: string;
   material: ReleaseMaterial;
@@ -101,6 +114,8 @@ export interface ProjectDocument {
   revisions: DraftRevision[];
   status: DeliveryStageStatus;
 }
+
+export type ProjectDocument = ProjectDocumentV2;
 
 export interface AgentSettings {
   mode: 'auto' | 'llm' | 'structured-local';
@@ -234,18 +249,69 @@ export interface GaoChuangApi {
   getBootstrapInfo: () => Promise<BootstrapInfo>;
   notifyUiFirstFrame: () => void;
 
-  // Project & material persistence
+  // Project & material persistence (v2 with v1 migration & original-file protection)
   loadProject: () => Promise<ProjectDocument>;
-  saveProject: (project: ProjectDocument, revisionReason?: string, revisionPlatform?: PlatformId | 'both') => Promise<{ ok: boolean; savedAt: string; project: ProjectDocument }>;
+  getProjectMigrationMeta: () => Promise<{
+    migratedFromVersion: number | null;
+    warnings: string[];
+    backupCreatedPath?: string;
+    readOnlyFutureVersion: boolean;
+  }>;
+  saveProject: (
+    project: ProjectDocument,
+    revisionReason?: string,
+    revisionPlatform?: PlatformId | 'both'
+  ) => Promise<{
+    ok: boolean;
+    savedAt: string;
+    project: ProjectDocument;
+    readOnlyBlocked?: boolean;
+    error?: string;
+  }>;
+  restoreRevisionForPlatform: (
+    revisionId: string,
+    target: PlatformId | 'both'
+  ) => Promise<{
+    ok: boolean;
+    project: ProjectDocument;
+    backupRevisionId?: string;
+    error?: string;
+  }>;
+  upsertNote: (note: MaterialNote) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
+  deleteNote: (noteId: string) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
+  updateNotePlacement: (
+    noteId: string,
+    position: NoteCanvasPosition | null
+  ) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
+  bindNotePlatform: (
+    noteId: string,
+    platformId: PlatformId
+  ) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
+  unbindNotePlatform: (
+    noteId: string,
+    platformId: PlatformId
+  ) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
   importReleaseNoteFile: () => Promise<{ canceled: boolean; title?: string; sourcePath?: string; content?: string; error?: string }>;
   importImageFiles: () => Promise<{ canceled: boolean; images: ImageAsset[]; error?: string }>;
   loadDemoAssets: () => Promise<{ ok: boolean; title: string; sourcePath: string; content: string; images: ImageAsset[]; error?: string }>;
 
-  // Agent settings & generation
+  // Agent settings & legacy generation compatibility
   loadAgentSettings: () => Promise<AgentSettings>;
   saveAgentSettings: (settings: AgentSettings) => Promise<{ ok: boolean }>;
   generateDrafts: (req: GenerateDualRequest) => Promise<AgentGenerationResult>;
   rewriteDraft: (req: RewriteParagraphRequest) => Promise<AgentGenerationResult>;
+
+  // Phase 2 Creator Run Orchestration (per-platform dispatch, epoch, cancel, retry, manual-edit conflict)
+  getCreatorRuntimeState: () => Promise<CreatorRuntimeState>;
+  runCreator: (req: CreatorRunSubmitInput) => Promise<CreatorRunSubmitResponse>;
+  cancelCreatorRun: (req?: CreatorCancelRequest) => Promise<{ ok: boolean; cancelledPlatforms: PlatformId[] }>;
+  retryCreatorPlatform: (req: CreatorRetryPlatformRequest) => Promise<CreatorRunSubmitResponse>;
+  markDraftEdited: (platformId: PlatformId, draft?: PlatformDraft) => Promise<{ editSeq: number }>;
+  acceptPendingCandidate: (
+    platformId: PlatformId
+  ) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
+  dismissPendingCandidate: (platformId: PlatformId) => Promise<{ ok: boolean }>;
+  openDockForPlatformReview: (platformId: PlatformId) => void;
 
   // Workspace cards, topmost dockView & native WebContentsView sync
   syncCardBounds: (cards: CardBoundsPayload[]) => void;
@@ -302,4 +368,8 @@ export interface GaoChuangApi {
   onCreatorPanelFocusInput: (cb: () => void) => () => void;
   onNoteDropped: (cb: (result: NoteDropResult) => void) => () => void;
   onNoteDragCancelled: (cb: (event: NoteDragCancelEvent) => void) => () => void;
+  onProjectUpdated: (cb: (project: ProjectDocument) => void) => () => void;
+  onCreatorEvent: (cb: (event: CreatorRunEvent) => void) => () => void;
+  onCreatorRuntimeStateChanged: (cb: (state: CreatorRuntimeState) => void) => () => void;
+  onOpenPlatformReview: (cb: (platformId: PlatformId) => void) => () => void;
 }
