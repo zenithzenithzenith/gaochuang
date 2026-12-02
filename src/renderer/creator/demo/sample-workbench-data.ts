@@ -1,7 +1,7 @@
 import type { DraftRevision, PlatformDraft, PlatformId } from '../../../shared/types';
 import type {
-  AgentSettingsV2View,
   ComposerAttachment,
+  ModelSettingsView,
   WorkbenchNote,
   WorkspacePlatformCard
 } from '../production/types';
@@ -220,10 +220,11 @@ export const DEMO_NOTES: WorkbenchNote[] = [
   }
 ];
 
-export const DEMO_SETTINGS: AgentSettingsV2View = {
-  version: 2,
+export const DEMO_SETTINGS: ModelSettingsView = {
   mode: 'auto',
   activeConnectionId: 'conn-demo-deepseek',
+  secretStorageAvailable: true,
+  persistent: true,
   connections: [
     {
       id: 'conn-demo-deepseek',
@@ -231,21 +232,21 @@ export const DEMO_SETTINGS: AgentSettingsV2View = {
       protocol: 'openai-compatible',
       baseUrl: 'https://api.deepseek.com/v1',
       model: 'deepseek-chat',
+      vision: 'no',
       models: [
-        { id: 'deepseek-chat', source: 'remote', vision: 'no', displayName: 'deepseek-chat' },
-        { id: 'deepseek-reasoner', source: 'remote', vision: 'no', displayName: 'deepseek-reasoner' }
+        { id: 'deepseek-chat', source: 'discovered' },
+        { id: 'deepseek-reasoner', source: 'discovered' }
       ],
       hasApiKey: true,
-      apiKeyHint: '••••a1b2',
-      keyStorage: 'encrypted',
+      keyStorage: 'safe-storage',
+      keyNeedsReentry: false,
       lastTest: {
-        at: '2026-12-02T10:12:00.000Z',
         ok: true,
         model: 'deepseek-chat',
         latencyMs: 312,
-        message: '已生成 16 token 测试文本'
+        attempts: 1,
+        testedAt: '2026-12-02T10:12:00.000Z'
       },
-      createdAt: '2026-11-28T08:00:00.000Z',
       updatedAt: '2026-12-02T10:12:00.000Z'
     },
     {
@@ -254,18 +255,23 @@ export const DEMO_SETTINGS: AgentSettingsV2View = {
       protocol: 'openai-compatible',
       baseUrl: 'http://127.0.0.1:11434/v1',
       model: 'qwen2.5:7b',
-      models: [{ id: 'qwen2.5:7b', source: 'manual', vision: 'unknown' }],
+      vision: 'unknown',
+      models: [{ id: 'qwen2.5:7b', source: 'manual' }],
       hasApiKey: false,
-      apiKeyHint: null,
       keyStorage: 'none',
+      keyNeedsReentry: false,
       lastTest: {
-        at: '2026-12-02T10:14:00.000Z',
         ok: false,
         model: 'qwen2.5:7b',
-        errorKind: 'NETWORK_ERROR',
-        message: '连接被拒绝，请确认本地服务已启动'
+        latencyMs: 0,
+        attempts: 1,
+        testedAt: '2026-12-02T10:14:00.000Z',
+        error: {
+          kind: 'network',
+          message: '连接被拒绝，请确认本地服务已启动',
+          retryable: true
+        }
       },
-      createdAt: '2026-11-29T08:00:00.000Z',
       updatedAt: '2026-12-02T10:14:00.000Z'
     },
     {
@@ -274,14 +280,15 @@ export const DEMO_SETTINGS: AgentSettingsV2View = {
       protocol: 'gemini',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
       model: 'gemini-2.5-flash',
+      vision: 'yes',
       models: [
-        { id: 'gemini-2.5-flash', source: 'remote', vision: 'yes' },
-        { id: 'gemini-2.5-pro', source: 'remote', vision: 'yes' }
+        { id: 'gemini-2.5-flash', source: 'discovered' },
+        { id: 'gemini-2.5-pro', source: 'discovered' }
       ],
       hasApiKey: true,
-      apiKeyHint: '••••9f0c',
       keyStorage: 'session-only',
-      createdAt: '2026-11-30T08:00:00.000Z',
+      keyNeedsReentry: false,
+      lastTest: null,
       updatedAt: '2026-11-30T08:00:00.000Z'
     }
   ]

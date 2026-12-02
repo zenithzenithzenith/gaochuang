@@ -4,6 +4,8 @@ import { CreatorIcon } from '../Icon';
 import type {
   CreatorPlatformResult,
   CreatorPlatformStatus,
+  DraftReopenRequest,
+  EditorPlatformBusy,
   EditorModuleProps,
   WorkbenchNote,
   WorkspacePlatformCard
@@ -48,7 +50,7 @@ function emptyDraft(platformId: PlatformId): PlatformDraft {
   };
 }
 
-function formatUpdatedAt(value: string | null): string {
+function formatUpdatedAt(value: string | null | undefined): string {
   if (!value) return '尚未保存';
   return value.replace('T', ' ').slice(0, 16);
 }
@@ -65,6 +67,9 @@ interface PlatformEditCardProps {
   notes: WorkbenchNote[];
   result: CreatorPlatformResult | null;
   candidate: PlatformDraft | null;
+  reviewedAt: string | null;
+  busy: EditorPlatformBusy;
+  reopenRequest: DraftReopenRequest | null;
   open: boolean;
   onToggleOpen: () => void;
   onEditDraft: (next: PlatformDraft) => void;
@@ -72,6 +77,10 @@ interface PlatformEditCardProps {
   onAcceptCandidate: () => void;
   onDismissCandidate: () => void;
   onExplicitFillWebpage: () => void;
+  onSaveDraft: () => void;
+  onRequestReopenDraft?: () => void;
+  onConfirmReopenDraft?: () => void;
+  onCancelReopenDraft?: () => void;
   onRetryPlatform?: () => void;
   onCancelPlatform?: () => void;
 }
@@ -82,6 +91,9 @@ const PlatformEditCard = ({
   notes,
   result,
   candidate,
+  reviewedAt,
+  busy,
+  reopenRequest,
   open,
   onToggleOpen,
   onEditDraft,
@@ -89,6 +101,10 @@ const PlatformEditCard = ({
   onAcceptCandidate,
   onDismissCandidate,
   onExplicitFillWebpage,
+  onSaveDraft,
+  onRequestReopenDraft,
+  onConfirmReopenDraft,
+  onCancelReopenDraft,
   onRetryPlatform,
   onCancelPlatform
 }: PlatformEditCardProps) => {
@@ -102,6 +118,9 @@ const PlatformEditCard = ({
   const boundNotes = notes.filter((note) => note.boundPlatformIds.includes(platform.platform));
   const running = result?.status === 'running' || result?.status === 'pending';
   const failed = result?.status === 'failed' || result?.status === 'aborted';
+  const hasContent = Boolean(draft.title.trim() || draft.body.trim());
+  const editorReady = platform.pageState === 'editor_ready';
+  const anyBusy = Boolean(busy.fill || busy.save || busy.reopen);
 
   const patch = (partial: Partial<PlatformDraft>) => {
     onEditDraft({
@@ -145,6 +164,7 @@ const PlatformEditCard = ({
               <strong>{platform.displayName}</strong>
               <span className="ct-soft-pill">{PAGE_STATE_LABEL[platform.pageState]}</span>
               {platform.collapsed && <span className="ct-soft-pill">已折叠</span>}
+              {reviewedAt && <span className="ct-soft-pill">已审 {formatUpdatedAt(reviewedAt)}</span>}
             </span>
             <span className="ct-edit-subline">
               {draft.title.trim() || '尚未创建稿件'} · {Array.from(draft.body).length} 字 ·{' '}
@@ -219,6 +239,48 @@ const PlatformEditCard = ({
                 </button>
                 <button type="button" className="ct-btn ct-btn-ghost ct-btn-sm" onClick={onDismissCandidate}>
                   保留当前手稿
+                </button>
+              </footer>
+            </section>
+          )}
+
+          {reopenRequest && (
+            <section className="ct-reopen-card" aria-label={`${platform.displayName}草稿重开确认`}>
+              <header className="ct-reopen-head">
+                <div>
+                  <strong>检测到较新的本地草稿</strong>
+                  <span>
+                    保存于 {formatUpdatedAt(reopenRequest.savedAt)}
+                    {reopenRequest.reason ? ` · ${reopenRequest.reason}` : ''}
+                  </span>
+                </div>
+                <span className="ct-status-pill is-warn">
+                  <span className="ct-status-dot" aria-hidden="true" />
+                  待确认
+                </span>
+              </header>
+              <p>
+                {reopenRequest.hasUnsavedChanges
+                  ? '当前编辑栏有未保存修改。重新打开会用本地草稿替换当前内容，请先确认或存草稿。'
+                  : '重新打开会用本地草稿替换当前内容。'}
+              </p>
+              <footer className="ct-reopen-actions">
+                <button
+                  type="button"
+                  className="ct-btn ct-btn-primary ct-btn-sm"
+                  disabled={Boolean(busy.reopen)}
+                  onClick={onConfirmReopenDraft}
+                >
+                  <CreatorIcon name="restore" size={14} />
+                  {busy.reopen ? '正在重开…' : '重新打开草稿'}
+                </button>
+                <button
+                  type="button"
+                  className="ct-btn ct-btn-ghost ct-btn-sm"
+                  disabled={Boolean(busy.reopen)}
+                  onClick={onCancelReopenDraft}
+                >
+                  继续当前编辑
                 </button>
               </footer>
             </section>
@@ -343,21 +405,69 @@ const PlatformEditCard = ({
           </div>
 
           <footer className="ct-edit-foot">
-            <span>
-              最近更新 {formatUpdatedAt(draft.updatedAt)}
-              {result?.status === 'succeeded' ? ' · AI 结果只回传编辑栏' : ''}
-            </span>
-            <div className="ct-inline-actions">
-              <span className="ct-fill-hint">只填入已打开的平台编辑页，不点击发布。</span>
-              <button
-                type="button"
-                className="ct-btn ct-btn-primary ct-btn-sm"
-                disabled={!draft.title.trim() && !draft.body.trim()}
-                onClick={onExplicitFillWebpage}
-              >
-                <CreatorIcon name="editor" size={14} />
-                生成初稿并填入工作区
-              </button>
+            <div className="ct-edit-status-line">
+              <span>最近更新 {formatUpdatedAt(draft.updatedAt)}</span>
+              <span>
+                {reviewedAt ? `已审 ${formatUpdatedAt(reviewedAt)}` : '尚未标记已审'}
+              </span>
+              {result?.status === 'succeeded' && <span>AI 结果只回传编辑栏</span>}
+            </div>
+
+            <div className="ct-edit-action-groups">
+              <div className="ct-edit-action-group">
+                <span className="ct-action-label">本地草稿</span>
+                <div className="ct-inline-actions">
+                  {onRequestReopenDraft && (
+                    <button
+                      type="button"
+                      className="ct-btn ct-btn-ghost ct-btn-sm"
+                      disabled={anyBusy}
+                      onClick={onRequestReopenDraft}
+                    >
+                      <CreatorIcon name="restore" size={14} />
+                      重新打开
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ct-btn ct-btn-soft ct-btn-sm"
+                    disabled={Boolean(busy.save)}
+                    onClick={onSaveDraft}
+                  >
+                    <CreatorIcon name="check" size={14} />
+                    {busy.save ? '保存中…' : '存草稿'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="ct-edit-action-group is-platform">
+                <span className="ct-action-label">平台网页</span>
+                <div className="ct-inline-actions">
+                  <span className="ct-fill-hint">
+                    {editorReady
+                      ? '只填入已打开的平台编辑页，不点击发布。'
+                      : `当前为「${PAGE_STATE_LABEL[platform.pageState]}」，编辑页就绪后才能填入。`}
+                  </span>
+                  <button
+                    type="button"
+                    className="ct-btn ct-btn-primary ct-btn-sm"
+                    disabled={Boolean(busy.fill) || !hasContent || !editorReady || titleOverLimit}
+                    title={
+                      !editorReady
+                        ? '平台编辑页未就绪'
+                        : titleOverLimit
+                          ? '先精简标题'
+                          : !hasContent
+                            ? '先写入标题或正文'
+                            : '只填入，不发布'
+                    }
+                    onClick={onExplicitFillWebpage}
+                  >
+                    <CreatorIcon name="editor" size={14} />
+                    {busy.fill ? '填入中…' : '填入平台编辑页'}
+                  </button>
+                </div>
+              </div>
             </div>
           </footer>
         </div>
@@ -372,11 +482,18 @@ export const EditorModule = ({
   notes,
   activeRun,
   pendingCandidates,
+  reviewedAt = {},
+  busyByPlatform = {},
+  reopenRequests = {},
   onEditDraft,
   onToggleNoteBinding,
   onAcceptCandidate,
   onDismissCandidate,
   onExplicitFillWebpage,
+  onSaveDraft,
+  onRequestReopenDraft,
+  onConfirmReopenDraft,
+  onCancelReopenDraft,
   onRetryPlatform,
   onCancelPlatform,
   onOpenMaterials,
@@ -399,20 +516,21 @@ export const EditorModule = ({
     return status === 'running' || status === 'pending';
   }).length;
   const candidateCount = platforms.filter((platform) => pendingCandidates[platform.platform]).length;
+  const reopenCount = platforms.filter((platform) => reopenRequests[platform.platform]).length;
 
   return (
     <div className="ct-editor">
       <div className="ct-editor-summary">
         <div>
-          <span className="ct-eyebrow">正式入口 · 编辑</span>
+          <span className="ct-eyebrow">编辑</span>
           <h2>
             {platforms.length === 0
               ? '没有可编辑的平台'
-              : `${platforms.length} 个平台 · ${runningCount} 个运行中 · ${candidateCount} 个待接受候选`}
+              : `${platforms.length} 个平台 · ${runningCount} 个运行中 · ${candidateCount} 个待接受 · ${reopenCount} 个待重开`}
           </h2>
         </div>
         <div className="ct-editor-summary-actions">
-          <p>按平台展示运行状态与稿件。AI 结果只回传到这里，填入平台网页必须由你点击。</p>
+          <p>AI 结果只回传到编辑栏；存草稿、重新打开和填入平台网页是三个独立动作。</p>
           <div className="ct-inline-actions">
             {onOpenMaterials && (
               <button type="button" className="ct-text-btn" onClick={onOpenMaterials}>
@@ -448,6 +566,9 @@ export const EditorModule = ({
               notes={notes}
               result={activeRun?.results[platform.platform] ?? null}
               candidate={pendingCandidates[platform.platform] ?? null}
+              reviewedAt={reviewedAt[platform.platform] ?? null}
+              busy={busyByPlatform[platform.platform] ?? {}}
+              reopenRequest={reopenRequests[platform.platform] ?? null}
               open={openIds.includes(platform.platform)}
               onToggleOpen={() =>
                 setOpenIds((previous) =>
@@ -461,6 +582,16 @@ export const EditorModule = ({
               onAcceptCandidate={() => onAcceptCandidate(platform.platform)}
               onDismissCandidate={() => onDismissCandidate(platform.platform)}
               onExplicitFillWebpage={() => onExplicitFillWebpage(platform.platform)}
+              onSaveDraft={() => onSaveDraft(platform.platform)}
+              onRequestReopenDraft={
+                onRequestReopenDraft ? () => onRequestReopenDraft(platform.platform) : undefined
+              }
+              onConfirmReopenDraft={
+                onConfirmReopenDraft ? () => onConfirmReopenDraft(platform.platform) : undefined
+              }
+              onCancelReopenDraft={
+                onCancelReopenDraft ? () => onCancelReopenDraft(platform.platform) : undefined
+              }
               onRetryPlatform={onRetryPlatform ? () => onRetryPlatform(platform.platform) : undefined}
               onCancelPlatform={onCancelPlatform ? () => onCancelPlatform(platform.platform) : undefined}
             />

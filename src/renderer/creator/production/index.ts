@@ -1,7 +1,8 @@
 import '../creator.css';
 import './production.css';
 
-export { CreatorWorkbench } from './CreatorWorkbench';
+export { CreatorDockPanel } from './CreatorDockPanel';
+export { CreatorBottomDock } from './CreatorBottomDock';
 export { EditorModule } from './EditorModule';
 export { MaterialsModule } from './MaterialsModule';
 export { ReviewModule } from './ReviewModule';
@@ -9,32 +10,35 @@ export { ModelsModule } from './ModelsModule';
 export { CreatorComposer } from './AiComposer';
 export { diffTextLines, normalizeTextLines, summarizeDiff } from './diff';
 export type { DiffLine, DiffLineKind } from './diff';
+export type { CreatorBottomDockProps } from './CreatorBottomDock';
 export type {
-  AgentSettingsV2View,
-  ApiKeyAction,
+  ApiKeyInput,
   ComposerAttachment,
-  ConnectionFormInput,
-  ConnectionFormPatch,
+  ConnectionInput,
   ConnectionTarget,
   ConnectionTestSummary,
+  ConnectionView,
   CreatorComposerProps,
+  CreatorDockPanelProps,
   CreatorError,
   CreatorPlatformResult,
   CreatorPlatformStatus,
   CreatorRunSnapshot,
-  CreatorWorkbenchProps,
+  DraftReopenRequest,
   EditorModuleProps,
+  EditorPlatformBusy,
+  KeyStorage,
   MaterialsModuleProps,
-  ModelConnectionView,
-  ModelEntry,
+  ModelListEntry,
+  ModelMode,
   ModelPendingAction,
+  ModelProtocol,
+  ModelSettingsView,
   ModelsModuleProps,
   NoteDragStartEvent,
   NoteDraftInput,
-  ProviderProtocol,
   ReviewModuleProps,
   VisionSupport,
-  WorkbenchExtraSection,
   WorkbenchNote,
   WorkbenchNoteKind,
   WorkbenchNotePlacement,

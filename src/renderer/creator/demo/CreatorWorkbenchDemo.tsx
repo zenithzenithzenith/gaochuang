@@ -1,20 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DraftRevision, PlatformDraft, PlatformId } from '../../../shared/types';
-import { CreatorWorkbench } from '../production';
+import { CreatorIcon } from '../Icon';
+import { CreatorBottomDock, CreatorDockPanel } from '../production';
 import type {
-  AgentSettingsV2View,
   ComposerAttachment,
-  ConnectionFormInput,
-  ConnectionFormPatch,
+  CreatorComposerProps,
+  ConnectionInput,
   ConnectionTarget,
+  ConnectionTestSummary,
+  ConnectionView,
   CreatorPlatformResult,
   CreatorRunSnapshot,
-  ModelConnectionView,
-  ModelEntry,
+  DraftReopenRequest,
+  EditorPlatformBusy,
+  ModelListEntry,
   ModelPendingAction,
+  ModelSettingsView,
   NoteDraftInput,
   NoteDragStartEvent,
-  WorkbenchNote
+  WorkbenchNote,
+  WorkbenchSectionId
 } from '../production/types';
 import { WorkspaceSample } from '../WorkspaceSample';
 import { PLATFORM_CATALOG } from '../sample-data';
@@ -47,13 +52,13 @@ function cloneNote(note: WorkbenchNote): WorkbenchNote {
   };
 }
 
-function cloneSettings(settings: AgentSettingsV2View): AgentSettingsV2View {
+function cloneSettings(settings: ModelSettingsView): ModelSettingsView {
   return {
     ...settings,
     connections: settings.connections.map((connection) => ({
       ...connection,
       models: connection.models.map((model) => ({ ...model })),
-      lastTest: connection.lastTest ? { ...connection.lastTest } : undefined
+      lastTest: connection.lastTest ? { ...connection.lastTest } : null
     }))
   };
 }
@@ -75,25 +80,18 @@ function normalizeUrl(value: string): string {
   return value.trim().replace(/\/+$/, '');
 }
 
-function maskKey(value: string): string {
-  const tail = value.trim().slice(-4);
-  return tail ? `••••${tail}` : '••••';
-}
-
 function platformName(platformId: PlatformId): string {
   return platformId === 'xhs' ? '小红书' : 'CSDN';
 }
 
-function mergeRemoteModels(existing: ModelEntry[], remote: ModelEntry[]): ModelEntry[] {
+function mergeDiscoveredModels(
+  existing: ModelListEntry[],
+  discovered: ModelListEntry[]
+): ModelListEntry[] {
   const manual = existing.filter((model) => model.source === 'manual');
-  const visionById = new Map(existing.map((model) => [model.id, model.vision]));
-  const mergedRemote = remote.map((model) => ({
-    ...model,
-    vision: visionById.get(model.id) ?? model.vision
-  }));
   return [
-    ...mergedRemote,
-    ...manual.filter((model) => !mergedRemote.some((candidate) => candidate.id === model.id))
+    ...discovered,
+    ...manual.filter((model) => !discovered.some((candidate) => candidate.id === model.id))
   ];
 }
 
@@ -125,7 +123,8 @@ export const CreatorWorkbenchDemo = () => {
   const [theme, setTheme] = useState<ThemeName>('light');
   const [reduceMotion, setReduceMotion] = useState(false);
   const [compact, setCompact] = useState(() => window.innerWidth < 900);
-  const [activeSection, setActiveSection] = useState<string>('editor');
+  const [activeSection, setActiveSection] = useState<WorkbenchSectionId>('editor');
+  const [debugOpen, setDebugOpen] = useState(false);
   const [platformIds, setPlatformIds] = useState<PlatformId[]>(['xhs', 'csdn']);
   const [drafts, setDrafts] = useState<Record<PlatformId, PlatformDraft>>({
     xhs: cloneDraft(DEMO_DRAFTS.xhs),
@@ -136,7 +135,13 @@ export const CreatorWorkbenchDemo = () => {
   const [currentRevisionId, setCurrentRevisionId] = useState<string | null>(
     DEMO_CURRENT_REVISION_ID
   );
-  const [settings, setSettings] = useState<AgentSettingsV2View>(() => cloneSettings(DEMO_SETTINGS));
+  const [settings, setSettings] = useState<ModelSettingsView>(() => cloneSettings(DEMO_SETTINGS));
+  const [busyByPlatform, setBusyByPlatform] = useState<
+    Partial<Record<PlatformId, EditorPlatformBusy>>
+  >({});
+  const [reopenRequests, setReopenRequests] = useState<
+    Partial<Record<PlatformId, DraftReopenRequest>>
+  >({});
   const [materialTarget, setMaterialTarget] = useState<PlatformId | null>('xhs');
   const [reviewPlatformId, setReviewPlatformId] = useState<PlatformId | null>('xhs');
   const [reviewRevisionId, setReviewRevisionId] = useState<string | null>(
@@ -610,7 +615,7 @@ export const CreatorWorkbenchDemo = () => {
     showNotice(`已恢复到「${revision.reason}」，并保留恢复前快照。`);
   };
 
-  const handleSetMode = (mode: AgentSettingsV2View['mode']) => {
+  const handleSetMode = (mode: ModelSettingsView['mode']) => {
     setSettings((previous) => ({ ...previous, mode }));
   };
 
@@ -618,22 +623,23 @@ export const CreatorWorkbenchDemo = () => {
     setSettings((previous) => ({ ...previous, activeConnectionId: connectionId }));
   };
 
-  const handleCreateConnection = (input: ConnectionFormInput) => {
+  const handleCreateConnection = (input: ConnectionInput) => {
     const stamp = nowIso();
-    const models: ModelEntry[] =
-      input.models ??
-      (input.model ? [{ id: input.model, source: 'manual', vision: 'unknown' }] : []);
-    const connection: ModelConnectionView = {
+    const models: ModelListEntry[] = input.model
+      ? [{ id: input.model, source: 'manual' }]
+      : [];
+    const connection: ConnectionView = {
       id: `conn-demo-${Date.now().toString(36)}`,
       name: input.name,
       protocol: input.protocol,
-      baseUrl: input.protocol === 'gemini' ? GEMINI_BASE_URL : input.baseUrl ?? '',
+      baseUrl: input.protocol === 'gemini' ? GEMINI_BASE_URL : input.baseUrl,
       model: input.model,
+      vision: input.vision,
       models,
-      hasApiKey: input.apiKey?.action === 'set',
-      apiKeyHint: input.apiKey?.action === 'set' ? maskKey(input.apiKey.value) : null,
-      keyStorage: input.apiKey?.action === 'set' ? 'encrypted' : 'none',
-      createdAt: stamp,
+      hasApiKey: input.apiKey.action === 'set',
+      keyStorage: input.apiKey.action === 'set' ? 'safe-storage' : 'none',
+      keyNeedsReentry: false,
+      lastTest: null,
       updatedAt: stamp
     };
     setSettings((previous) => ({
@@ -644,44 +650,47 @@ export const CreatorWorkbenchDemo = () => {
     showNotice(`已添加连接：${connection.name}。`);
   };
 
-  const handleUpdateConnection = (connectionId: string, patch: ConnectionFormPatch) => {
-    const { apiKey, models, ...rest } = patch;
+  const handleUpdateConnection = (connectionId: string, input: ConnectionInput) => {
+    let endpointChanged = false;
     setSettings((previous) => ({
       ...previous,
       connections: previous.connections.map((connection) => {
         if (connection.id !== connectionId) return connection;
-        const endpointChanged =
-          (rest.protocol !== undefined && rest.protocol !== connection.protocol) ||
-          (rest.baseUrl !== undefined &&
-            normalizeUrl(rest.baseUrl) !== normalizeUrl(connection.baseUrl));
-        const next: ModelConnectionView = {
+        endpointChanged =
+          input.protocol !== connection.protocol ||
+          normalizeUrl(input.baseUrl) !== normalizeUrl(connection.baseUrl);
+        const next: ConnectionView = {
           ...connection,
+          name: input.name,
+          protocol: input.protocol,
+          baseUrl: input.baseUrl,
+          model: input.model,
+          vision: input.vision,
           updatedAt: nowIso()
         };
-        if (rest.name !== undefined) next.name = rest.name;
-        if (rest.model !== undefined) next.model = rest.model;
-        if (rest.protocol !== undefined) next.protocol = rest.protocol;
-        if (rest.baseUrl !== undefined) next.baseUrl = rest.baseUrl;
-        if (apiKey?.action === 'set') {
+        if (input.apiKey.action === 'set') {
           next.hasApiKey = true;
-          next.apiKeyHint = maskKey(apiKey.value);
-          next.keyStorage = 'encrypted';
-        } else if (apiKey?.action === 'clear') {
+          next.keyStorage = 'safe-storage';
+          next.keyNeedsReentry = false;
+        } else if (input.apiKey.action === 'clear') {
           next.hasApiKey = false;
-          next.apiKeyHint = null;
           next.keyStorage = 'none';
+          next.keyNeedsReentry = false;
         }
-        if (models) next.models = models;
         if (endpointChanged) {
-          next.lastTest = undefined;
+          next.lastTest = null;
           next.models = next.models.filter((model) => model.source === 'manual');
+          if (next.hasApiKey) next.keyNeedsReentry = true;
+        }
+        if (input.model && !next.models.some((model) => model.id === input.model)) {
+          next.models = [...next.models, { id: input.model, source: 'manual' }];
         }
         return next;
       })
     }));
     showNotice(
-      patch.protocol !== undefined || patch.baseUrl !== undefined
-        ? '连接已更新：端点变更已清空旧测试与远端模型，请重新测试。'
+      endpointChanged
+        ? '连接已更新：端点变更已清空旧测试与远端模型，请重新输入 Key 并测试。'
         : '连接已更新。'
     );
   };
@@ -696,33 +705,33 @@ export const CreatorWorkbenchDemo = () => {
     showNotice('连接已删除；如果删除的是当前连接，不会自动改选。');
   };
 
-  const handleListRemoteModels = (target: ConnectionTarget) => {
+  const handleDiscoverModels = (target: ConnectionTarget) => {
     if (modelTimerRef.current !== null) window.clearTimeout(modelTimerRef.current);
     const connectionId = target.kind === 'saved' ? target.id : target.baseId ?? null;
-    setModelPending({ kind: 'list-models', connectionId });
+    setModelPending({ kind: 'discover', connectionId });
     modelTimerRef.current = window.setTimeout(() => {
       modelTimerRef.current = null;
       setModelPending(null);
       if (!connectionId) {
-        showNotice('草稿连接已模拟拉取 3 个模型；保存后可再次拉取。');
+        showNotice('草稿连接已模拟发现 3 个模型；保存后可再次发现。');
         return;
       }
       setSettings((previous) => ({
         ...previous,
         connections: previous.connections.map((connection) => {
           if (connection.id !== connectionId) return connection;
-          const remote: ModelEntry[] =
+          const discovered: ModelListEntry[] =
             connection.protocol === 'gemini'
               ? [
-                  { id: 'gemini-2.5-flash', source: 'remote', vision: 'yes' },
-                  { id: 'gemini-2.5-pro', source: 'remote', vision: 'yes' }
+                  { id: 'gemini-2.5-flash', source: 'discovered' },
+                  { id: 'gemini-2.5-pro', source: 'discovered' }
                 ]
               : [
-                  { id: 'deepseek-chat', source: 'remote', vision: 'no' },
-                  { id: 'deepseek-reasoner', source: 'remote', vision: 'no' },
-                  { id: 'gpt-4.1-mini', source: 'remote', vision: 'yes' }
+                  { id: 'deepseek-chat', source: 'discovered' },
+                  { id: 'deepseek-reasoner', source: 'discovered' },
+                  { id: 'gpt-4.1-mini', source: 'discovered' }
                 ];
-          const nextModels = mergeRemoteModels(connection.models, remote);
+          const nextModels = mergeDiscoveredModels(connection.models, discovered);
           return {
             ...connection,
             models: nextModels,
@@ -731,7 +740,7 @@ export const CreatorWorkbenchDemo = () => {
           };
         })
       }));
-      showNotice('模型列表已更新；远端结果与手填项已合并。');
+      showNotice('模型列表已更新；发现结果与手填项已合并。');
     }, 620);
   };
 
@@ -750,13 +759,13 @@ export const CreatorWorkbenchDemo = () => {
       target.kind === 'draft'
         ? target.input.protocol === 'gemini'
           ? GEMINI_BASE_URL
-          : target.input.baseUrl ?? ''
+          : target.input.baseUrl
         : saved?.baseUrl ?? '';
     const model =
       target.kind === 'draft' ? target.input.model : saved?.model ?? '';
     const hasKey =
       target.kind === 'draft'
-        ? target.input.apiKey?.action === 'set' || Boolean(saved?.hasApiKey)
+        ? target.input.apiKey.action === 'set' || Boolean(saved?.hasApiKey)
         : Boolean(saved?.hasApiKey);
 
     modelTimerRef.current = window.setTimeout(() => {
@@ -764,17 +773,21 @@ export const CreatorWorkbenchDemo = () => {
       setModelPending(null);
       const localFailure = name.includes('Ollama') || baseUrl.includes('11434');
       const ok = hasKey && !localFailure;
-      const summary = {
-        at: nowIso(),
+      const summary: ConnectionTestSummary = {
         ok,
         model: model || '未选择模型',
-        latencyMs: ok ? 240 + Math.round(Math.random() * 260) : undefined,
-        errorKind: ok ? undefined : localFailure ? 'NETWORK_ERROR' : 'AUTH_MISSING',
-        message: ok
-          ? '已生成 16 token 测试文本'
-          : localFailure
-            ? '连接被拒绝，请确认本地服务已启动'
-            : '缺少 API Key 或授权失败'
+        latencyMs: ok ? 240 + Math.round(Math.random() * 260) : 0,
+        attempts: 1,
+        testedAt: nowIso(),
+        error: ok
+          ? undefined
+          : {
+              kind: localFailure ? 'network' : 'auth',
+              message: localFailure
+                ? '连接被拒绝，请确认本地服务已启动'
+                : '缺少 API Key 或授权失败',
+              retryable: true
+            }
       };
       if (connectionId) {
         setSettings((previous) => ({
@@ -789,9 +802,53 @@ export const CreatorWorkbenchDemo = () => {
       showNotice(
         ok
           ? `${name} 测试通过（${summary.latencyMs} ms，模型 ${summary.model}）。`
-          : `${name} 测试失败：${summary.message}。`
+          : `${name} 测试失败：${summary.error?.message ?? '未返回详细原因'}。`
       );
     }, 820);
+  };
+
+  const handleSaveDraft = (platformId: PlatformId) => {
+    setBusyByPlatform((previous) => ({
+      ...previous,
+      [platformId]: { ...previous[platformId], save: true }
+    }));
+    window.setTimeout(() => {
+      setBusyByPlatform((previous) => ({
+        ...previous,
+        [platformId]: { ...previous[platformId], save: false }
+      }));
+      showNotice(`${platformName(platformId)} 已保存到本地草稿，尚未填入平台网页。`);
+    }, 480);
+  };
+
+  const handleRequestReopenDraft = (platformId: PlatformId) => {
+    setReopenRequests((previous) => ({
+      ...previous,
+      [platformId]: {
+        platformId,
+        savedAt: nowIso(),
+        hasUnsavedChanges: true,
+        reason: '从本地草稿箱读取'
+      }
+    }));
+  };
+
+  const handleConfirmReopenDraft = (platformId: PlatformId) => {
+    setReopenRequests((previous) => {
+      const next = { ...previous };
+      delete next[platformId];
+      return next;
+    });
+    showNotice(`${platformName(platformId)} 已重新打开本地草稿；当前编辑已被替换。`);
+  };
+
+  const handleCancelReopenDraft = (platformId: PlatformId) => {
+    setReopenRequests((previous) => {
+      const next = { ...previous };
+      delete next[platformId];
+      return next;
+    });
+    showNotice(`已保留 ${platformName(platformId)} 当前编辑，未重新打开。`);
   };
 
   const handleAddPlatform = (platformId: PlatformId) => {
@@ -820,106 +877,184 @@ export const CreatorWorkbenchDemo = () => {
     />
   );
 
+  const composerProps: CreatorComposerProps = {
+    open: composerOpen,
+    compact,
+    openPlatforms: platforms,
+    selectedPlatformIds,
+    availableNotes: notes,
+    selectedMaterialIds,
+    instruction,
+    attachments,
+    activeRun,
+    onToggleOpen: setComposerOpen,
+    onChangeInstruction: setInstruction,
+    onTogglePlatform: handleTogglePlatform,
+    onToggleMaterial: handleToggleMaterial,
+    onAddAttachment: handleAddAttachment,
+    onRemoveAttachment: handleRemoveAttachment,
+    onSubmitRun: handleSubmitRun,
+    onCancelRun: handleCancelRun,
+    onRetryPlatform: handleRetryPlatform,
+    onClose: () => setComposerOpen(false)
+  };
+
   return (
-    <CreatorWorkbench
-      activeSection={activeSection}
-      onSectionChange={(sectionId) => {
-        setActiveSection(sectionId);
-        if (sectionId === 'ai') setComposerOpen(true);
-      }}
-      extraSections={[
-        {
-          id: 'debug-workspace',
-          label: '调试工作区',
-          hint: '第一批样板入口',
-          description:
-            '保留第一批工作区样板，仅用于调试平台增删和动态列表；正式应用挂载时不要传入这个入口。',
-          badge: '调试 · 样板',
-          content: debugWorkspace
-        }
-      ]}
-      notice={notice}
-      theme={theme}
-      onToggleTheme={() => setTheme((previous) => (previous === 'light' ? 'dark' : 'light'))}
-      reduceMotion={reduceMotion}
-      onToggleReduceMotion={() => setReduceMotion((previous) => !previous)}
-      buildBadge="第二批 · 受控组件"
-      editor={{
-        platforms,
-        drafts,
-        notes,
-        activeRun,
-        pendingCandidates,
-        onEditDraft: handleEditDraft,
-        onToggleNoteBinding: handleToggleNoteBinding,
-        onAcceptCandidate: handleAcceptCandidate,
-        onDismissCandidate: handleDismissCandidate,
-        onExplicitFillWebpage: handleExplicitFillWebpage,
-        onRetryPlatform: handleRetryPlatform,
-        onCancelPlatform: handleCancelRun,
-        onOpenMaterials: () => setActiveSection('materials'),
-        onOpenReview: () => setActiveSection('review')
-      }}
-      materials={{
-        notes,
-        platforms,
-        selectedPlatformId: materialTarget,
-        onSelectTargetPlatform: setMaterialTarget,
-        onCreateNote: handleCreateNote,
-        onUpdateNote: handleUpdateNote,
-        onDeleteNote: handleDeleteNote,
-        onToggleBinding: handleToggleNoteBinding,
-        onNoteDragStart: handleNoteDragStart,
-        onOpenEditor: () => setActiveSection('editor')
-      }}
-      review={{
-        platforms,
-        drafts,
-        notes,
-        revisions,
-        currentRevisionId,
-        selectedPlatformId: reviewPlatformId,
-        selectedRevisionId: reviewRevisionId,
-        onSelectPlatform: (platformId) => {
-          setReviewPlatformId(platformId);
-          setReviewRevisionId(currentRevisionId);
-        },
-        onSelectRevision: setReviewRevisionId,
-        onRestoreRevision: handleRestoreRevision,
-        onOpenEditor: () => setActiveSection('editor')
-      }}
-      models={{
-        settings,
-        pendingAction: modelPending,
-        onSetMode: handleSetMode,
-        onSelectConnection: handleSelectConnection,
-        onCreateConnection: handleCreateConnection,
-        onUpdateConnection: handleUpdateConnection,
-        onDeleteConnection: handleDeleteConnection,
-        onListRemoteModels: handleListRemoteModels,
-        onTestConnection: handleTestConnection
-      }}
-      composer={{
-        open: composerOpen,
-        compact,
-        openPlatforms: platforms,
-        selectedPlatformIds,
-        availableNotes: notes,
-        selectedMaterialIds,
-        instruction,
-        attachments,
-        activeRun,
-        onToggleOpen: setComposerOpen,
-        onChangeInstruction: setInstruction,
-        onTogglePlatform: handleTogglePlatform,
-        onToggleMaterial: handleToggleMaterial,
-        onAddAttachment: handleAddAttachment,
-        onRemoveAttachment: handleRemoveAttachment,
-        onSubmitRun: handleSubmitRun,
-        onCancelRun: handleCancelRun,
-        onRetryPlatform: handleRetryPlatform,
-        onClose: () => setComposerOpen(false)
-      }}
-    />
+    <div className="creator-root" data-reduce-motion={reduceMotion ? 'true' : 'false'}>
+      <header className="creator-topbar">
+        <div className="creator-brand">
+          <span className="creator-logo" aria-hidden="true">
+            稿
+          </span>
+          <div>
+            <strong>稿窗 · 创作工作台</strong>
+            <span>第三批 · 窄左栏 + 独立底部视图 · 演示数据</span>
+          </div>
+        </div>
+
+        <div className="creator-top-actions">
+          <span className="creator-build-badge">第三批 · 受控组件</span>
+          <button
+            type="button"
+            className={`creator-motion-toggle ${debugOpen ? 'is-active' : ''}`}
+            aria-pressed={debugOpen}
+            onClick={() => setDebugOpen((previous) => !previous)}
+          >
+            <CreatorIcon name="workspace" size={15} />
+            {debugOpen ? '返回窄左栏' : '调试工作区'}
+          </button>
+          <div className="creator-theme-toggle" role="group" aria-label="明暗主题">
+            <button
+              type="button"
+              className={theme === 'light' ? 'is-active' : ''}
+              aria-pressed={theme === 'light'}
+              onClick={() => {
+                if (theme !== 'light') setTheme('light');
+              }}
+            >
+              <CreatorIcon name="sun" size={15} />
+              浅色
+            </button>
+            <button
+              type="button"
+              className={theme === 'dark' ? 'is-active' : ''}
+              aria-pressed={theme === 'dark'}
+              onClick={() => {
+                if (theme !== 'dark') setTheme('dark');
+              }}
+            >
+              <CreatorIcon name="moon" size={15} />
+              深色
+            </button>
+          </div>
+          <button
+            type="button"
+            className={`creator-motion-toggle ${reduceMotion ? 'is-active' : ''}`}
+            aria-pressed={reduceMotion}
+            title="模拟系统「减少动态效果」偏好"
+            onClick={() => setReduceMotion((previous) => !previous)}
+          >
+            <CreatorIcon name="motion" size={15} />
+            {reduceMotion ? '动态已减弱' : '微弱动效'}
+          </button>
+        </div>
+      </header>
+
+      {debugOpen ? (
+        <main className="creator-stage" style={{ margin: '14px 16px 16px' }}>
+          <header className="creator-stage-head">
+            <div className="creator-stage-title">
+              <span className="ct-eyebrow">调试入口</span>
+              <h1>调试工作区</h1>
+              <p>
+                保留第一批工作区样板，仅用于调试平台增删和动态列表；正式应用不要挂载这个入口。
+              </p>
+            </div>
+            <button
+              type="button"
+              className="ct-btn ct-btn-ghost ct-btn-sm"
+              onClick={() => setDebugOpen(false)}
+            >
+              返回窄左栏
+            </button>
+          </header>
+          <div className="creator-stage-body">{debugWorkspace}</div>
+        </main>
+      ) : (
+        <CreatorDockPanel
+          activeSection={activeSection}
+          onSectionChange={(section) => {
+            setActiveSection(section);
+            if (section === 'ai') setComposerOpen(true);
+          }}
+          notice={notice}
+          editor={{
+            platforms,
+            drafts,
+            notes,
+            activeRun,
+            pendingCandidates,
+            reviewedAt: { xhs: '2026-12-02T10:24:00.000Z' },
+            busyByPlatform,
+            reopenRequests,
+            onEditDraft: handleEditDraft,
+            onToggleNoteBinding: handleToggleNoteBinding,
+            onAcceptCandidate: handleAcceptCandidate,
+            onDismissCandidate: handleDismissCandidate,
+            onExplicitFillWebpage: handleExplicitFillWebpage,
+            onSaveDraft: handleSaveDraft,
+            onRequestReopenDraft: handleRequestReopenDraft,
+            onConfirmReopenDraft: handleConfirmReopenDraft,
+            onCancelReopenDraft: handleCancelReopenDraft,
+            onRetryPlatform: handleRetryPlatform,
+            onCancelPlatform: handleCancelRun,
+            onOpenMaterials: () => setActiveSection('materials'),
+            onOpenReview: () => setActiveSection('review')
+          }}
+          materials={{
+            notes,
+            platforms,
+            selectedPlatformId: materialTarget,
+            onSelectTargetPlatform: setMaterialTarget,
+            onCreateNote: handleCreateNote,
+            onUpdateNote: handleUpdateNote,
+            onDeleteNote: handleDeleteNote,
+            onToggleBinding: handleToggleNoteBinding,
+            onNoteDragStart: handleNoteDragStart,
+            onOpenEditor: () => setActiveSection('editor')
+          }}
+          review={{
+            platforms,
+            drafts,
+            notes,
+            revisions,
+            currentRevisionId,
+            selectedPlatformId: reviewPlatformId,
+            selectedRevisionId: reviewRevisionId,
+            onSelectPlatform: (platformId) => {
+              setReviewPlatformId(platformId);
+              setReviewRevisionId(currentRevisionId);
+            },
+            onSelectRevision: setReviewRevisionId,
+            onRestoreRevision: handleRestoreRevision,
+            onOpenEditor: () => setActiveSection('editor')
+          }}
+          models={{
+            settings,
+            pendingAction: modelPending,
+            onSetMode: handleSetMode,
+            onSelectConnection: handleSelectConnection,
+            onCreateConnection: handleCreateConnection,
+            onUpdateConnection: handleUpdateConnection,
+            onDeleteConnection: handleDeleteConnection,
+            onDiscoverModels: handleDiscoverModels,
+            onTestConnection: handleTestConnection
+          }}
+          composer={composerProps}
+        />
+      )}
+
+      <CreatorBottomDock {...composerProps} />
+    </div>
   );
 };

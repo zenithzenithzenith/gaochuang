@@ -1,4 +1,17 @@
 import type {
+  ApiKeyInput,
+  ConnectionInput,
+  ConnectionTestSummary,
+  ConnectionView,
+  CreatorError,
+  KeyStorage,
+  ModelListEntry,
+  ModelMode,
+  ModelProtocol,
+  ModelSettingsView,
+  VisionSupport
+} from '../../../shared/model-types';
+import type {
   DraftRevision,
   FactCheckReport,
   PlatformDraft,
@@ -7,17 +20,26 @@ import type {
 } from '../../../shared/types';
 
 /**
- * 第二批正式组件的局部受控契约。
+ * 正式组件的受控契约。
  *
- * 共享类型尚未完全落地的字段在这里保持结构兼容，方便主进程或宿主在
- * `src/shared/creator-contract.ts` 落地后直接替换：
- * - `WorkspacePlatformCard` ↔ creator-contract §2.1
- * - `WorkbenchNote` ↔ `MaterialNote`（额外补了 link / video 两种 UI 便签）
- * - `CreatorRunSnapshot` / `CreatorPlatformResult` ↔ creator-contract §2.3
- * - `AgentSettingsV2View` / `ModelConnectionView` ↔ model-provider-contract §2
- *
- * 所有组件只读取 props、只向外发回调，不调用 `window.gaoChuangApi` 或 IPC。
+ * 模型相关字段直接复用 `src/shared/model-types.ts`，避免再维护一套近似类型。
+ * 所有组件只读取 props、只向外发回调，不调用 `window.gaoChuangApi` 或 IPC，
+ * 也不自行发起模型请求。
  */
+
+export type {
+  ApiKeyInput,
+  ConnectionInput,
+  ConnectionTestSummary,
+  ConnectionView,
+  CreatorError,
+  KeyStorage,
+  ModelListEntry,
+  ModelMode,
+  ModelProtocol,
+  ModelSettingsView,
+  VisionSupport
+};
 
 export type WorkbenchSectionId = 'editor' | 'materials' | 'review' | 'models' | 'ai';
 
@@ -89,23 +111,6 @@ export type CreatorPlatformStatus =
   | 'aborted'
   | 'stale';
 
-export interface CreatorError {
-  code:
-    | 'INVALID_REQUEST'
-    | 'NO_OPEN_PLATFORM'
-    | 'PLATFORM_NOT_OPEN'
-    | 'AUTH_MISSING'
-    | 'RATE_LIMITED'
-    | 'NETWORK_ERROR'
-    | 'TIMEOUT'
-    | 'INVALID_MODEL_OUTPUT'
-    | 'ABORTED'
-    | 'INTERNAL_ERROR';
-  message: string;
-  retryable: boolean;
-  httpStatus?: number;
-}
-
 export interface CreatorPlatformResult {
   requestId: string;
   platformId: PlatformId;
@@ -136,6 +141,23 @@ export interface CreatorRunSnapshot {
 
 /* ======================= 编辑 ======================= */
 
+/** 每个平台的独立忙碌状态：填入、存草稿、重开互不阻塞。 */
+export interface EditorPlatformBusy {
+  fill?: boolean;
+  save?: boolean;
+  reopen?: boolean;
+}
+
+export interface DraftReopenRequest {
+  platformId: PlatformId;
+  /** 宿主在平台草稿箱或磁盘上看到的更新时间。 */
+  savedAt: string;
+  /** 当前编辑栏是否有未保存修改。 */
+  hasUnsavedChanges: boolean;
+  /** 例如「从草稿箱重新打开」或「另一窗口写入」。 */
+  reason?: string;
+}
+
 export interface EditorModuleProps {
   platforms: WorkspacePlatformCard[];
   drafts: Partial<Record<PlatformId, PlatformDraft>>;
@@ -143,12 +165,24 @@ export interface EditorModuleProps {
   activeRun: CreatorRunSnapshot | null;
   /** 仅当用户在生成期间继续编辑、需要显式接受候选时存在。 */
   pendingCandidates: Partial<Record<PlatformId, PlatformDraft>>;
+  /** 已审稿件时间由父组件持有，组件只展示。 */
+  reviewedAt?: Partial<Record<PlatformId, string | null>>;
+  /** 按平台区分的填入 / 存草稿 / 重开忙碌状态。 */
+  busyByPlatform?: Partial<Record<PlatformId, EditorPlatformBusy>>;
+  /** 宿主检测到更新的本地草稿时提供，确认前不覆盖当前编辑。 */
+  reopenRequests?: Partial<Record<PlatformId, DraftReopenRequest>>;
   onEditDraft: (platformId: PlatformId, next: PlatformDraft) => void;
   onToggleNoteBinding: (noteId: string, platformId: PlatformId) => void;
   onAcceptCandidate: (platformId: PlatformId) => void;
   onDismissCandidate: (platformId: PlatformId) => void;
   /** 必须由用户显式点击，组件绝不自动调用。 */
   onExplicitFillWebpage: (platformId: PlatformId) => void;
+  /** 保存到稿窗本地草稿，和填入平台网页是两个独立动作。 */
+  onSaveDraft: (platformId: PlatformId) => void;
+  /** 请求宿主读取本地草稿；确认前不得覆盖当前编辑。 */
+  onRequestReopenDraft?: (platformId: PlatformId) => void;
+  onConfirmReopenDraft?: (platformId: PlatformId) => void;
+  onCancelReopenDraft?: (platformId: PlatformId) => void;
   onRetryPlatform?: (platformId: PlatformId) => void;
   onCancelPlatform?: (platformId: PlatformId) => void;
   onOpenMaterials?: () => void;
@@ -189,86 +223,27 @@ export interface ReviewModuleProps {
 
 /* ======================= 模型配置 ======================= */
 
-export type ProviderProtocol = 'openai-compatible' | 'gemini';
-
-export type VisionSupport = 'unknown' | 'yes' | 'no';
-
-export interface ModelEntry {
-  id: string;
-  source: 'remote' | 'manual';
-  vision: VisionSupport;
-  displayName?: string;
-}
-
-export interface ConnectionTestSummary {
-  at: string;
-  ok: boolean;
-  model: string;
-  latencyMs?: number;
-  errorKind?: string;
-  message: string;
-}
-
-/** 渲染进程可见的连接视图：不含任何明文 Key。 */
-export interface ModelConnectionView {
-  id: string;
-  name: string;
-  protocol: ProviderProtocol;
-  baseUrl: string;
-  model: string;
-  models: ModelEntry[];
-  hasApiKey: boolean;
-  apiKeyHint: string | null;
-  keyStorage: 'encrypted' | 'session-only' | 'none';
-  keyError?: 'decrypt-failed';
-  lastTest?: ConnectionTestSummary;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface AgentSettingsV2View {
-  version: 2;
-  mode: 'auto' | 'llm' | 'structured-local';
-  activeConnectionId: string | null;
-  connections: ModelConnectionView[];
-}
-
-export type ApiKeyAction =
-  | { action: 'keep' }
-  | { action: 'set'; value: string }
-  | { action: 'clear' };
-
-export interface ConnectionFormInput {
-  name: string;
-  protocol: ProviderProtocol;
-  baseUrl?: string;
-  model: string;
-  models?: ModelEntry[];
-  apiKey?: ApiKeyAction;
-}
-
-export type ConnectionFormPatch = Partial<Omit<ConnectionFormInput, 'protocol'>> & {
-  protocol?: ProviderProtocol;
-};
-
+/** 已保存连接的 id，或尚未保存的表单草稿。 */
 export type ConnectionTarget =
   | { kind: 'saved'; id: string }
-  | { kind: 'draft'; baseId?: string; input: ConnectionFormInput };
+  | { kind: 'draft'; baseId?: string; input: ConnectionInput };
 
 export interface ModelPendingAction {
-  kind: 'test' | 'list-models';
+  kind: 'test' | 'discover';
   connectionId: string | null;
 }
 
 export interface ModelsModuleProps {
-  settings: AgentSettingsV2View;
+  settings: ModelSettingsView;
   pendingAction: ModelPendingAction | null;
-  onSetMode: (mode: AgentSettingsV2View['mode']) => void;
+  onSetMode: (mode: ModelMode) => void;
   onSelectConnection: (connectionId: string | null) => void;
-  onCreateConnection: (input: ConnectionFormInput) => void;
-  onUpdateConnection: (connectionId: string, patch: ConnectionFormPatch) => void;
+  onCreateConnection: (input: ConnectionInput) => void;
+  onUpdateConnection: (connectionId: string, input: ConnectionInput) => void;
   onDeleteConnection: (connectionId: string) => void;
-  onListRemoteModels: (target: ConnectionTarget) => void;
+  /** 只发发现请求；真实网络调用由宿主 / 主进程执行。 */
+  onDiscoverModels: (target: ConnectionTarget) => void;
+  /** 只发测试请求；真实网络调用由宿主 / 主进程执行。 */
   onTestConnection: (target: ConnectionTarget) => void;
 }
 
@@ -306,31 +281,20 @@ export interface CreatorComposerProps {
   onClose: (reason: 'escape' | 'close-button') => void;
 }
 
-/* ======================= 工作台外壳 ======================= */
+/* ======================= 左栏面板 ======================= */
 
-export interface WorkbenchExtraSection {
-  id: string;
-  label: string;
-  hint: string;
-  description?: string;
-  badge?: string;
-  content: import('react').ReactNode;
-}
-
-export interface CreatorWorkbenchProps {
-  activeSection: string;
-  onSectionChange: (sectionId: string) => void;
+/**
+ * 直接挂到真实窄悬浮左栏的入口。只渲染五个正式入口和对应面板，
+ * 不包含顶栏、工作区外壳或底部输入器。
+ */
+export interface CreatorDockPanelProps {
+  activeSection: WorkbenchSectionId;
+  onSectionChange: (section: WorkbenchSectionId) => void;
   editor: EditorModuleProps;
   materials: MaterialsModuleProps;
   review: ReviewModuleProps;
   models: ModelsModuleProps;
+  /** 输入器状态只用于「AI 创作」页的摘要；输入器本体由宿主单独挂载。 */
   composer: CreatorComposerProps;
-  /** 第一批样板工作区等调试入口，不会被正式应用默认挂载。 */
-  extraSections?: WorkbenchExtraSection[];
   notice?: string;
-  theme?: 'light' | 'dark';
-  onToggleTheme?: () => void;
-  reduceMotion?: boolean;
-  onToggleReduceMotion?: () => void;
-  buildBadge?: string;
 }
