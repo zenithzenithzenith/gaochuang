@@ -83,7 +83,8 @@ test('creator fixture: legacy project carries two independent manuscripts, bound
   }
 
   // 素材正文与磁盘上的虚构发布说明一致，事实锚点可提取
-  assert.equal(project.material.content, fs.readFileSync(LEGACY_RELEASE_NOTE_PATH, 'utf8'));
+  const releaseNote = fs.readFileSync(LEGACY_RELEASE_NOTE_PATH, 'utf8');
+  assert.equal(project.material.content.replace(/\r\n/g, '\n'), releaseNote.replace(/\r\n/g, '\n'));
   const facts = extractMaterialFacts(project.material.content);
   assert.ok(facts.versions.includes('v3.2.0'));
   assert.ok(facts.commands.includes('npm run fixture:check'));
