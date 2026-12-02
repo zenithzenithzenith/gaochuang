@@ -1,0 +1,195 @@
+{
+  "_fixtureNote": "真实 version:1 项目存档夹具：产品、版本、图片与链接均为虚构；{{ASSETS_DIR}} 与 {{PROJECT_PATH}} 由 materialize-v1-project.mjs 在临时目录替换为绝对路径。",
+  "version": 1,
+  "projectName": "雾海手记 · v3.2.0 双平台发布",
+  "material": {
+    "title": "雾海手记 v3.2.0 预览版说明",
+    "sourcePath": "{{ASSETS_DIR}}/legacy-release-note.md",
+    "content": "# 雾海手记 v3.2.0 预览版说明\r\n\r\n> 本文件为回归夹具，产品、版本与命令均为虚构内容，不对应任何真实软件。\r\n\r\n雾海手记是一款离线灵感整理工具（虚构示例），在 Windows 11 x64 预览环境中验证通过。\r\n\r\n- 双栏手稿并列编辑，支持卡片自由缩放\r\n- 草稿箱重开后自动比对版本号与限制说明\r\n\r\n```bash\r\nnpm run fixture:check\r\n```\r\n\r\n便携版可直接运行 `WuhaiDemo.exe`。\r\n\r\n## 前提与限制\r\n\r\n- 仅支持 Windows x64 预览环境\r\n- 手稿仅保存在本机示例目录\r\n- 首版停在草稿，不自动发布\r\n",
+    "importedAt": "2026-11-29T13:05:00.000Z",
+    "images": [
+      {
+        "id": "img_v1_cover",
+        "name": "fixture-cover.png",
+        "path": "{{ASSETS_DIR}}/fixture-cover.png",
+        "sizeBytes": 70,
+        "width": 1,
+        "height": 1
+      },
+      {
+        "id": "img_v1_timeline",
+        "name": "fixture-timeline.png",
+        "path": "{{ASSETS_DIR}}/fixture-timeline.png",
+        "sizeBytes": 70,
+        "width": 1,
+        "height": 1
+      },
+      {
+        "id": "img_v1_stale_receipt",
+        "name": "legacy-missing-shot.png",
+        "path": "C:\\Users\\fixture\\AppData\\Roaming\\gaochuang\\legacy-missing-shot.png",
+        "sizeBytes": 4096,
+        "width": 1920,
+        "height": 1080
+      }
+    ]
+  },
+  "drafts": {
+    "xhs": {
+      "platform": "xhs",
+      "title": "雾海手记 v3.2.0 双栏实测",
+      "body": "把虚构的雾海手记 v3.2.0 完整试了一遍，重点记录双栏手稿和草稿箱重开核对。\n\n实测最顺手的两个点：\n• 双栏手稿可以并排比对，互不覆盖\n• 缩放后卡片里的文字仍然清晰\n\n自查命令：`npm run fixture:check`。注意限制：仅支持 Windows x64 预览环境，首版停在草稿不自动发布。\n\n配图按 fixture-cover.png、fixture-timeline.png 的顺序排列。",
+      "topics": [
+        "灵感整理",
+        "离线工具",
+        "虚构示例"
+      ],
+      "imageIds": [
+        "img_v1_cover",
+        "img_v1_timeline"
+      ],
+      "updatedAt": "2026-11-30T09:12:00.000Z",
+      "generatedBy": "llm",
+      "modelLabel": "fake/deepseek-chat（离线占位）"
+    },
+    "csdn": {
+      "platform": "csdn",
+      "title": "雾海手记 v3.2.0 预览版说明：双栏手稿与草稿箱核对",
+      "body": "# 雾海手记 v3.2.0 预览版说明\n\n## 版本亮点\n\n- 双栏手稿并列编辑，支持卡片自由缩放\n- 草稿箱重开后自动比对版本号与限制说明\n\n## 环境与前提\n\n- 涉及版本与运行环境：v3.2.0 / Windows 11 x64\n\n## 实操命令\n\n```bash\nnpm run fixture:check\n```\n\n## 配图与核对位置\n\n- 图 1：`fixture-cover.png`（建议插在版本亮点下方）\n\n## 注意事项与已知限制\n\n- 仅支持 Windows x64 预览环境\n- 手稿仅保存在本机示例目录\n- 首版停在草稿，不自动发布",
+      "topics": [
+        "桌面应用",
+        "灵感整理"
+      ],
+      "imageIds": [
+        "img_v1_cover",
+        "img_v1_stale_receipt"
+      ],
+      "updatedAt": "2026-11-30T09:40:00.000Z",
+      "generatedBy": "llm",
+      "modelLabel": "fake/deepseek-chat（离线占位）"
+    }
+  },
+  "revisions": [
+    {
+      "id": "rev_v1_0003",
+      "createdAt": "2026-11-30 21:38:00",
+      "reason": "重新生成 CSDN 稿件",
+      "platform": "csdn",
+      "xhs": {
+        "platform": "xhs",
+        "title": "雾海手记 v3.2.0 双栏实测",
+        "body": "把虚构的雾海手记 v3.2.0 完整试了一遍，重点记录双栏手稿和草稿箱重开核对。\n\n配图按 fixture-cover.png、fixture-timeline.png 的顺序排列。",
+        "topics": [
+          "灵感整理",
+          "离线工具",
+          "虚构示例"
+        ],
+        "imageIds": [
+          "img_v1_cover",
+          "img_v1_timeline"
+        ],
+        "updatedAt": "2026-11-30T09:12:00.000Z",
+        "generatedBy": "llm",
+        "modelLabel": "fake/deepseek-chat（离线占位）"
+      },
+      "csdn": {
+        "platform": "csdn",
+        "title": "雾海手记 v3.2.0 初稿：待补充实操说明",
+        "body": "# 雾海手记 v3.2.0 初稿\n\n- 待补充实操命令与配图位置。",
+        "topics": [
+          "桌面应用"
+        ],
+        "imageIds": [
+          "img_v1_cover"
+        ],
+        "updatedAt": "2026-11-30T09:35:00.000Z",
+        "generatedBy": "structured-local",
+        "modelLabel": "本地结构化生成器（未连接外部大模型）"
+      }
+    },
+    {
+      "id": "rev_v1_0002",
+      "createdAt": "2026-11-30 09:44:00",
+      "reason": "重新生成 小红书 稿件",
+      "platform": "xhs",
+      "xhs": {
+        "platform": "xhs",
+        "title": "雾海手记 v3.2.0 双栏实测",
+        "body": "把虚构的雾海手记 v3.2.0 完整试了一遍，重点记录双栏手稿和草稿箱重开核对。",
+        "topics": [
+          "灵感整理",
+          "离线工具"
+        ],
+        "imageIds": [
+          "img_v1_cover",
+          "img_v1_timeline"
+        ],
+        "updatedAt": "2026-11-30T09:12:00.000Z",
+        "generatedBy": "llm",
+        "modelLabel": "fake/deepseek-chat（离线占位）"
+      },
+      "csdn": {
+        "platform": "csdn",
+        "title": "雾海手记 v3.2.0 预览版说明：双栏手稿与草稿箱核对",
+        "body": "# 雾海手记 v3.2.0 预览版说明\n\n- 双栏手稿并列编辑。",
+        "topics": [
+          "桌面应用",
+          "灵感整理"
+        ],
+        "imageIds": [
+          "img_v1_cover",
+          "img_v1_stale_receipt"
+        ],
+        "updatedAt": "2026-11-30T09:40:00.000Z",
+        "generatedBy": "llm",
+        "modelLabel": "fake/deepseek-chat（离线占位）"
+      }
+    },
+    {
+      "id": "rev_v1_0001",
+      "createdAt": "2026-11-29 21:20:00",
+      "reason": "生成双平台初稿（本地结构化）",
+      "platform": "both",
+      "xhs": {
+        "platform": "xhs",
+        "title": "雾海手记新版本速览",
+        "body": "虚构初稿：等待补充实测细节与配图建议。",
+        "topics": [
+          "灵感整理"
+        ],
+        "imageIds": [],
+        "updatedAt": "2026-11-29T21:20:00.000Z",
+        "generatedBy": "structured-local",
+        "modelLabel": "本地结构化生成器（未连接外部大模型）"
+      },
+      "csdn": {
+        "platform": "csdn",
+        "title": "雾海手记新版本速览",
+        "body": "# 雾海手记新版本速览\n\n- 虚构初稿：等待补充版本号与命令。",
+        "topics": [
+          "桌面应用"
+        ],
+        "imageIds": [],
+        "updatedAt": "2026-11-29T21:20:00.000Z",
+        "generatedBy": "structured-local",
+        "modelLabel": "本地结构化生成器（未连接外部大模型）"
+      }
+    }
+  ],
+  "status": {
+    "localSavedAt": "2026-11-30 21:40:12",
+    "localFilePath": "{{PROJECT_PATH}}",
+    "xhsFilledAt": "2026-11-30 21:47:03",
+    "xhsFillSummary": "已填入标题、正文与 3 个话题，图片 2 张",
+    "xhsDraftVerifiedAt": "2026-11-30 21:52:10",
+    "xhsDraftId": "v1-fixture-xhs-draft",
+    "xhsVerifyMethod": "indexeddb-receipt",
+    "xhsBannerObserved": true,
+    "xhsBannerText": "虚构示例：草稿已保存",
+    "csdnFilledAt": null,
+    "csdnFillSummary": "",
+    "csdnDraftVerifiedAt": null,
+    "csdnDraftUrl": null,
+    "csdnVerifyMethod": "none"
+  }
+}
