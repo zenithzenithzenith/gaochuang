@@ -56,8 +56,8 @@
   --dock-pill-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.34) 0%, rgba(248, 250, 252, 0.14) 55%, rgba(255, 255, 255, 0.24) 100%);
   --dock-panel-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.38) 0%, rgba(248, 250, 252, 0.18) 55%, rgba(255, 255, 255, 0.28) 100%);
   --dock-pill-border: rgba(255, 255, 255, 0.68);
-  --dock-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 12px 32px rgba(15, 23, 42, 0.12);
-  --dock-panel-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 18px 44px rgba(15, 23, 42, 0.14);
+  --dock-pill-shadow: 0 10px 28px rgba(15, 23, 42, 0.11), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --dock-panel-shadow: 0 16px 40px rgba(15, 23, 42, 0.13), 0 4px 12px rgba(15, 23, 42, 0.06);
   --dock-glass-card: rgba(255, 255, 255, 0.32);
   --dock-glass-subtle: rgba(255, 255, 255, 0.22);
   --dock-glass-header: rgba(255, 255, 255, 0.26);
@@ -123,8 +123,8 @@
   --dock-pill-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.07) 100%);
   --dock-panel-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.11) 0%, rgba(20, 20, 22, 0.10) 52%, rgba(255, 255, 255, 0.06) 100%);
   --dock-pill-border: rgba(255, 255, 255, 0.22);
-  --dock-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.06), 0 10px 28px rgba(0, 0, 0, 0.36);
-  --dock-panel-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.05), 0 16px 40px rgba(0, 0, 0, 0.42);
+  --dock-pill-shadow: 0 12px 32px rgba(0, 0, 0, 0.44), 0 2px 10px rgba(0, 0, 0, 0.28);
+  --dock-panel-shadow: 0 18px 46px rgba(0, 0, 0, 0.52), 0 4px 14px rgba(0, 0, 0, 0.30);
   --dock-glass-card: rgba(255, 255, 255, 0.05);
   --dock-glass-subtle: rgba(255, 255, 255, 0.03);
   --dock-glass-header: rgba(255, 255, 255, 0.04);
@@ -365,14 +365,14 @@ body,
 
 .dock-vessel.morph-to-expanded {
   transition:
-    left 500ms cubic-bezier(0.24, 1.06, 0.30, 1),
-    top 500ms cubic-bezier(0.24, 1.06, 0.30, 1),
-    width 500ms cubic-bezier(0.24, 1.06, 0.30, 1),
-    height 500ms cubic-bezier(0.24, 1.06, 0.30, 1),
-    border-radius 500ms cubic-bezier(0.24, 1.06, 0.30, 1),
-    background 380ms ease,
-    border-color 380ms ease,
-    box-shadow 380ms ease;
+    left 440ms cubic-bezier(0.24, 1.05, 0.30, 1),
+    top 440ms cubic-bezier(0.24, 1.05, 0.30, 1),
+    width 440ms cubic-bezier(0.24, 1.05, 0.30, 1),
+    height 440ms cubic-bezier(0.24, 1.05, 0.30, 1),
+    border-radius 440ms cubic-bezier(0.24, 1.05, 0.30, 1),
+    background 360ms ease,
+    border-color 360ms ease,
+    box-shadow 360ms ease;
 }
 
 .dock-vessel.morph-pill-to-hidden {
@@ -401,20 +401,20 @@ body,
 
 .dock-vessel.is-hidden {
   background: var(--dock-handle-bg);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: none;
   box-shadow: var(--dock-handle-shadow);
   cursor: pointer;
 }
 
 .dock-vessel.is-pill {
   background: var(--dock-pill-bg);
-  border: 1px solid var(--dock-pill-border);
+  border: none;
   box-shadow: var(--dock-pill-shadow);
 }
 
 .dock-vessel.is-expanded {
   background: var(--dock-panel-bg);
-  border: 1px solid var(--dock-pill-border);
+  border: none;
   box-shadow: var(--dock-panel-shadow);
 }
 
@@ -540,7 +540,7 @@ html.dock-view-root .btn:not(.btn-primary):not(.btn-xhs):not(.btn-csdn):not(.btn
   opacity: 0;
   transform: translateX(-10px);
   pointer-events: none;
-  transition: opacity 150ms ease, transform 200ms ease;
+  transition: opacity 130ms ease, transform 180ms ease;
 }
 
 .dock-expanded-layer.is-visible {
@@ -548,8 +548,8 @@ html.dock-view-root .btn:not(.btn-primary):not(.btn-xhs):not(.btn-csdn):not(.btn
   transform: translateX(0);
   pointer-events: auto;
   transition:
-    opacity 320ms ease 180ms,
-    transform 400ms cubic-bezier(0.22, 1, 0.36, 1) 150ms;
+    opacity 240ms ease-out,
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .dock-panel-header {
@@ -1400,4 +1400,159 @@ details.disclosure[open] > summary {
 .card-shell.collapsed .resize-handle.sw,
 .card-shell.collapsed .resize-handle.se {
   display: none;
+}
+
+/* Minimalist Frameless Two-State Workspace Board & Windows Marquee Selection */
+.card-board {
+  position: absolute;
+  border-radius: 14px;
+  overflow: visible;
+  transform-origin: top left;
+}
+
+.card-board.is-q-bouncing {
+  transition:
+    width 420ms cubic-bezier(0.34, 1.32, 0.42, 1),
+    height 420ms cubic-bezier(0.34, 1.32, 0.42, 1),
+    border-radius 360ms ease,
+    box-shadow 260ms ease;
+}
+
+.card-board.is-expanded {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.card-board.is-minimized {
+  width: 54px;
+  height: 54px;
+  border-radius: 15px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.card-board.is-selected {
+  outline: 2px solid rgba(59, 130, 246, 0.92);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgba(59, 130, 246, 0.20), var(--shadow-card);
+}
+
+.card-board.is-selected.is-dragging {
+  cursor: grabbing;
+}
+
+.card-logo-tile {
+  width: 100%;
+  height: 100%;
+  border-radius: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  user-select: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  transition:
+    transform 200ms cubic-bezier(0.34, 1.45, 0.42, 1),
+    box-shadow 180ms ease;
+}
+
+.card-logo-tile:hover {
+  transform: scale(1.07);
+}
+
+.card-logo-tile:active {
+  transform: scale(0.95);
+}
+
+.card-logo-tile.platform-xhs {
+  background: linear-gradient(145deg, #ff385c 0%, #e11d48 100%);
+  box-shadow: 0 10px 26px rgba(225, 29, 72, 0.34);
+  color: #ffffff;
+}
+
+.card-logo-tile.platform-csdn {
+  background: linear-gradient(145deg, #fc5531 0%, #d93b1a 100%);
+  box-shadow: 0 10px 26px rgba(252, 85, 49, 0.32);
+  color: #ffffff;
+}
+
+[data-theme="dark"] .card-logo-tile.platform-xhs {
+  box-shadow: 0 12px 30px rgba(225, 29, 72, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="dark"] .card-logo-tile.platform-csdn {
+  box-shadow: 0 12px 30px rgba(252, 85, 49, 0.40), 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.card-board-surface {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+
+.card-expand-splash {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface);
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.card-corner-hint {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.card-board.is-selected .card-corner-hint {
+  opacity: 0.6;
+}
+
+.marquee-selection-box {
+  position: absolute;
+  pointer-events: none;
+  z-index: 90;
+  background: rgba(59, 130, 246, 0.18);
+  border: 1px solid rgba(96, 165, 250, 0.88);
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.selection-hud-pill {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 42;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.78);
+  color: #f4f4f5;
+  font-size: 11.5px;
+  font-weight: 500;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+[data-theme="light"] .selection-hud-pill {
+  background: rgba(255, 255, 255, 0.86);
+  color: #0f172a;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
 }

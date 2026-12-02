@@ -3,6 +3,7 @@ import type {
   AgentSettings,
   AppMenuCommand,
   CardBoundsPayload,
+  CardDblClickAction,
   DockState,
   GaoChuangApi,
   ImageAsset,
@@ -36,6 +37,8 @@ const api: GaoChuangApi = {
   setDockState: (state: DockState) => ipcRenderer.send('dock:set-state', state),
   setInteractionShield: (active, cursor, bounds) =>
     ipcRenderer.send('cards:set-shield', { active, cursor, bounds }),
+  setSelectionShield: (active, cursor) =>
+    ipcRenderer.send('cards:set-selection-shield', { active, cursor }),
   navigateCard: (platform: PlatformId, url: string) => ipcRenderer.send('cards:navigate', { platform, url }),
   goBackCard: (platform: PlatformId) => ipcRenderer.send('cards:go-back', platform),
   reloadCard: (platform: PlatformId) => ipcRenderer.send('cards:reload', platform),
@@ -103,6 +106,16 @@ const api: GaoChuangApi = {
     const handler = (_e: Electron.IpcRendererEvent, active: boolean) => cb(active);
     ipcRenderer.on('canvas:shift-zoom-mode', handler);
     return () => ipcRenderer.removeListener('canvas:shift-zoom-mode', handler);
+  },
+  onCardDblClickAction: (cb: (action: CardDblClickAction) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, action: CardDblClickAction) => cb(action);
+    ipcRenderer.on('cards:dblclick-action', handler);
+    return () => ipcRenderer.removeListener('cards:dblclick-action', handler);
+  },
+  onCanvasEscape: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on('canvas:escape', handler);
+    return () => ipcRenderer.removeListener('canvas:escape', handler);
   },
   onPlatformSelected: (cb: (platform: PlatformId) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, platform: PlatformId) => cb(platform);

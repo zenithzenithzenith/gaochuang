@@ -160,11 +160,13 @@ let dockBackdropView: View | null = null;
 let dockView: WebContentsView | null = null;
 let shieldView: WebContentsView | null = null;
 let manualShieldActive = false;
+let selectionShieldActive = false;
 let ctrlCameraActive = false;
 let shiftZoomActive = false;
 let shiftHoldTimer: NodeJS.Timeout | null = null;
 let currentDockState: DockState = 'hidden';
 let dockAnimTimer: NodeJS.Timeout | null = null;
+let dockDelayTimer: NodeJS.Timeout | null = null;
 let lastZOrderKey = '';
 let showRequestedLogged = false;
 let uiFirstFrameLogged = false;
@@ -318,17 +320,19 @@ function solveCubicBezier(x1: number, y1: number, x2: number, y2: number, x: num
 
 function raiseTopmostViews(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  const anyShield = manualShieldActive || selectionShieldActive || ctrlCameraActive || shiftZoomActive;
+  const shieldAboveDock = manualShieldActive || ctrlCameraActive || shiftZoomActive;
+
+  if (anyShield && !shieldAboveDock && shieldView && !shieldView.webContents.isDestroyed()) {
+    mainWindow.contentView.addChildView(shieldView);
+  }
   if (dockBackdropView) {
     mainWindow.contentView.addChildView(dockBackdropView);
   }
   if (dockView && !dockView.webContents.isDestroyed()) {
     mainWindow.contentView.addChildView(dockView);
   }
-  if (
-    (manualShieldActive || ctrlCameraActive || shiftZoomActive) &&
-    shieldView &&
-    !shieldView.webContents.isDestroyed()
-  ) {
+  if (shieldAboveDock && shieldView && !shieldView.webContents.isDestroyed()) {
     mainWindow.contentView.addChildView(shieldView);
   }
 }
@@ -400,6 +404,10 @@ function animateDockToState(nextState: DockState, instant = false): void {
     clearInterval(dockAnimTimer);
     dockAnimTimer = null;
   }
+  if (dockDelayTimer) {
+    clearTimeout(dockDelayTimer);
+    dockDelayTimer = null;
+  }
 
   const targetBackdrop = getDockBackdropGeometry(nextState);
   const targetWebView = getDockWebViewGeometry(nextState);
@@ -430,23 +438,24 @@ function animateDockToState(nextState: DockState, instant = false): void {
     raiseTopmostViews();
   }
 
+  const startDelayMs = prevState === 'expanded' && nextState === 'hidden' ? 120 : 0;
   const durationMs =
     nextState === 'pill'
       ? 460
       : nextState === 'expanded'
-        ? 500
+        ? 440
         : prevState === 'expanded'
-          ? 440
+          ? 420
           : 400;
 
   if (!dockBackdropView) {
     if (nextState === 'hidden') {
-      dockAnimTimer = setTimeout(() => {
-        dockAnimTimer = null;
+      dockDelayTimer = setTimeout(() => {
+        dockDelayTimer = null;
         if (dockView && !dockView.webContents.isDestroyed()) {
           dockView.setBounds(targetWebView);
         }
-      }, durationMs + 20) as unknown as NodeJS.Timeout;
+      }, startDelayMs + durationMs + 20);
     }
     return;
   }
@@ -482,70 +491,98 @@ function animateDockToState(nextState: DockState, instant = false): void {
     nextState === 'pill'
       ? [0.28, 1.18, 0.34, 1]
       : nextState === 'expanded'
-        ? [0.24, 1.06, 0.30, 1]
+        ? [0.24, 1.05, 0.30, 1]
         : prevState === 'expanded'
           ? [0.36, 0, 0.2, 1]
           : [0.4, 0, 0.2, 1];
 
-  const startedAt = performance.now();
+  const runInterpolation = () => {
+    const startedAt = performance.now();
 
-  dockAnimTimer = setInterval(() => {
-    if (!dockBackdropView || !dockView || dockView.webContents.isDestroyed()) {
-      if (dockAnimTimer) clearInterval(dockAnimTimer);
-      dockAnimTimer = null;
-      return;
-    }
-
-    const rawT = Math.min(1, (performance.now() - startedAt) / durationMs);
-    const ease = solveCubicBezier(bezier[0], bezier[1], bezier[2], bezier[3], rawT);
-
-    const lerp = (a: number, b: number) => Math.round(a + (b - a) * ease);
-    const width = Math.max(5, lerp(startRect.width, endRect.width));
-    const height = Math.max(44, lerp(startRect.height, endRect.height));
-    const x = Math.max(4, lerp(startRect.x, endRect.x));
-    const y = Math.max(TITLEBAR_HEIGHT + 2, lerp(startRect.y, endRect.y));
-    const maxSafeRadius = Math.floor(Math.min(width, height) / 2);
-    const radius = Math.min(maxSafeRadius, Math.max(2, lerp(startRect.radius, endRect.radius)));
-
-    dockBackdropView.setBounds({ x, y, width, height });
-    try {
-      dockBackdropView.setBorderRadius(radius);
-    } catch {}
-
-    if (rawT >= 1) {
-      if (dockAnimTimer) clearInterval(dockAnimTimer);
-      dockAnimTimer = null;
-      dockBackdropView.setBounds({
-        x: targetBackdrop.x,
-        y: targetBackdrop.y,
-        width: targetBackdrop.width,
-        height: targetBackdrop.height
-      });
-      try {
-        dockBackdropView.setBorderRadius(targetBackdrop.radius);
-      } catch {}
-      if (nextState === 'hidden') {
-        dockView.setBounds(targetWebView);
+    dockAnimTimer = setInterval(() => {
+      if (!dockBackdropView || !dockView || dockView.webContents.isDestroyed()) {
+        if (dockAnimTimer) clearInterval(dockAnimTimer);
+        dockAnimTimer = null;
+        return;
       }
-      applyDockGlassSurface(nextState);
-    }
-  }, 16);
+
+      const rawT = Math.min(1, (performance.now() - startedAt) / durationMs);
+      const ease = solveCubicBezier(bezier[0], bezier[1], bezier[2], bezier[3], rawT);
+
+      const lerp = (a: number, b: number) => Math.round(a + (b - a) * ease);
+      const width = Math.max(5, lerp(startRect.width, endRect.width));
+      const height = Math.max(44, lerp(startRect.height, endRect.height));
+      const x = Math.max(4, lerp(startRect.x, endRect.x));
+      const y = Math.max(TITLEBAR_HEIGHT + 2, lerp(startRect.y, endRect.y));
+      const maxSafeRadius = Math.floor(Math.min(width, height) / 2);
+      const radius = Math.min(maxSafeRadius, Math.max(2, lerp(startRect.radius, endRect.radius)));
+
+      dockBackdropView.setBounds({ x, y, width, height });
+      try {
+        dockBackdropView.setBorderRadius(radius);
+      } catch {}
+
+      if (rawT >= 1) {
+        if (dockAnimTimer) clearInterval(dockAnimTimer);
+        dockAnimTimer = null;
+        dockBackdropView.setBounds({
+          x: targetBackdrop.x,
+          y: targetBackdrop.y,
+          width: targetBackdrop.width,
+          height: targetBackdrop.height
+        });
+        try {
+          dockBackdropView.setBorderRadius(targetBackdrop.radius);
+        } catch {}
+        if (nextState === 'hidden') {
+          dockView.setBounds(targetWebView);
+        }
+        applyDockGlassSurface(nextState);
+      }
+    }, 16);
+  };
+
+  if (startDelayMs > 0) {
+    dockDelayTimer = setTimeout(() => {
+      dockDelayTimer = null;
+      runInterpolation();
+    }, startDelayMs);
+  } else {
+    runInterpolation();
+  }
 }
 
-function updateModifierShield(): void {
+function updateModifierShield(overrideCursor?: string): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (ctrlCameraActive || shiftZoomActive) {
+  if (ctrlCameraActive || shiftZoomActive || selectionShieldActive) {
     const content = mainWindow.getContentBounds();
     const sv = ensureShieldView();
-    sv.setBounds({ x: 0, y: TITLEBAR_HEIGHT, width: Math.max(1, content.width), height: Math.max(1, content.height - TITLEBAR_HEIGHT) });
+    sv.setBounds({
+      x: 0,
+      y: TITLEBAR_HEIGHT,
+      width: Math.max(1, content.width),
+      height: Math.max(1, content.height - TITLEBAR_HEIGHT)
+    });
     sv.setVisible(true);
-    const cursor = ctrlCameraActive ? 'grab' : 'zoom-in';
+    const cursor = overrideCursor || (ctrlCameraActive ? 'grab' : shiftZoomActive ? 'zoom-in' : 'default');
     sv.webContents.executeJavaScript(`document.documentElement.style.cursor = ${JSON.stringify(cursor)};`).catch(() => null);
     raiseTopmostViews();
   } else if (!manualShieldActive && shieldView && !shieldView.webContents.isDestroyed()) {
     shieldView.setVisible(false);
     shieldView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
   }
+}
+
+function setSelectionShield(active: boolean, cursor?: string): void {
+  selectionShieldActive = active;
+  if (!active && !ctrlCameraActive && !shiftZoomActive && !manualShieldActive) {
+    if (shieldView && !shieldView.webContents.isDestroyed()) {
+      shieldView.setVisible(false);
+      shieldView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    }
+    return;
+  }
+  updateModifierShield(cursor);
 }
 
 function setCtrlCameraMode(active: boolean): void {
@@ -599,6 +636,13 @@ function attachCtrlCameraListener(wc: Electron.WebContents): void {
       return;
     }
 
+    if (input.type === 'keyDown' && input.key === 'Escape') {
+      if (uiView && !uiView.webContents.isDestroyed()) {
+        uiView.webContents.send('canvas:escape');
+      }
+      return;
+    }
+
     // Any other key pressed while waiting for Shift long-press (e.g. Shift+A / Shift+:) cancels pending zoom
     if (input.type === 'keyDown' && shiftHoldTimer) {
       clearShiftHoldTimer();
@@ -620,7 +664,7 @@ function ensureShieldView(): WebContentsView {
     }
   });
 
-  // Fully transparent ARGB background so drag/resize/Ctrl-pan capture never obscures live webpages
+  // Fully transparent ARGB background so drag/resize/selection/Ctrl-pan capture never obscures live webpages
   shieldView.setBackgroundColor('#00000000');
 
   const shieldHtml = `<!doctype html>
@@ -628,15 +672,16 @@ function ensureShieldView(): WebContentsView {
     html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;user-select:none;-webkit-user-select:none;}
   </style></head><body><script>
     window.addEventListener('mousedown', (e) => {
-      if (e.button === 0) document.documentElement.style.cursor = 'grabbing';
       window.shieldBridge.sendPointer({ type: 'down', screenX: e.screenX, screenY: e.screenY, buttons: e.buttons });
     });
     window.addEventListener('mousemove', (e) => {
       window.shieldBridge.sendPointer({ type: 'move', screenX: e.screenX, screenY: e.screenY, buttons: e.buttons });
     });
     window.addEventListener('mouseup', (e) => {
-      document.documentElement.style.cursor = 'grab';
       window.shieldBridge.sendPointer({ type: 'up', screenX: e.screenX, screenY: e.screenY, buttons: e.buttons });
+    });
+    window.addEventListener('dblclick', (e) => {
+      window.shieldBridge.sendPointer({ type: 'dblclick', screenX: e.screenX, screenY: e.screenY, buttons: e.buttons });
     });
     window.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -664,9 +709,11 @@ function setShieldState(
   const sv = ensureShieldView();
 
   if (!active) {
-    if (!ctrlCameraActive && !shiftZoomActive) {
+    if (!ctrlCameraActive && !shiftZoomActive && !selectionShieldActive) {
       sv.setVisible(false);
       sv.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    } else if (selectionShieldActive || ctrlCameraActive || shiftZoomActive) {
+      updateModifierShield();
     }
     return;
   }
@@ -842,16 +889,23 @@ function installCsdnEditorBackBridge(wc: Electron.WebContents): void {
 }
 
 function createPlatformView(platform: PlatformId): WebContentsView {
-  // Strictly sandboxed & context-isolated; NO preload bridge exposed to remote sites;
+  // Strictly sandboxed & context-isolated; platform-preload exposes ZERO globals to remote sites
+  // and only forwards double-click screen coordinates for frameless board collapse/selection.
   // Default Electron User-Agent is intentionally preserved (no UA spoofing).
   const view = new WebContentsView({
     webPreferences: {
+      preload: path.join(__dirname, 'platform-preload.js'),
       partition: PARTITION,
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false
     }
   });
+  try {
+    view.setBorderRadius(14);
+  } catch {
+    // Graceful fallback if border radius unsupported
+  }
 
   const runtime: PlatformRuntime = {
     view,
@@ -1181,11 +1235,51 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.on(
+    'cards:set-selection-shield',
+    (_event, payload: { active: boolean; cursor?: string }) => {
+      setSelectionShield(Boolean(payload?.active), payload?.cursor);
+    }
+  );
+
+  ipcMain.on(
+    'platform:dblclick',
+    (event, payload: { screenX: number; screenY: number }) => {
+      if (!mainWindow || mainWindow.isDestroyed() || !uiView || uiView.webContents.isDestroyed()) return;
+      let matchedPlatform: PlatformId | null = null;
+      let matchedView: WebContentsView | null = null;
+      for (const [platform, runtime] of platforms.entries()) {
+        if (!runtime.view.webContents.isDestroyed() && runtime.view.webContents === event.sender) {
+          matchedPlatform = platform;
+          matchedView = runtime.view;
+          break;
+        }
+      }
+      if (!matchedPlatform || !matchedView) return;
+
+      const content = mainWindow.getContentBounds();
+      const viewBounds = matchedView.getBounds();
+      const yOffset = canvasClipView ? TITLEBAR_HEIGHT : 0;
+      const contentX = Math.round(payload.screenX - content.x);
+      const contentY = Math.round(payload.screenY - content.y);
+      const localX = contentX - viewBounds.x;
+      const localY = contentY - (viewBounds.y + yOffset);
+      const zone: 'top-left' | 'body' = localX <= 56 && localY <= 56 ? 'top-left' : 'body';
+
+      uiView.webContents.send('cards:dblclick-action', {
+        platform: matchedPlatform,
+        zone,
+        contentX,
+        contentY
+      });
+    }
+  );
+
+  ipcMain.on(
     'shield:pointer-event',
     (
       _event,
       payload: {
-        type: 'down' | 'move' | 'up' | 'wheel';
+        type: 'down' | 'move' | 'up' | 'wheel' | 'dblclick';
         screenX: number;
         screenY: number;
         buttons: number;
@@ -1201,6 +1295,7 @@ function registerIpcHandlers(): void {
       if (
         !ctrlCameraActive &&
         !shiftZoomActive &&
+        !selectionShieldActive &&
         (payload.type === 'up' || (payload.type === 'move' && payload.buttons === 0))
       ) {
         setShieldState(false);
@@ -1659,9 +1754,14 @@ function createMainWindow(): void {
     clearShiftHoldTimer();
     shiftZoomActive = false;
     ctrlCameraActive = false;
+    selectionShieldActive = false;
     if (dockAnimTimer) {
       clearInterval(dockAnimTimer);
       dockAnimTimer = null;
+    }
+    if (dockDelayTimer) {
+      clearTimeout(dockDelayTimer);
+      dockDelayTimer = null;
     }
     for (const rt of platforms.values()) {
       if (rt.pollTimer) clearInterval(rt.pollTimer);

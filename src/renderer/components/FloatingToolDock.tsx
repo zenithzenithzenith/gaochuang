@@ -139,7 +139,9 @@ function renderToolIcon(id: ToolId) {
 
 const TITLEBAR_HEIGHT = 36;
 const HOVER_LEAVE_DWELL_MS = 280;
-const EXPANDED_UNMOUNT_DELAY_MS = 460;
+const EXPANDED_MOUNT_DELAY_MS = 240;
+const EXPANDED_DEFLATE_DELAY_MS = 120;
+const EXPANDED_UNMOUNT_DELAY_MS = 560;
 
 export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   dockState,
@@ -183,11 +185,17 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   const [morphKind, setMorphKind] = useState<
     'none' | 'to-pill' | 'to-expanded' | 'pill-to-hidden' | 'expanded-to-hidden'
   >('none');
-  const [keepExpandedMounted, setKeepExpandedMounted] = useState<boolean>(dockState === 'expanded');
+  const [visualState, setVisualState] = useState<DockState>(dockState);
+  const [panelMounted, setPanelMounted] = useState<boolean>(dockState === 'expanded');
+  const [panelRevealed, setPanelRevealed] = useState<boolean>(dockState === 'expanded');
 
   const prevDockStateRef = useRef<DockState>(dockState);
   const hideTimerRef = useRef<number | null>(null);
+  const mountTimerRef = useRef<number | null>(null);
+  const deflateTimerRef = useRef<number | null>(null);
   const unmountTimerRef = useRef<number | null>(null);
+  const raf1Ref = useRef<number | null>(null);
+  const raf2Ref = useRef<number | null>(null);
 
   const clearHideTimer = () => {
     if (hideTimerRef.current !== null) {
@@ -196,11 +204,32 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
     }
   };
 
-  const clearUnmountTimer = () => {
+  const clearTransitionTimers = () => {
+    if (mountTimerRef.current !== null) {
+      window.clearTimeout(mountTimerRef.current);
+      mountTimerRef.current = null;
+    }
+    if (deflateTimerRef.current !== null) {
+      window.clearTimeout(deflateTimerRef.current);
+      deflateTimerRef.current = null;
+    }
     if (unmountTimerRef.current !== null) {
       window.clearTimeout(unmountTimerRef.current);
       unmountTimerRef.current = null;
     }
+    if (raf1Ref.current !== null) {
+      window.cancelAnimationFrame(raf1Ref.current);
+      raf1Ref.current = null;
+    }
+    if (raf2Ref.current !== null) {
+      window.cancelAnimationFrame(raf2Ref.current);
+      raf2Ref.current = null;
+    }
+  };
+
+  const clearTimers = () => {
+    clearHideTimer();
+    clearTransitionTimers();
   };
 
   useEffect(() => {
@@ -218,8 +247,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
 
   useEffect(() => {
     return () => {
-      clearHideTimer();
-      clearUnmountTimer();
+      clearTimers();
     };
   }, []);
 
@@ -229,33 +257,55 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
 
     if (prev === dockState) return;
 
+    clearTransitionTimers();
+
     if (dockState === 'expanded') {
       clearHideTimer();
-      clearUnmountTimer();
-      setKeepExpandedMounted(true);
       setMorphKind('to-expanded');
+      setVisualState('expanded');
+      setPanelMounted(false);
+      setPanelRevealed(false);
+
+      mountTimerRef.current = window.setTimeout(() => {
+        mountTimerRef.current = null;
+        setPanelMounted(true);
+        raf1Ref.current = window.requestAnimationFrame(() => {
+          raf1Ref.current = null;
+          raf2Ref.current = window.requestAnimationFrame(() => {
+            raf2Ref.current = null;
+            setPanelRevealed(true);
+          });
+        });
+      }, EXPANDED_MOUNT_DELAY_MS);
       return;
     }
 
     if (dockState === 'pill') {
-      clearUnmountTimer();
-      setKeepExpandedMounted(false);
+      setPanelMounted(false);
+      setPanelRevealed(false);
       setMorphKind('to-pill');
+      setVisualState('pill');
       return;
     }
 
     // dockState === 'hidden'
     clearHideTimer();
     if (prev === 'expanded') {
-      setMorphKind('expanded-to-hidden');
-      clearUnmountTimer();
+      setPanelRevealed(false);
+      deflateTimerRef.current = window.setTimeout(() => {
+        deflateTimerRef.current = null;
+        setMorphKind('expanded-to-hidden');
+        setVisualState('hidden');
+      }, EXPANDED_DEFLATE_DELAY_MS);
       unmountTimerRef.current = window.setTimeout(() => {
         unmountTimerRef.current = null;
-        setKeepExpandedMounted(false);
+        setPanelMounted(false);
       }, EXPANDED_UNMOUNT_DELAY_MS);
     } else {
       setMorphKind('pill-to-hidden');
-      setKeepExpandedMounted(false);
+      setVisualState('hidden');
+      setPanelMounted(false);
+      setPanelRevealed(false);
     }
   }, [dockState]);
 
@@ -299,9 +349,9 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   const expandedH = Math.max(360, h - 18);
 
   const vesselStyle: React.CSSProperties =
-    dockState === 'hidden'
+    visualState === 'hidden'
       ? { left: 6, top: hiddenTop, width: 5, height: 52, borderRadius: 3 }
-      : dockState === 'pill'
+      : visualState === 'pill'
         ? { left: 14, top: pillTop, width: 52, height: pillH, borderRadius: 26 }
         : { left: 12, top: 6, width: 392, height: expandedH, borderRadius: 16 };
 
@@ -334,15 +384,15 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
 
       {/* Single continuous liquid glass vessel: inflates seamlessly hidden -> pill -> expanded and deflates back */}
       <div
-        className={`dock-vessel is-${dockState} morph-${morphKind}`}
+        className={`dock-vessel is-${visualState} morph-${morphKind}`}
         style={vesselStyle}
         onMouseEnter={handlePointerEnter}
         onMouseLeave={handlePointerLeave}
       >
         <div
-          className={`dock-pill-layer ${dockState === 'pill' ? 'is-visible' : ''}`}
+          className={`dock-pill-layer ${visualState === 'pill' ? 'is-visible' : ''}`}
           style={{ height: pillH }}
-          aria-hidden={dockState !== 'pill'}
+          aria-hidden={visualState !== 'pill'}
         >
           <nav className="dock-pill-nav" aria-label="快捷工具胶囊">
             {DOCK_TOOLS.map((tool, index) => {
@@ -357,7 +407,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                     className={`dock-tool-btn ${tool.isAi ? 'is-ai' : ''} ${isSelected ? 'is-active' : ''}`}
                     title={tool.label}
                     aria-label={tool.label}
-                    tabIndex={dockState === 'pill' ? 0 : -1}
+                    tabIndex={visualState === 'pill' ? 0 : -1}
                     onClick={() => handleToolClick(tool.id)}
                   >
                     {renderToolIcon(tool.id)}
@@ -368,11 +418,11 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
           </nav>
         </div>
 
-        {keepExpandedMounted && (
+        {panelMounted && (
           <div
-            className={`dock-expanded-layer ${dockState === 'expanded' ? 'is-visible' : ''}`}
+            className={`dock-expanded-layer ${panelRevealed ? 'is-visible' : ''}`}
             style={{ width: 392, height: expandedH }}
-            aria-hidden={dockState !== 'expanded'}
+            aria-hidden={!panelRevealed}
           >
             <header className="dock-panel-header">
               <div className="dock-panel-title-wrap">

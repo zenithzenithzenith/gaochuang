@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('shieldBridge', {
   sendPointer: (payload: {
-    type: 'down' | 'move' | 'up' | 'wheel';
+    type: 'down' | 'move' | 'up' | 'wheel' | 'dblclick';
     screenX: number;
     screenY: number;
     buttons: number;

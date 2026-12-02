@@ -194,7 +194,7 @@ export interface BootstrapInfo {
 }
 
 export interface ShieldPointerEvent {
-  type: 'down' | 'move' | 'up' | 'wheel';
+  type: 'down' | 'move' | 'up' | 'wheel' | 'dblclick';
   screenX: number;
   screenY: number;
   contentX: number;
@@ -202,6 +202,13 @@ export interface ShieldPointerEvent {
   buttons: number;
   deltaX?: number;
   deltaY?: number;
+}
+
+export interface CardDblClickAction {
+  platform: PlatformId;
+  zone: 'top-left' | 'body';
+  contentX: number;
+  contentY: number;
 }
 
 export interface RecordingSourceInfo {
@@ -233,6 +240,7 @@ export interface GaoChuangApi {
   syncCardBounds: (cards: CardBoundsPayload[]) => void;
   setDockState: (state: DockState) => void;
   setInteractionShield: (active: boolean, cursor?: string, bounds?: { x: number; y: number; width: number; height: number }) => void;
+  setSelectionShield: (active: boolean, cursor?: string) => void;
   navigateCard: (platform: PlatformId, url: string) => void;
   goBackCard: (platform: PlatformId) => void;
   reloadCard: (platform: PlatformId) => void;
@@ -268,6 +276,8 @@ export interface GaoChuangApi {
   onCardZoomChanged: (cb: (payload: { platform: PlatformId; zoomFactor: number }) => void) => () => void;
   onCtrlModeChanged: (cb: (active: boolean) => void) => () => void;
   onShiftZoomModeChanged: (cb: (active: boolean) => void) => () => void;
+  onCardDblClickAction: (cb: (action: CardDblClickAction) => void) => () => void;
+  onCanvasEscape: (cb: () => void) => () => void;
   onPlatformSelected: (cb: (platform: PlatformId) => void) => () => void;
   onDockStateChanged: (cb: (state: DockState) => void) => () => void;
 }
