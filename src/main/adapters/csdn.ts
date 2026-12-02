@@ -23,6 +23,44 @@ function normalizeText(value: string): string {
   return value.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
 }
 
+function readArticleId(url: string): string {
+  const m = String(url || '').match(/articleId=(\d+)/i);
+  return m ? m[1] : '';
+}
+
+/**
+ * 整篇 Markdown 对比用的归一化：
+ * - 统一 CRLF/LF 与不换行空格（normalizeText）；
+ * - 去掉行尾空白与纯空行（段落间距由渲染决定，不能作为丢失依据）；
+ * - 去掉**围栏代码块之外**的 Markdown 图片语法：CSDN 上传配图后会把
+ *   `![](https://…)` 追加到正文，属于适配器正常产生的差异；
+ * - 围栏代码块内的内容原样保留（包括代码块里的 Markdown 图片语法），
+ * - 原稿本来就有的段落、标题、列表一项都不能被抹掉。
+ */
+function normalizeMarkdownForCompare(text: string): string {
+  const lines = normalizeText(text).split('\n');
+  const kept: string[] = [];
+  let inFence = false;
+  for (const raw of lines) {
+    const trimmed = raw.replace(/[ \t]+$/g, '');
+    if (/^\s*(```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      kept.push(trimmed);
+      continue;
+    }
+    if (inFence) {
+      kept.push(trimmed);
+      continue;
+    }
+    const withoutImages = trimmed
+      .replace(/!\[[^\]]*\]\([^)\s]*\)/g, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/[ \t]+$/g, '');
+    if (withoutImages.trim()) kept.push(withoutImages);
+  }
+  return kept.join('\n');
+}
+
 function isDefaultCsdnTemplate(text: string): boolean {
   const t = normalizeText(text);
   if (!t) return true;
@@ -371,7 +409,20 @@ export async function fillCsdnDraft(
   };
 }
 
-export async function saveCsdnDraft(wc: WebContents, draft: PlatformDraft): Promise<AdapterResult> {
+export interface SaveCsdnDraftOptions {
+  /** 点击后等待「本次」回执的总时长，默认 7000ms（仅为测试注入更短的等待）。 */
+  confirmTimeoutMs?: number;
+  /** 轮询间隔，默认 350ms。 */
+  pollIntervalMs?: number;
+}
+
+export async function saveCsdnDraft(
+  wc: WebContents,
+  draft: PlatformDraft,
+  options: SaveCsdnDraftOptions = {}
+): Promise<AdapterResult> {
+  const confirmTimeoutMs = Math.max(0, options.confirmTimeoutMs ?? 7000);
+  const pollIntervalMs = Math.max(0, options.pollIntervalMs ?? 350);
   const snap = await snapshotCsdnDom(wc);
   if (snap.state === 'login_required') {
     return { ok: false, platform: 'csdn', status: 'login_required', message: 'CSDN 登录已失效，请重新登录后保存草稿。' };
@@ -399,27 +450,54 @@ export async function saveCsdnDraft(wc: WebContents, draft: PlatformDraft): Prom
     };
   }
 
-  const deadline = Date.now() + 7000;
+  // 只认「点击之后新出现」的回执：点击前页面上已有的 articleId 或成功提示
+  // 不能证明本次写入，静态成功文案也不能被当作结果推测。
+  const articleIdBefore = readArticleId(snap.url);
+  const statusTextBefore = snap.saveStatusText;
+  const deadline = Date.now() + confirmTimeoutMs;
   let after = snap;
+  let confirmReason: 'new_status_text' | 'article_id_assigned' | 'article_id_changed' | 'none' = 'none';
+  let newStatusText = '';
+  let articleIdAfter = articleIdBefore;
   while (Date.now() < deadline) {
-    await pause(350);
+    if (pollIntervalMs > 0) await pause(pollIntervalMs);
     after = await snapshotCsdnDom(wc);
-    if (after.saveStatusText || /articleId=\d+/i.test(after.url)) {
+    newStatusText = after.saveStatusText && after.saveStatusText !== statusTextBefore ? after.saveStatusText : '';
+    articleIdAfter = readArticleId(after.url);
+    if (newStatusText) {
+      confirmReason = 'new_status_text';
       break;
     }
+    if (articleIdAfter && articleIdAfter !== articleIdBefore) {
+      confirmReason = articleIdBefore ? 'article_id_changed' : 'article_id_assigned';
+      break;
+    }
+    if (pollIntervalMs <= 0) break;
   }
 
-  const confirmed = Boolean(after.saveStatusText || /articleId=\d+/i.test(after.url));
+  const confirmed = confirmReason !== 'none';
+  const receiptLabel =
+    confirmReason === 'new_status_text'
+      ? newStatusText
+      : confirmReason === 'article_id_changed'
+        ? `articleId ${articleIdBefore} → ${articleIdAfter}`
+        : confirmReason === 'article_id_assigned'
+          ? `本次分配 articleId ${articleIdAfter}`
+          : '';
   return {
     ok: confirmed,
     platform: 'csdn',
     status: confirmed ? 'draft_saved' : 'draft_unverified',
     message: confirmed
-      ? `CSDN 草稿保存已确认（${after.saveStatusText || '已分配 articleId'}，标题「${draft.title.trim()}」）。下一步可前往草稿箱点击「编辑」，将在当前卡片内重开核对。`
-      : '已点击「保存草稿」，但未在 7 秒内检测到「文章已保存」状态提示。请点击「去 CSDN 草稿箱」重开人工核对。',
+      ? `CSDN 草稿保存已确认（${receiptLabel}，标题「${draft.title.trim()}」）。下一步可前往草稿箱点击「编辑」，将在当前卡片内重开核对。`
+      : `已点击「保存草稿」，但点击后没有出现新的「文章已保存」提示，articleId 也未变化（仍是 ${articleIdBefore || '无'}），本次写入未核实。请点击「去 CSDN 草稿箱」重开人工核对。`,
     details: {
       url: after.url,
       saveStatusText: after.saveStatusText,
+      previousSaveStatusText: statusTextBefore,
+      articleIdBefore,
+      articleIdAfter,
+      confirmReason,
       markdownImageLinksCount: after.markdownImageLinks.length
     },
     manualSteps: confirmed
@@ -453,14 +531,16 @@ export async function verifyCsdnReopenedDraft(
 
   const actualTitle = snap.titleValue.trim();
   const actualMd = normalizeText(snap.mdText);
-  const firstMeaningfulLine =
-    expectedBody
-      .split('\n')
-      .map((s) => s.trim())
-      .find((s) => s.length >= 6) || expectedBody.slice(0, 20);
+
+  // 整篇核对：段落被删、被改写、只留首段都必须暴露；只容忍 CRLF/LF、空白
+  // 与适配器正常上传配图产生的 Markdown 图片差异（见 normalizeMarkdownForCompare）。
+  const expectedForCompare = normalizeMarkdownForCompare(expectedBody);
+  const actualForCompare = normalizeMarkdownForCompare(actualMd);
+  const expectedBodyChars = expectedForCompare.replace(/\s+/g, '').length;
+  const actualBodyChars = actualForCompare.replace(/\s+/g, '').length;
 
   const titleMatch = expectedTitle.length > 0 && actualTitle === expectedTitle;
-  const bodyMatch = firstMeaningfulLine.length > 0 && actualMd.includes(firstMeaningfulLine.slice(0, 32));
+  const bodyMatch = expectedForCompare.length > 0 && actualForCompare === expectedForCompare;
   const imageMatch =
     expectedImgCount === 0
       ? true
@@ -473,13 +553,15 @@ export async function verifyCsdnReopenedDraft(
     status: ok ? 'reopen_verified' : 'reopen_mismatch',
     message: ok
       ? `CSDN 草稿箱同卡重开核对通过：标题一致、正文完整、检测到 ${snap.markdownImageLinks.length} 处外链图片与 ${snap.previewImages.length} 张已加载预览图。`
-      : `CSDN 重开核对发现差异：标题(${titleMatch ? '通过' : `期望「${expectedTitle}」实际「${actualTitle}」`})、正文(${bodyMatch ? '通过' : '未匹配'})、图片外链(${snap.markdownImageLinks.length}/${expectedImgCount})。`,
+      : `CSDN 重开核对发现差异：标题(${titleMatch ? '通过' : `期望「${expectedTitle}」实际「${actualTitle}」`})、正文(${bodyMatch ? '通过' : `与待核稿不一致，期望 ${expectedBodyChars} 字 / 实际 ${actualBodyChars} 字`})、图片外链(${snap.markdownImageLinks.length}/${expectedImgCount})。`,
     details: {
       url: snap.url,
       titleMatch,
       bodyMatch,
       imageMatch,
       actualTitle,
+      expectedBodyChars,
+      actualBodyChars,
       markdownImageLinksCount: snap.markdownImageLinks.length,
       previewImagesCount: snap.previewImages.length,
       expectedImgCount
