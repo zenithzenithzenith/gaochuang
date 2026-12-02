@@ -18,7 +18,6 @@ import type {
   WorkspaceGeometrySnapshot
 } from '../shared/creator-prototype';
 import type {
-  AgentSettings,
   AppMenuCommand,
   CardBoundsPayload,
   CardDblClickAction,
@@ -55,12 +54,15 @@ const api: GaoChuangApi = {
     ipcRenderer.invoke('notes:unbind-platform', { noteId, platformId }),
   importReleaseNoteFile: () => ipcRenderer.invoke('material:import-release-note'),
   importImageFiles: () => ipcRenderer.invoke('material:import-images'),
+  importVideoFiles: () => ipcRenderer.invoke('material:import-videos'),
+  previewMaterialVideo: (noteId) => ipcRenderer.invoke('material:preview-video', noteId),
   loadDemoAssets: () => ipcRenderer.invoke('material:load-demo'),
 
-  loadAgentSettings: () => ipcRenderer.invoke('agent:load-settings'),
-  saveAgentSettings: (settings: AgentSettings) => ipcRenderer.invoke('agent:save-settings', settings),
-  generateDrafts: (req) => ipcRenderer.invoke('agent:generate-drafts', req),
-  rewriteDraft: (req) => ipcRenderer.invoke('agent:rewrite-draft', req),
+  getModelSettings: () => ipcRenderer.invoke('models:get'),
+  changeModelSettings: (action) => ipcRenderer.invoke('models:change', action),
+  discoverModels: (id) => ipcRenderer.invoke('models:discover', id),
+  testModelConnection: (id) => ipcRenderer.invoke('models:test', id),
+  readPublicLink: (url) => ipcRenderer.invoke('material:read-public-link', url),
 
   getCreatorRuntimeState: () => ipcRenderer.invoke('creator:get-runtime-state'),
   runCreator: (req: CreatorRunSubmitInput) => ipcRenderer.invoke('creator:run', req),

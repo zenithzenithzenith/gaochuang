@@ -74,6 +74,7 @@ export interface WorkbenchNote {
   sourcePath: string | null;
   imageAssetId?: string;
   meta?: string;
+  thumbnail?: string;
   placement: WorkbenchNotePlacement;
   /** 显式绑定平台；拖放到平台卡片时由宿主追加。 */
   boundPlatformIds: PlatformId[];
@@ -98,7 +99,7 @@ export interface NoteDragStartEvent {
   pointer: { x: number; y: number } | null;
   placement: WorkbenchNotePlacement;
   boundPlatformIds: PlatformId[];
-  transport: 'drag-event';
+  transport: 'drag-event' | 'pointer';
 }
 
 export const NOTE_DRAG_MIME = 'application/x-gaochuang-note';
@@ -202,6 +203,9 @@ export interface MaterialsModuleProps {
   onDeleteNote: (noteId: string) => void;
   onToggleBinding: (noteId: string, platformId: PlatformId) => void;
   onNoteDragStart: (event: NoteDragStartEvent) => void;
+  onNoteDragMove?: (x: number, y: number) => void;
+  onNoteDragEnd?: (x: number, y: number) => void;
+  onPreviewVideo?: (noteId: string) => void;
   onOpenEditor?: (platformId: PlatformId) => void;
 }
 
@@ -295,6 +299,8 @@ export interface CreatorDockPanelProps {
   review: ReviewModuleProps;
   models: ModelsModuleProps;
   /** 输入器状态只用于「AI 创作」页的摘要；输入器本体由宿主单独挂载。 */
-  composer: CreatorComposerProps;
+  composer: Pick<CreatorComposerProps, 'open' | 'compact' | 'openPlatforms' |
+    'selectedPlatformIds' | 'availableNotes' | 'selectedMaterialIds' |
+    'instruction' | 'attachments' | 'activeRun' | 'onToggleOpen'>;
   notice?: string;
 }

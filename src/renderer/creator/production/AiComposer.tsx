@@ -134,7 +134,7 @@ export const CreatorComposer = ({
             <div>
               <h2 id="creator-production-composer-title">AI 创作输入器</h2>
               <span>
-                非模态 · 提交只发事件 · 生成结果只回编辑栏
+                生成后在左侧编辑栏审稿
               </span>
             </div>
           </div>
@@ -240,7 +240,7 @@ export const CreatorComposer = ({
               <div className="ct-composer-section-head">
                 <span className="ct-composer-label">关联素材</span>
                 <span className="ct-inline-muted">
-                  勾选后作为本次生成的上下文；提交时只带 noteId。
+                  勾选本次创作要参考的素材。
                 </span>
               </div>
               <div className="ct-material-picker" role="group" aria-label="选择关联素材">

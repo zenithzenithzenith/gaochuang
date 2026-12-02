@@ -70,7 +70,8 @@ test('real v1 archive: production LocalStore keeps both manuscripts, history, st
   const store = new LocalStore(base);
   const project = store.loadProject();
 
-  assert.equal(project.version, 1);
+  assert.equal(project.version, 2);
+  assert.equal(store.getMigrationMeta().migratedFromVersion, 1);
   assert.equal(project.projectName, template.projectName);
   assert.deepEqual(project.drafts, materialized.raw.drafts, '两份手稿应逐字段原样读回');
   assert.equal(project.drafts.xhs.platform, 'xhs');
@@ -200,8 +201,10 @@ test('production save strips previewDataUrl, restart restores drafts/history/sta
   const fallback = new LocalStore(base).loadProject();
   assert.deepEqual(fallback, createDefaultProject(materialized.projectFilePath));
   assert.equal(fallback.revisions.length, 0);
-  assert.equal(fs.readFileSync(materialized.projectFilePath, 'utf8'), corruptText, '生产实现当前不备份也不改写损坏文件');
-  assert.equal(fs.readdirSync(base).some((name) => name.endsWith('.bak')), false);
+  assert.equal(fs.readFileSync(materialized.projectFilePath, 'utf8'), corruptText, '读入时保留原损坏文件');
+  const corruptBackup = fs.readdirSync(base).find((name) => name.includes('.corrupt.') && name.endsWith('.bak'));
+  assert.ok(corruptBackup);
+  assert.equal(fs.readFileSync(path.join(base, corruptBackup), 'utf8'), corruptText);
 });
 
 test('production saveProject caps revision history at 25 newest-first entries across restarts', (t) => {

@@ -144,6 +144,9 @@ test('网页里手改正文后保存：按钮收到的是网页当前正文，�
   assert.equal(page.clicks[0].label, '保存草稿');
   assert.equal(page.clicks[0].mdText, editedBody, '保存按钮生效时正文必须是网页当前正文');
   assert.equal(page.clicks[0].title, editedTitle);
+  assert.deepEqual(res.details.savedContent, {
+    title: editedTitle, body: editedBody, imageIds: draft.imageIds
+  });
 
   // 保存后页面未被左侧稿件覆盖
   assert.equal(page.state.mdText, editedBody, '保存流程不得重填正文');

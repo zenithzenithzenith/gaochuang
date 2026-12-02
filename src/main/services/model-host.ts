@@ -83,7 +83,7 @@ export interface ModelHost {
   discoverModels(connectionId: string): Promise<ModelDiscoveryResult>;
   testConnection(connectionId: string): Promise<ConnectionTestSummary>;
   /** 可直接传给 CreatorOrchestrator.setExecutor；每次调用只发起一次生成。 */
-  executePlatform(request: HostPlatformRequest): Promise<CreatorModelPlatformOutput>;
+  executePlatform(request: HostPlatformRequest, selectionResolver?: ModelHostDeps['resolveSelection']): Promise<CreatorModelPlatformOutput>;
 }
 
 /**
@@ -107,7 +107,7 @@ export async function createModelHost(deps: ModelHostDeps): Promise<ModelHost> {
     }
   }
 
-  async function executePlatform(request: HostPlatformRequest): Promise<CreatorModelPlatformOutput> {
+  async function executePlatform(request: HostPlatformRequest, selectionResolver = deps.resolveSelection): Promise<CreatorModelPlatformOutput> {
     const startedAt = Date.now();
     const requestId = typeof request?.requestId === 'string' ? request.requestId : '';
     const platformId = request?.platformId;
@@ -124,7 +124,7 @@ export async function createModelHost(deps: ModelHostDeps): Promise<ModelHost> {
     }
 
     try {
-      const selection = await resolveSelection(requestId, platformId, deps.resolveSelection);
+      const selection = await resolveSelection(requestId, platformId, selectionResolver);
       const settings = await store.creatorSettings();
       const input: CreatorModelPlatformInput = {
         requestId,

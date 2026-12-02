@@ -231,7 +231,6 @@ export const CreatorDockPanel = ({
   notice
 }: CreatorDockPanelProps) => {
   const activeMeta = SECTIONS.find((section) => section.id === activeSection) ?? SECTIONS[0];
-  const activeIndex = SECTIONS.indexOf(activeMeta) + 1;
 
   const renderPanel = () => {
     if (activeSection === 'editor') return <EditorModule {...editor} />;
@@ -244,7 +243,7 @@ export const CreatorDockPanel = ({
   return (
     <div className="ct-dock">
       <nav className="ct-dock-rail" aria-label="创作工作台入口">
-        {SECTIONS.map((section, index) => (
+        {SECTIONS.map((section) => (
           <button
             key={section.id}
             type="button"
@@ -258,9 +257,6 @@ export const CreatorDockPanel = ({
               <CreatorIcon name={section.icon} size={17} />
             </span>
             <span>{section.label}</span>
-            <span className="ct-dock-index" aria-hidden="true">
-              {String(index + 1).padStart(2, '0')}
-            </span>
           </button>
         ))}
         <div className="ct-dock-rail-foot">
@@ -272,9 +268,6 @@ export const CreatorDockPanel = ({
 
       <section className="ct-dock-panel" aria-label={activeMeta.label}>
         <header className="ct-dock-head">
-          <span className="ct-eyebrow">
-            入口 {String(activeIndex).padStart(2, '0')} / {String(SECTIONS.length).padStart(2, '0')}
-          </span>
           <h1>{activeMeta.label}</h1>
           <p>{activeMeta.description}</p>
           {notice && (

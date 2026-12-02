@@ -13,7 +13,7 @@ import type {
   ModelErrorInfo
 } from '../../shared/model-types';
 import { runFactCheck, validateXhsDraft } from '../../shared/fact-check';
-import { generatePlatformDrafts } from '../agent';
+import { generatePlatformDrafts, rewritePlatformDraft } from '../agent';
 import type { FetchLike } from './http';
 import { generateText, GENERATE_TIMEOUT_MS, toModelErrorInfo } from './model-client';
 import { ModelCallError, toCreatorError } from './model-errors';
@@ -132,7 +132,9 @@ function buildUserPrompt(input: CreatorModelPlatformInput, withImages: boolean):
 
   return JSON.stringify(
     {
-      task: paragraphIndex === null ? `生成${input.platformId === 'xhs' ? '小红书' : 'CSDN'}草稿` : '改写指定段落',
+      task: paragraphIndex !== null ? '改写指定段落'
+        : input.rewriteScope ? '根据指令改写现有草稿'
+        : `生成${input.platformId === 'xhs' ? '小红书' : 'CSDN'}草稿`,
       platform: input.platformId,
       instruction: input.instruction,
       materials: input.materials.map(materialForPrompt),
@@ -191,8 +193,8 @@ async function generateLocal(
   notice: string | undefined,
   startedAt: number
 ): Promise<CreatorModelPlatformOutput> {
-  const content = materialText(input.materials);
-  const title = input.materials[0]?.title ?? '';
+  const content = materialText(input.materials) || input.currentDraft?.body || input.instruction;
+  const title = input.materials[0]?.title || input.currentDraft?.title || input.instruction.trim().slice(0, 60);
   const material: ReleaseMaterial = {
     title,
     sourcePath: null,
@@ -217,17 +219,23 @@ async function generateLocal(
     apiKey: '',
     model: ''
   };
-  const result = await generatePlatformDrafts(
-    { material, instruction: input.instruction, target: input.platformId, currentDrafts },
-    settings
-  );
+  const result = input.rewriteScope && input.currentDraft
+    ? await rewritePlatformDraft({
+        platform: input.platformId, draft: input.currentDraft, material,
+        paragraphIndex: input.rewriteScope.paragraphIndex, instruction: input.instruction
+      }, settings)
+    : await generatePlatformDrafts(
+        { material, instruction: input.instruction, target: input.platformId, currentDrafts }, settings
+      );
   const draft = input.platformId === 'xhs' ? result.xhs : result.csdn;
   if (!draft) {
     return failure(input, { code: 'INTERNAL_ERROR', message: '本地生成器没有返回草稿', retryable: false }, 'structured-local', result.modelLabel, startedAt);
   }
   const finalDraft: PlatformDraft = {
     ...draft,
-    imageIds: input.selectedImageIds.filter((id) => input.availableImageIds.includes(id))
+    imageIds: input.rewriteScope
+      ? input.currentDraft?.imageIds ?? draft.imageIds
+      : input.selectedImageIds.filter((id) => input.availableImageIds.includes(id))
   };
   return {
     ok: true,
@@ -259,7 +267,7 @@ export async function generateForPlatform(
   if (input.platformId !== 'xhs' && input.platformId !== 'csdn') {
     return failure(input, { code: 'INVALID_REQUEST', message: '平台参数无效', retryable: false }, 'structured-local', '', startedAt);
   }
-  if (!input.materials.some((m) => m.content.trim())) {
+  if (!input.instruction.trim() && input.materials.length === 0 && !input.currentDraft?.body.trim()) {
     return failure(input, { code: 'INVALID_REQUEST', message: '缺少素材内容', retryable: false }, 'structured-local', '', startedAt);
   }
   if (input.signal?.aborted) return abortedOutput('structured-local', '');

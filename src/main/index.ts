@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
   app,
@@ -8,8 +9,11 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
+  safeStorage,
   screen,
+  session,
   shell,
   View,
   WebContentsView,
@@ -22,7 +26,6 @@ import {
   resolveCardBackAction
 } from '../shared/navigation';
 import type {
-  AgentSettings,
   AppMenuCommand,
   BootstrapInfo,
   CardBoundsPayload,
@@ -30,16 +33,16 @@ import type {
   CreatorRetryPlatformRequest,
   CreatorRunSubmitInput,
   DockState,
-  GenerateDualRequest,
   ImageAsset,
   MaterialNote,
+  ModelSettingsAction,
+  ModelSettingsActionResult,
   NoteCanvasPosition,
   PerfMetricEvent,
   PlatformDraft,
   PlatformId,
   PlatformPageStatus,
   ProjectDocument,
-  RewriteParagraphRequest,
   ThemeMode,
   TitleMenuId,
   WorkspacePlatformCard
@@ -71,7 +74,8 @@ import {
   type ResolvedDropTarget,
   type WorkspaceGeometrySnapshot
 } from '../shared/creator-prototype';
-import { generatePlatformDrafts, rewritePlatformDraft } from './agent';
+import { createModelHost, type ModelHost } from './services/model-host';
+import { readPublicLink } from './services/link-reader';
 import {
   createLocalStructuredExecutor,
   CreatorOrchestrator
@@ -286,6 +290,8 @@ function emitPerfEvent(event: PerfMetricEvent): void {
 
 function sendCardStatus(status: PlatformPageStatus): void {
   broadcastToUiViews('cards:status-changed', status);
+  broadcastCreatorRuntimeState();
+  broadcastCreatorPanelState();
 }
 
 function resolveDemoAssetsDir(): string {
@@ -498,7 +504,7 @@ const creatorOrchestrator = new CreatorOrchestrator({
     currentProject = saved.ok ? saved.project : project;
     return saved;
   },
-  getSettings: () => store.loadSettings(),
+  getSettings: () => ({ mode: 'structured-local', provider: 'openai-compatible', baseUrl: '', apiKey: '', model: '' }),
   getMigrationInfo: () => {
     const meta = store.getMigrationMeta();
     return {
@@ -1721,7 +1727,7 @@ function createPlatformView(platform: PlatformId): WebContentsView {
   return view;
 }
 
-function registerIpcHandlers(): void {
+function registerIpcHandlers(modelHost: ModelHost): void {
   ipcMain.handle('app:get-bootstrap-info', (): BootstrapInfo => {
     const contentBounds = mainWindow ? mainWindow.getContentBounds() : { x: 0, y: 0, width: 1500, height: 920 };
     return {
@@ -1741,6 +1747,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:set-theme', (_event, theme: ThemeMode) => {
     const next: ThemeMode = theme === 'dark' ? 'dark' : 'light';
     applyWindowTheme(next);
+    broadcastToUiViews('app:menu-command', next === 'dark' ? 'theme-dark' : 'theme-light');
     return { theme: currentTheme };
   });
 
@@ -1757,8 +1764,7 @@ function registerIpcHandlers(): void {
 
   // Project & materials (v2 with v1 migration & original-file protection)
   ipcMain.handle('project:load', () => {
-    currentProject = store.loadProject();
-    return currentProject;
+    return ensureProjectLoaded();
   });
 
   ipcMain.handle('project:get-migration-meta', () => {
@@ -1776,8 +1782,6 @@ function registerIpcHandlers(): void {
       if (saved.ok) {
         currentProject = saved.project;
         broadcastToUiViews('project:updated', currentProject);
-      } else {
-        currentProject = payload.project;
       }
       return {
         ok: saved.ok,
@@ -1919,11 +1923,69 @@ function registerIpcHandlers(): void {
       return { canceled: true, images: [] };
     }
     const images: ImageAsset[] = [];
+    const ownedImages = path.join(options.workspaceStoreDir, 'assets', 'images');
+    await fs.promises.mkdir(ownedImages, { recursive: true });
     for (const filePath of res.filePaths.slice(0, 9)) {
-      const asset = buildImageAsset(filePath);
-      if (asset) images.push(asset);
+      const extension = path.extname(filePath).toLowerCase();
+      if (!['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extension)) continue;
+      const target = path.join(ownedImages, `${randomUUID()}${extension}`);
+      try {
+        await fs.promises.copyFile(filePath, target, fs.constants.COPYFILE_EXCL);
+        const asset = buildImageAsset(target);
+        if (asset) images.push({ ...asset, name: path.basename(filePath) });
+      } catch {
+        continue;
+      }
     }
     return { canceled: false, images };
+  });
+
+  ipcMain.handle('material:import-videos', async (event) => {
+    if (event.sender !== dockView?.webContents && event.sender !== creatorPanelView?.webContents) return { noteIds: [] };
+    if (store.getMigrationMeta().readOnlyFutureVersion) return { noteIds: [], error: '当前项目为只读。' };
+    const picker: Electron.OpenDialogOptions = {
+      title: '导入视频素材',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '视频文件', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv'] }]
+    };
+    const res = mainWindow ? await dialog.showOpenDialog(mainWindow, picker) : await dialog.showOpenDialog(picker);
+    if (res.canceled) return { noteIds: [] };
+    const dir = path.join(options.workspaceStoreDir, 'assets', 'videos');
+    const notes: MaterialNote[] = [];
+    try {
+      await fs.promises.mkdir(dir, { recursive: true });
+      for (const sourcePath of res.filePaths.slice(0, 9)) {
+        const extension = path.extname(sourcePath).toLowerCase();
+        if (!['.mp4', '.webm', '.mov', '.m4v', '.mkv'].includes(extension)) continue;
+        const id = `video_${randomUUID()}`;
+        const managedPath = path.join(dir, `${id}${extension}`);
+        await fs.promises.copyFile(sourcePath, managedPath, fs.constants.COPYFILE_EXCL);
+        const now = formatLocalTimestamp();
+        notes.push({
+          id, kind: 'video', title: path.basename(sourcePath), content: '', sourcePath: managedPath,
+          placement: { kind: 'tray' }, canvasPosition: null, boundPlatformIds: [], createdAt: now, updatedAt: now
+        });
+      }
+      const project = currentProject ?? store.loadProject();
+      const result = store.saveProject({ ...project, notes: [...project.notes, ...notes] });
+      if (!result.ok) throw new Error('video project save failed');
+      currentProject = result.project;
+      broadcastToUiViews('project:updated', currentProject);
+      return { noteIds: notes.map((note) => note.id) };
+    } catch {
+      await Promise.allSettled(notes.flatMap((note) => note.sourcePath ? [fs.promises.unlink(note.sourcePath)] : []));
+      return { noteIds: [], error: '视频导入失败，请检查可用空间后重试。' };
+    }
+  });
+
+  ipcMain.handle('material:preview-video', async (event, noteId: string) => {
+    if (event.sender !== dockView?.webContents) return false;
+    const note = store.loadProject().notes.find((item) => item.id === noteId && item.kind === 'video');
+    if (!note?.sourcePath) return false;
+    const dir = path.join(options.workspaceStoreDir, 'assets', 'videos');
+    const filePath = path.resolve(note.sourcePath);
+    if (path.dirname(filePath) !== dir || !/^video_[0-9a-f-]+\.(mp4|webm|mov|m4v|mkv)$/i.test(path.basename(filePath))) return false;
+    return (await shell.openPath(filePath)) === '';
   });
 
   ipcMain.handle('material:load-demo', () => {
@@ -1960,21 +2022,32 @@ function registerIpcHandlers(): void {
     };
   });
 
-  // Agent settings & generation
-  ipcMain.handle('agent:load-settings', () => store.loadSettings());
-  ipcMain.handle('agent:save-settings', (_event, settings: AgentSettings) => {
-    store.saveSettings(settings);
-    return { ok: true };
+  ipcMain.handle('models:get', () => modelHost.getSettings());
+  ipcMain.handle('models:change', async (_event, action: ModelSettingsAction): Promise<ModelSettingsActionResult> => {
+    try {
+      switch (action.kind) {
+        case 'mode': return await modelHost.setMode(action.mode);
+        case 'select': return await modelHost.setActiveConnection(action.id);
+        case 'delete': return await modelHost.deleteConnection(action.id);
+        case 'save': {
+          const result = await modelHost.saveConnection(action.id, action.input);
+          return result.ok
+            ? { ok: true, view: result.view, notice: result.notice }
+            : { ok: false, message: result.message };
+        }
+      }
+    } catch {
+      return { ok: false, message: '模型配置未能保存，请检查设置目录后重试。' };
+    }
+    return { ok: false, message: '无法识别模型配置操作。' };
   });
-
-  ipcMain.handle('agent:generate-drafts', async (_event, req: GenerateDualRequest) => {
-    const settings = store.loadSettings();
-    return generatePlatformDrafts(req, settings);
-  });
-
-  ipcMain.handle('agent:rewrite-draft', async (_event, req: RewriteParagraphRequest) => {
-    const settings = store.loadSettings();
-    return rewritePlatformDraft(req, settings);
+  ipcMain.handle('models:discover', (_event, id: string) => modelHost.discoverModels(id));
+  ipcMain.handle('models:test', (_event, id: string) => modelHost.testConnection(id));
+  ipcMain.handle('material:read-public-link', (event, url: string) => {
+    if (event.sender !== dockView?.webContents || typeof url !== 'string' || url.length > 4096) {
+      return { ok: false, error: { message: '无法读取该链接。' } };
+    }
+    return readPublicLink(url);
   });
 
   // Card bounds & resize/drag shield
@@ -2786,10 +2859,39 @@ function createMainWindow(): void {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   nativeTheme.themeSource = currentTheme;
   Menu.setApplicationMenu(null);
-  registerIpcHandlers();
+  const modelSession = session.fromPartition('gaochuang-model-requests');
+  const modelHost = await createModelHost({
+    settingsDir: options.workspaceStoreDir,
+    safeStorage,
+    fetchImpl: (url, init) => modelSession.fetch(url, init)
+  });
+  creatorOrchestrator.setExecutor((input) =>
+    modelHost.executePlatform({
+      ...input,
+      materials: input.materials.map(({ id, kind, title, content, imageNames }) => ({
+        id, kind: kind === 'link' ? 'text' : kind, title, content, imageNames
+      }))
+    }, async () => {
+      const selectedImageIds = input.materials.flatMap((item) => item.imageAssetId ? [item.imageAssetId] : []);
+      const project = ensureProjectLoaded();
+      const images = project.material.images
+        .filter((asset) => selectedImageIds.includes(asset.id))
+        .slice(0, 8)
+        .flatMap((asset) => {
+          const image = nativeImage.createFromPath(asset.path);
+          if (image.isEmpty()) return [];
+          const { width, height } = image.getSize();
+          const scale = Math.min(1, 1280 / Math.max(width, height));
+          const resized = scale < 1 ? image.resize({ width: Math.max(1, Math.round(width * scale)) }) : image;
+          return [{ id: asset.id, name: asset.name, mimeType: 'image/jpeg' as const, base64: resized.toJPEG(78).toString('base64') }];
+        });
+      return { availableImageIds: input.availableImageIds, selectedImageIds, images };
+    })
+  );
+  registerIpcHandlers(modelHost);
   createMainWindow();
 });
 

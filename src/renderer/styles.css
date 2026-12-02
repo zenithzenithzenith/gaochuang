@@ -85,6 +85,54 @@
   --card-header-height: 38px;
 }
 
+.creator-root.creator-native-dock,
+.creator-root.creator-native-view {
+  width: 100%;
+  min-height: 0;
+  background: transparent;
+}
+
+.creator-root.creator-native-dock {
+  height: auto;
+}
+
+.creator-root.creator-native-view {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.creator-native-view .ct-bottom-view {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+}
+
+.creator-native-view .ct-composer-panel {
+  max-height: 100%;
+}
+
+.creator-native-notice {
+  padding: 3px 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.creator-native-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+}
+
+.ct-note-thumbnail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 [data-theme="dark"] {
   color-scheme: dark;
   --bg-canvas: #121212;

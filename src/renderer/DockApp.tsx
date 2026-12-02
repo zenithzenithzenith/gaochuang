@@ -5,23 +5,26 @@ import {
   type CreatorRuntimeState,
   type MaterialNote,
   type MaterialNoteKind,
-  type PlatformDraftSlotProps
 } from '../shared/creator-contract';
 import { syncReleaseMaterialToNotes } from '../shared/project-migration';
 import type {
   AdapterResult,
-  AgentSettings,
   AppMenuCommand,
   BootstrapInfo,
   DockState,
-  PerfMetricEvent,
   PlatformDraft,
   PlatformId,
-  PlatformPageStatus,
   ProjectDocument,
-  ReleaseMaterial
 } from '../shared/types';
 import { FloatingToolDock, type ToolId } from './components/FloatingToolDock';
+import { CreatorDockPanel, type ConnectionTarget, type ModelPendingAction, type NoteDraftInput, type WorkbenchSectionId } from './creator/production';
+import { toWorkbenchNote } from './creator/note-view';
+import type { ModelSettingsView } from '../shared/model-types';
+import type { ModelSettingsAction } from '../shared/types';
+
+const SECTION_TOOL: Record<WorkbenchSectionId, ToolId> = {
+  editor: 'note', materials: 'images', review: 'facts', models: 'settings', ai: 'ai'
+};
 
 function formatNowShort(): string {
   const d = new Date();
@@ -44,45 +47,22 @@ export const DockApp: React.FC = () => {
   const [project, setProject] = useState<ProjectDocument | null>(null);
   const [creatorRuntime, setCreatorRuntime] = useState<CreatorRuntimeState>(INITIAL_CREATOR_RUNTIME);
   const [migrationBanner, setMigrationBanner] = useState<string | null>(null);
-  const [settings, setSettings] = useState<AgentSettings>({
-    mode: 'auto',
-    provider: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    apiKey: '',
-    model: 'gpt-4o-mini'
-  });
-
+  const [settings, setSettings] = useState<ModelSettingsView | null>(null);
+  const [modelPending, setModelPending] = useState<ModelPendingAction | null>(null);
+  const [selectedRevision, setSelectedRevision] = useState<string | null>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
   const [dockState, setDockState] = useState<DockState>('hidden');
   const [activeTool, setActiveTool] = useState<ToolId>('note');
   const [activePlatform, setActivePlatform] = useState<PlatformId>('xhs');
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [settingsNotice, setSettingsNotice] = useState('');
   const [lastFeedback, setLastFeedback] = useState<
     AdapterResult | { ok: boolean; message: string; manualSteps?: string[] } | null
   >(null);
-
-  const [perfMetrics, setPerfMetrics] = useState<PerfMetricEvent[]>([]);
-  const [pageStatuses, setPageStatuses] = useState<Record<PlatformId, PlatformPageStatus>>({
-    xhs: {
-      platform: 'xhs',
-      url: 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image',
-      state: 'loading',
-      zoomFactor: 1
-    },
-    csdn: {
-      platform: 'csdn',
-      url: 'https://editor.csdn.net/md/',
-      state: 'loading',
-      zoomFactor: 1
-    }
-  });
 
   const projectRef = useRef<ProjectDocument | null>(null);
   projectRef.current = project;
   const bootstrapRef = useRef<BootstrapInfo | null>(null);
   bootstrapRef.current = bootstrap;
-  const activePlatformRef = useRef<PlatformId>(activePlatform);
-  activePlatformRef.current = activePlatform;
   const dockStateRef = useRef<DockState>(dockState);
   dockStateRef.current = dockState;
 
@@ -198,7 +178,7 @@ export const DockApp: React.FC = () => {
       const [info, loadedProject, loadedSettings, runtime, migMeta] = await Promise.all([
         window.gaoChuangApi.getBootstrapInfo(),
         window.gaoChuangApi.loadProject(),
-        window.gaoChuangApi.loadAgentSettings(),
+        window.gaoChuangApi.getModelSettings(),
         window.gaoChuangApi.getCreatorRuntimeState(),
         window.gaoChuangApi.getProjectMigrationMeta()
       ]);
@@ -216,7 +196,7 @@ export const DockApp: React.FC = () => {
         setMigrationBanner(`已兼容读取旧版存档（v${migMeta.migratedFromVersion} → v2），首次保存前将自动保留原文件备份。`);
       }
       if (loadedProject.drafts.xhs.title || loadedProject.drafts.csdn.title) {
-        setActiveTool('xhs');
+        setActiveTool('note');
       }
     }
 
@@ -235,7 +215,7 @@ export const DockApp: React.FC = () => {
         const firstPlatform = event.snapshot.platformIds[0];
         if (firstPlatform) {
           setActivePlatform(firstPlatform);
-          setActiveTool(firstPlatform);
+          setActiveTool('note');
         }
         const names = event.snapshot.platformIds.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、');
         setLastFeedback({
@@ -256,7 +236,7 @@ export const DockApp: React.FC = () => {
         const focusPlatform = succeeded[0] || failed[0] || event.snapshot.platformIds[0];
         if (focusPlatform) {
           setActivePlatform(focusPlatform);
-          setActiveTool(focusPlatform);
+          setActiveTool('note');
         }
 
         // Automatically surface the left review panel on standard desktop windows when generation finishes
@@ -291,13 +271,12 @@ export const DockApp: React.FC = () => {
 
     const offOpenReview = window.gaoChuangApi.onOpenPlatformReview((platformId: PlatformId) => {
       setActivePlatform(platformId);
-      setActiveTool(platformId);
+      setActiveTool('note');
       setDockState('expanded');
     });
 
     const offStatus = window.gaoChuangApi.onCardStatusChanged((st) => {
-      setPageStatuses((prev) => ({ ...prev, [st.platform]: st }));
-      if (st.platform === 'xhs' && st.bannerObserved) {
+        if (st.platform === 'xhs' && st.bannerObserved) {
         setProject((prev) =>
           prev && !prev.status.xhsBannerObserved
             ? {
@@ -313,10 +292,6 @@ export const DockApp: React.FC = () => {
       }
     });
 
-    const offPerf = window.gaoChuangApi.onPerfMetric((metric) => {
-      setPerfMetrics((prev) => [...prev.slice(-20), metric]);
-    });
-
     const offPlatform = window.gaoChuangApi.onPlatformSelected((p) => {
       setActivePlatform(p);
     });
@@ -324,6 +299,7 @@ export const DockApp: React.FC = () => {
     const offDockState = window.gaoChuangApi.onDockStateChanged((nextState) => {
       setDockState(nextState);
     });
+    const offComposer = window.gaoChuangApi.onCreatorPanelStateChanged((state) => setComposerOpen(state.open));
 
     const offMenu = window.gaoChuangApi.onMenuCommand((cmd: AppMenuCommand) => {
       if (cmd === 'import-note') {
@@ -364,7 +340,7 @@ export const DockApp: React.FC = () => {
         setActiveTool('note');
         updateDockState('expanded');
       } else if (cmd === 'tab-draft') {
-        setActiveTool(activePlatformRef.current === 'csdn' ? 'csdn' : 'xhs');
+        setActiveTool('note');
         updateDockState('expanded');
       } else if (cmd === 'tab-settings') {
         setActiveTool('settings');
@@ -399,18 +375,13 @@ export const DockApp: React.FC = () => {
       offCreatorEvent();
       offOpenReview();
       offStatus();
-      offPerf();
       offPlatform();
       offDockState();
+      offComposer();
       offMenu();
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [handleImportImages, handleImportNote, handleLoadDemo, persistProject, updateDockState]);
-
-  const handleUpdateMaterial = (material: ReleaseMaterial) => {
-    if (!project) return;
-    setProject(syncReleaseMaterialToNotes({ ...project, material }, formatNowShort()));
-  };
 
   const handleCreateNote = async (draft: {
     kind: MaterialNoteKind;
@@ -418,13 +389,26 @@ export const DockApp: React.FC = () => {
     content: string;
     url?: string;
   }) => {
+    let title = draft.title.trim();
+    let content = draft.content.trim();
+    let url = (draft.url || '').trim() || null;
+    if (draft.kind === 'link' && url && !content) {
+      const result = await window.gaoChuangApi.readPublicLink(url);
+      if (result.ok) {
+        title ||= result.title;
+        content = result.text;
+        url = result.url;
+      } else {
+        setLastFeedback({ ok: false, message: '链接已保留，读取正文失败，可手动补贴摘要。' });
+      }
+    }
+    title ||= '新建素材便签';
     const now = formatNowShort();
     const note: MaterialNote = {
       id: `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       kind: draft.kind,
-      title: draft.title.trim() || '新建素材便签',
-      content: draft.content.trim(),
-      ...(draft.kind === 'link' ? { url: (draft.url || '').trim() || null } : {}),
+      title, content,
+      ...(draft.kind === 'link' ? { url } : {}),
       sourcePath: null,
       createdAt: now,
       updatedAt: now,
@@ -448,13 +432,6 @@ export const DockApp: React.FC = () => {
     }
   };
 
-  const handleClearNoteCanvasPosition = async (noteId: string) => {
-    const res = await window.gaoChuangApi.updateNotePlacement(noteId, null);
-    if (res.ok) {
-      setProject(res.project);
-    }
-  };
-
   const handleToggleNotePlatformBinding = async (note: MaterialNote, platformId: PlatformId) => {
     const bound = note.boundPlatformIds.includes(platformId);
     const res = bound
@@ -462,38 +439,6 @@ export const DockApp: React.FC = () => {
       : await window.gaoChuangApi.bindNotePlatform(note.id, platformId);
     if (res.ok) {
       setProject(res.project);
-    }
-  };
-
-  const handleGenerate = async (target: 'both' | PlatformId, instruction?: string) => {
-    const cur = projectRef.current;
-    if (!cur) return;
-    // Route through Phase 2 CreatorOrchestrator so epoch, cancel, retry, and manual-edit conflict work consistently!
-    const openIds = creatorRuntime.openPlatforms.map((c) => c.platform);
-    const platformIds: PlatformId[] =
-      target === 'both'
-        ? openIds.length > 0
-          ? openIds
-          : ['xhs', 'csdn']
-        : [target];
-
-    // Ensure any unsaved release material edits are synced before orchestrator runs
-    await persistProject(cur);
-    setBusyAction('agent');
-    try {
-      const res = await window.gaoChuangApi.runCreator({
-        instruction: instruction?.trim() || '',
-        materialIds: cur.notes.map((n) => n.id),
-        platformIds
-      });
-      if (!res.accepted) {
-        setLastFeedback({
-          ok: false,
-          message: res.message || `生成请求被拒绝（${res.rejectedReason || 'INVALID_REQUEST'}）`
-        });
-      }
-    } finally {
-      setBusyAction(null);
     }
   };
 
@@ -591,10 +536,11 @@ export const DockApp: React.FC = () => {
 
   const handleFillPlatform = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur) return;
-    await persistProject(cur);
+    if (!cur || busyAction) return;
     setBusyAction(`fill-${platform}`);
+    setActivePlatform(platform);
     try {
+      await persistProject(cur);
       const res = await window.gaoChuangApi.fillPlatformDraft(
         platform,
         cur.drafts[platform],
@@ -603,21 +549,22 @@ export const DockApp: React.FC = () => {
       setLastFeedback(res);
       if (res.ok) {
         const now = formatNowShort();
+        const latest = projectRef.current ?? cur;
         const nextStatus =
           platform === 'xhs'
             ? {
-                ...cur.status,
+                ...latest.status,
                 xhsFilledAt: now,
                 xhsFillSummary: res.message,
                 xhsBannerObserved: Boolean(res.details?.bannerObserved) || cur.status.xhsBannerObserved,
                 xhsBannerText: String(res.details?.bannerText || cur.status.xhsBannerText || '')
               }
             : {
-                ...cur.status,
+                ...latest.status,
                 csdnFilledAt: now,
                 csdnFillSummary: res.message
               };
-        await persistProject({ ...cur, status: nextStatus });
+        await persistProject({ ...latest, status: nextStatus });
       }
     } finally {
       setBusyAction(null);
@@ -626,7 +573,7 @@ export const DockApp: React.FC = () => {
 
   const handleSavePlatformDraft = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur) return;
+    if (!cur || busyAction) return;
     setBusyAction(`save-${platform}`);
     try {
       const res = await window.gaoChuangApi.savePlatformDraft(
@@ -637,21 +584,24 @@ export const DockApp: React.FC = () => {
       setLastFeedback(res);
       if (res.ok) {
         const now = formatNowShort();
+        const latest = projectRef.current ?? cur;
         const nextStatus =
           platform === 'xhs'
             ? {
-                ...cur.status,
+                ...latest.status,
                 xhsDraftVerifiedAt: now,
                 xhsDraftId: String(res.details?.draftId || cur.status.xhsDraftId || ''),
                 xhsVerifyMethod: 'indexeddb-receipt' as const
               }
             : {
-                ...cur.status,
-                csdnDraftVerifiedAt: now,
+                ...latest.status,
+                csdnDraftSavedAt: now,
+                csdnDraftVerifiedAt: null,
                 csdnDraftUrl: String(res.details?.url || cur.status.csdnDraftUrl || ''),
-                csdnVerifyMethod: 'save-banner' as const
+                csdnVerifyMethod: 'none' as const,
+                csdnSavedContent: res.details?.savedContent as ProjectDocument['status']['csdnSavedContent']
               };
-        await persistProject({ ...cur, status: nextStatus });
+        await persistProject({ ...latest, status: nextStatus });
       }
     } finally {
       setBusyAction(null);
@@ -673,156 +623,223 @@ export const DockApp: React.FC = () => {
     });
   };
 
-  const handleOpenFreshEditor = (platform: PlatformId) => {
-    const url =
-      platform === 'xhs'
-        ? 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
-        : 'https://editor.csdn.net/md/';
-    window.gaoChuangApi.navigateCard(platform, url);
-  };
-
   const handleVerifyReopened = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur) return;
+    if (!cur || busyAction) return;
     setBusyAction(`verify-${platform}`);
     try {
       const res = await window.gaoChuangApi.verifyReopenedDraft(
         platform,
-        cur.drafts[platform],
+        platform === 'csdn' ? { ...cur.drafts.csdn, ...cur.status.csdnSavedContent } : cur.drafts.xhs,
         cur.material.images
       );
       setLastFeedback(res);
       if (res.ok) {
         const now = formatNowShort();
+        const latest = projectRef.current ?? cur;
         const nextStatus =
           platform === 'xhs'
             ? {
-                ...cur.status,
+                ...latest.status,
                 xhsDraftVerifiedAt: now,
                 xhsVerifyMethod: 'reopen-check' as const
               }
             : {
-                ...cur.status,
+                ...latest.status,
                 csdnDraftVerifiedAt: now,
                 csdnDraftUrl: String(res.details?.url || cur.status.csdnDraftUrl || ''),
                 csdnVerifyMethod: 'reopen-check' as const
               };
-        await persistProject({ ...cur, status: nextStatus });
+        await persistProject({ ...latest, status: nextStatus });
       }
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleMarkManualVerified = async (platform: PlatformId) => {
-    const cur = projectRef.current;
-    if (!cur) return;
-    const now = formatNowShort();
-    const nextStatus =
-      platform === 'xhs'
-        ? { ...cur.status, xhsDraftVerifiedAt: now, xhsVerifyMethod: 'manual' as const }
-        : { ...cur.status, csdnDraftVerifiedAt: now, csdnVerifyMethod: 'manual' as const };
-    await persistProject({ ...cur, status: nextStatus });
-    setLastFeedback({
-      ok: true,
-      message: `已记录 ${platform === 'xhs' ? '小红书' : 'CSDN'} 草稿箱人工核对完成（${now}）。`
+  if (!project || !bootstrap || !settings) return null;
+
+  const platforms = creatorRuntime.openPlatforms;
+  const notes = project.notes.map((note) => toWorkbenchNote(note, project.material.images));
+  const section = (Object.keys(SECTION_TOOL) as WorkbenchSectionId[])
+    .find((name) => SECTION_TOOL[name] === activeTool) ?? 'editor';
+  const selectSection = (name: WorkbenchSectionId) => setActiveTool(SECTION_TOOL[name]);
+  const toggleComposer = (open: boolean) => {
+    setComposerOpen(open);
+    window.gaoChuangApi.setCreatorPanelOpen(open, 'dock-action');
+  };
+  const toggleBinding = (noteId: string, platform: PlatformId) => {
+    const note = project.notes.find((item) => item.id === noteId);
+    if (note) void handleToggleNotePlatformBinding(note, platform);
+  };
+  const updateNote = async (noteId: string, input: NoteDraftInput) => {
+    const note = project.notes.find((item) => item.id === noteId);
+    if (!note) return;
+    const result = await window.gaoChuangApi.upsertNote({
+      ...note, kind: input.kind, title: input.title, content: input.content,
+      url: input.href ?? null, updatedAt: formatNowShort()
     });
+    if (!result.ok) setLastFeedback({ ok: false, message: result.error ?? '素材保存失败。' });
   };
-
-  const handleCopyText = async (label: string, text: string) => {
-    await window.gaoChuangApi.copyText(text);
-    setLastFeedback({ ok: true, message: `已复制${label}到剪贴板，可在右侧官方编辑页直接粘贴。` });
+  const changeModel = async (action: ModelSettingsAction) => {
+    const result = await window.gaoChuangApi.changeModelSettings(action);
+    if (result.ok) setSettings(result.view);
+    setLastFeedback({ ok: result.ok, message: result.ok ? result.notice ?? '模型配置已更新。' : result.message });
   };
-
-  const handleSaveSettings = async () => {
-    await window.gaoChuangApi.saveAgentSettings(settings);
-    setSettingsNotice('已保存');
-    setTimeout(() => setSettingsNotice(''), 2000);
-  };
-
-  const handleProbeInputEcho = async (platform: PlatformId) => {
-    const res = await window.gaoChuangApi.probePlatformInputEcho(platform);
-    setLastFeedback(res);
-  };
-
-  if (!project || !bootstrap) {
-    return null;
-  }
-
-  // [Codex Integration Hook]
-  // Exact §7.1 `PlatformDraftSlotProps` map ready for OpenCode's controlled editor components in `src/renderer/creator/`.
-  const platformDraftSlots: Record<PlatformId, PlatformDraftSlotProps> = {
-    xhs: {
-      platformId: 'xhs',
-      draft: project.drafts.xhs,
-      runResult: creatorRuntime.latestResultsByPlatform.xhs || null,
-      pendingCandidateDraft: creatorRuntime.pendingCandidatesByPlatform.xhs?.draft || null,
-      onEditDraft: (next) => handleUpdateDraft('xhs', next),
-      onAcceptCandidate: () => void handleAcceptCandidate('xhs'),
-      onDismissCandidate: () => void handleDismissCandidate('xhs'),
-      onExplicitFillWebpage: () => void handleFillPlatform('xhs')
-    },
-    csdn: {
-      platformId: 'csdn',
-      draft: project.drafts.csdn,
-      runResult: creatorRuntime.latestResultsByPlatform.csdn || null,
-      pendingCandidateDraft: creatorRuntime.pendingCandidatesByPlatform.csdn?.draft || null,
-      onEditDraft: (next) => handleUpdateDraft('csdn', next),
-      onAcceptCandidate: () => void handleAcceptCandidate('csdn'),
-      onDismissCandidate: () => void handleDismissCandidate('csdn'),
-      onExplicitFillWebpage: () => void handleFillPlatform('csdn')
+  const checkModel = async (kind: 'test' | 'discover', target: ConnectionTarget) => {
+    if (target.kind === 'draft') {
+      setLastFeedback({ ok: false, message: '请先保存连接，再获取模型列表或测试。' });
+      return;
+    }
+    setModelPending({ kind, connectionId: target.id });
+    try {
+      const result = kind === 'test'
+        ? await window.gaoChuangApi.testModelConnection(target.id)
+        : await window.gaoChuangApi.discoverModels(target.id);
+      setSettings(await window.gaoChuangApi.getModelSettings());
+      setLastFeedback({ ok: result.ok, message: result.ok ? '操作成功。' : result.error?.message ?? '操作失败。' });
+    } finally {
+      setModelPending(null);
     }
   };
+  const chooseTool = (tool: ToolId) => {
+    setActiveTool(tool);
+    if (tool === 'ai') toggleComposer(true);
+  };
+  const actionPlatform = platforms.find((item) => item.platform === activePlatform)?.platform ?? platforms[0]?.platform;
+  const activeRun = creatorRuntime.activeRun;
 
   return (
-    <FloatingToolDock
-      dockState={dockState}
-      activeTool={activeTool}
-      onChangeDockState={updateDockState}
-      onSelectTool={setActiveTool}
-      project={project}
-      creatorRuntime={creatorRuntime}
-      platformDraftSlots={platformDraftSlots}
-      migrationBanner={migrationBanner}
-      onDismissMigrationBanner={() => setMigrationBanner(null)}
-      activePlatform={activePlatform}
-      busyAction={busyAction}
-      lastFeedback={lastFeedback}
-      pageStatuses={pageStatuses}
-      settings={settings}
-      bootstrap={bootstrap}
-      perfMetrics={perfMetrics}
-      settingsNotice={settingsNotice}
-      onUpdateMaterial={handleUpdateMaterial}
-      onCreateNote={(draft) => void handleCreateNote(draft)}
-      onDeleteNote={(noteId) => void handleDeleteNote(noteId)}
-      onClearNoteCanvasPosition={(noteId) => void handleClearNoteCanvasPosition(noteId)}
-      onToggleNotePlatformBinding={(note, pid) => void handleToggleNotePlatformBinding(note, pid)}
-      onImportNote={() => void handleImportNote()}
-      onImportImages={() => void handleImportImages()}
-      onLoadDemo={() => void handleLoadDemo()}
-      onGenerateBoth={() => void handleGenerate('both')}
-      onSelectPlatform={setActivePlatform}
-      onUpdateDraft={handleUpdateDraft}
-      onSaveLocal={(reason) => void persistProject(project, reason)}
-      onRestoreRevisionForPlatform={(revId, target) => void handleRestoreRevisionForPlatform(revId, target)}
-      onRegenerateSingle={(p, instr) => void handleGenerate(p, instr)}
-      onRewriteParagraph={(p, idx, instr) => void handleRewriteParagraph(p, idx, instr)}
-      onRetryPlatform={(p) => void handleRetryPlatform(p)}
-      onCancelPlatform={(p) => void handleCancelPlatform(p)}
-      onAcceptCandidate={(p) => void handleAcceptCandidate(p)}
-      onDismissCandidate={(p) => void handleDismissCandidate(p)}
-      onFillPlatform={(p) => void handleFillPlatform(p)}
-      onSavePlatformDraft={(p) => void handleSavePlatformDraft(p)}
-      onOpenPlatformDraftBox={handleOpenPlatformDraftBox}
-      onOpenFreshEditor={handleOpenFreshEditor}
-      onVerifyReopened={(p) => void handleVerifyReopened(p)}
-      onMarkManualVerified={(p) => void handleMarkManualVerified(p)}
-      onCopyText={(l, t) => void handleCopyText(l, t)}
-      onChangeSettings={setSettings}
-      onSaveSettings={() => void handleSaveSettings()}
-      onOpenPath={(p) => void window.gaoChuangApi.openPathInExplorer(p)}
-      onProbeInputEcho={(p) => void handleProbeInputEcho(p)}
-    />
+    <FloatingToolDock dockState={dockState} activeTool={activeTool} onChangeDockState={updateDockState} onSelectTool={chooseTool}>
+      {migrationBanner && (
+        <div className="notice-box warn" role="status">
+          {migrationBanner}
+          {!creatorRuntime.readOnlyFutureVersion && <button type="button" onClick={() => setMigrationBanner(null)}>关闭</button>}
+        </div>
+      )}
+      {section === 'materials' && (
+        <div className="creator-native-actions">
+          <button className="btn btn-xs" type="button" onClick={() => void handleImportNote()}>导入文本</button>
+          <button className="btn btn-xs" type="button" onClick={() => void handleImportImages()}>导入图片</button>
+          <button className="btn btn-xs" type="button" onClick={async () => {
+            const result = await window.gaoChuangApi.importVideoFiles();
+            if (result.error) setLastFeedback({ ok: false, message: result.error });
+          }}>导入视频</button>
+        </div>
+      )}
+      <div className="creator-root creator-native-dock">
+      <CreatorDockPanel
+        activeSection={section}
+        onSectionChange={selectSection}
+        notice={lastFeedback?.message}
+        editor={{
+          platforms, drafts: project.drafts, notes, activeRun,
+          pendingCandidates: Object.fromEntries(Object.entries(creatorRuntime.pendingCandidatesByPlatform)
+            .map(([platform, candidate]) => [platform, candidate.draft])),
+          busyByPlatform: {
+            xhs: { fill: busyAction === 'fill-xhs', save: busyAction === 'save-xhs', reopen: busyAction === 'verify-xhs' },
+            csdn: { fill: busyAction === 'fill-csdn', save: busyAction === 'save-csdn', reopen: busyAction === 'verify-csdn' }
+          },
+          onEditDraft: handleUpdateDraft, onToggleNoteBinding: toggleBinding,
+          onAcceptCandidate: (id) => void handleAcceptCandidate(id),
+          onDismissCandidate: (id) => void handleDismissCandidate(id),
+          onExplicitFillWebpage: (id) => void handleFillPlatform(id),
+          onSaveDraft: (id) => void persistProject(project, '保存本地草稿', id),
+          onRetryPlatform: (id) => void handleRetryPlatform(id),
+          onCancelPlatform: (id) => void handleCancelPlatform(id),
+          onOpenMaterials: () => selectSection('materials'),
+          onOpenReview: () => selectSection('review')
+        }}
+        materials={{
+          notes, platforms, selectedPlatformId: actionPlatform ?? null,
+          onSelectTargetPlatform: (id) => { if (id) setActivePlatform(id); },
+          onCreateNote: (input) => void handleCreateNote({ ...input, url: input.href ?? undefined }),
+          onUpdateNote: (id, input) => void updateNote(id, input),
+          onDeleteNote: (id) => void handleDeleteNote(id),
+          onToggleBinding: toggleBinding,
+          onNoteDragStart: (event) => {
+            const note = project.notes.find((item) => item.id === event.noteId);
+            if (!note) return;
+            window.gaoChuangApi.startNoteDrag({
+              noteId: note.id, title: note.title, kind: note.kind,
+              excerpt: note.content.slice(0, 120), accent: 'sky',
+              contentX: event.pointer?.x, contentY: event.pointer ? event.pointer.y + 36 : undefined
+            });
+          },
+          onNoteDragMove: (x, y) => window.gaoChuangApi.updateNoteDrag({ contentX: x, contentY: y + 36 }),
+          onNoteDragEnd: (x, y) => window.gaoChuangApi.endNoteDrag({ contentX: x, contentY: y + 36 }),
+          onPreviewVideo: async (id) => {
+            if (!await window.gaoChuangApi.previewMaterialVideo(id)) {
+              setLastFeedback({ ok: false, message: '无法打开该视频，请检查系统播放器与素材文件。' });
+            }
+          },
+          onOpenEditor: (id) => { setActivePlatform(id); selectSection('editor'); }
+        }}
+        review={{
+          platforms, drafts: project.drafts, notes, revisions: project.revisions,
+          currentRevisionId: project.revisions[0]?.id ?? null,
+          selectedPlatformId: actionPlatform ?? null,
+          selectedRevisionId: selectedRevision,
+          onSelectPlatform: setActivePlatform,
+          onSelectRevision: setSelectedRevision,
+          onRestoreRevision: (id) => { if (actionPlatform) void handleRestoreRevisionForPlatform(id, actionPlatform); },
+          onOpenEditor: (id) => { setActivePlatform(id); selectSection('editor'); }
+        }}
+        models={{
+          settings, pendingAction: modelPending,
+          onSetMode: (mode) => void changeModel({ kind: 'mode', mode }),
+          onSelectConnection: (id) => { if (id) void changeModel({ kind: 'select', id }); },
+          onCreateConnection: (input) => void changeModel({ kind: 'save', id: null, input }),
+          onUpdateConnection: (id, input) => void changeModel({ kind: 'save', id, input }),
+          onDeleteConnection: (id) => void changeModel({ kind: 'delete', id }),
+          onDiscoverModels: (target) => void checkModel('discover', target),
+          onTestConnection: (target) => void checkModel('test', target)
+        }}
+        composer={{
+          open: composerOpen, openPlatforms: platforms, selectedPlatformIds: activeRun?.platformIds ?? [],
+          availableNotes: notes, selectedMaterialIds: activeRun?.materialIds ?? [],
+          instruction: activeRun?.instruction ?? '', attachments: [], activeRun,
+          onToggleOpen: toggleComposer
+        }}
+      />
+      </div>
+      {section === 'editor' && actionPlatform && (
+        <div className="creator-native-actions">
+          <label>草稿平台
+            <select value={actionPlatform} onChange={(event) => setActivePlatform(event.target.value as PlatformId)}>
+              {platforms.map((item) => <option key={item.platform} value={item.platform}>{item.displayName}</option>)}
+            </select>
+          </label>
+          <button className="btn btn-xs" type="button" disabled={Boolean(busyAction)} onClick={() => void handleSavePlatformDraft(actionPlatform)}>保存平台草稿</button>
+          <button className="btn btn-xs" type="button" disabled={Boolean(busyAction)} onClick={() => handleOpenPlatformDraftBox(actionPlatform)}>打开草稿箱</button>
+          <button className="btn btn-xs" type="button" disabled={Boolean(busyAction)} onClick={() => void handleVerifyReopened(actionPlatform)}>核对重开页</button>
+          <button className="btn btn-xs" type="button" disabled={Boolean(busyAction)} onClick={() => {
+            window.gaoChuangApi.navigateCard(actionPlatform, actionPlatform === 'csdn'
+              ? 'https://editor.csdn.net/md/'
+              : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image');
+          }}>打开新编辑页</button>
+          <button className="btn btn-xs" type="button" onClick={async () => {
+            const ok = await window.gaoChuangApi.copyText(project.drafts[actionPlatform].body);
+            setLastFeedback({ ok, message: ok ? '正文已复制。' : '复制正文失败。' });
+          }}>复制正文</button>
+          {actionPlatform === 'csdn' && project.status.csdnDraftSavedAt && (
+            <span className="creator-native-notice">
+              {project.status.csdnVerifyMethod === 'reopen-check' ? '草稿箱重开核对通过' : '平台草稿已保存，待重开核对'}
+            </span>
+          )}
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            const instruction = String(form.get('instruction') ?? '').trim();
+            const paragraph = String(form.get('paragraph') ?? '');
+            if (instruction) void handleRewriteParagraph(actionPlatform, paragraph ? Number(paragraph) - 1 : null, instruction);
+          }}>
+            <input name="instruction" aria-label="改写指令" placeholder="改写指令" required />
+            <input name="paragraph" type="number" min={1} aria-label="段落序号" placeholder="段落序号（选填）" />
+            <button className="btn btn-xs" type="submit" disabled={Boolean(busyAction)}>改写</button>
+          </form>
+        </div>
+      )}
+    </FloatingToolDock>
   );
 };

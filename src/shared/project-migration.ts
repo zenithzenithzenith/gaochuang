@@ -257,8 +257,18 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
 
   const xhsVerifyRaw = raw.xhsVerifyMethod;
   const csdnVerifyRaw = raw.csdnVerifyMethod;
+  const savedContent = isPlainRecord(raw.csdnSavedContent) ? raw.csdnSavedContent : null;
 
   return {
+    ...(typeof raw.csdnDraftSavedAt === 'string' ? { csdnDraftSavedAt: raw.csdnDraftSavedAt } : {}),
+    ...(savedContent && typeof savedContent.title === 'string' && typeof savedContent.body === 'string'
+      ? { csdnSavedContent: {
+          title: savedContent.title,
+          body: savedContent.body,
+          imageIds: Array.isArray(savedContent.imageIds)
+            ? savedContent.imageIds.filter((id): id is string => typeof id === 'string') : []
+        } }
+      : {}),
     localSavedAt: typeof raw.localSavedAt === 'string' ? raw.localSavedAt : null,
     localFilePath: projectFilePath,
     xhsFilledAt: typeof raw.xhsFilledAt === 'string' ? raw.xhsFilledAt : null,

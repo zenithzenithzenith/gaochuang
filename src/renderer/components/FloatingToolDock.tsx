@@ -1,25 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type {
-  CreatorRuntimeState,
-  MaterialNote,
-  MaterialNoteKind,
-  PlatformDraftSlotProps
-} from '../../shared/creator-contract';
-import type {
-  AdapterResult,
-  AgentSettings,
-  BootstrapInfo,
-  DockState,
-  PerfMetricEvent,
-  PlatformDraft,
-  PlatformId,
-  PlatformPageStatus,
-  ProjectDocument,
-  ReleaseMaterial
-} from '../../shared/types';
-import { MaterialPanel } from './MaterialPanel';
-import { DraftAgentPanel } from './DraftAgentPanel';
-import { SettingsPanel } from './SettingsPanel';
+import type { DockState } from '../../shared/types';
 
 export type { DockState };
 export type ToolId = 'note' | 'images' | 'xhs' | 'csdn' | 'facts' | 'settings' | 'ai';
@@ -32,63 +12,19 @@ interface ToolDef {
 }
 
 export const DOCK_TOOLS: ToolDef[] = [
-  { id: 'note', label: '发布说明', group: 1 },
-  { id: 'images', label: '配图素材', group: 1 },
-  { id: 'xhs', label: '小红书图文', group: 2 },
-  { id: 'csdn', label: 'CSDN 教程', group: 2 },
-  { id: 'facts', label: '事实核对与版本', group: 2 },
-  { id: 'settings', label: '模型与诊断', group: 3 },
-  { id: 'ai', label: 'AI 创作助手', group: 3, isAi: true }
+  { id: 'note', label: '编辑', group: 1 },
+  { id: 'images', label: '素材', group: 1 },
+  { id: 'facts', label: '核对与版本', group: 2 },
+  { id: 'settings', label: '模型配置', group: 3 },
+  { id: 'ai', label: 'AI 创作', group: 3, isAi: true }
 ];
 
 interface FloatingToolDockProps {
   dockState: DockState;
   activeTool: ToolId;
-  onChangeDockState: (next: DockState) => void;
+  onChangeDockState: (state: DockState) => void;
   onSelectTool: (tool: ToolId) => void;
-  project: ProjectDocument;
-  creatorRuntime: CreatorRuntimeState;
-  platformDraftSlots: Record<PlatformId, PlatformDraftSlotProps>;
-  migrationBanner: string | null;
-  onDismissMigrationBanner: () => void;
-  activePlatform: PlatformId;
-  busyAction: string | null;
-  lastFeedback: AdapterResult | { ok: boolean; message: string; manualSteps?: string[] } | null;
-  pageStatuses: Record<PlatformId, PlatformPageStatus>;
-  settings: AgentSettings;
-  bootstrap: BootstrapInfo | null;
-  perfMetrics: PerfMetricEvent[];
-  settingsNotice: string;
-  onUpdateMaterial: (next: ReleaseMaterial) => void;
-  onCreateNote: (draft: { kind: MaterialNoteKind; title: string; content: string; url?: string }) => void;
-  onDeleteNote: (noteId: string) => void;
-  onClearNoteCanvasPosition: (noteId: string) => void;
-  onToggleNotePlatformBinding: (note: MaterialNote, platformId: PlatformId) => void;
-  onImportNote: () => void;
-  onImportImages: () => void;
-  onLoadDemo: () => void;
-  onGenerateBoth: () => void;
-  onSelectPlatform: (platform: PlatformId) => void;
-  onUpdateDraft: (platform: PlatformId, draft: PlatformDraft) => void;
-  onSaveLocal: (reason?: string) => void;
-  onRestoreRevisionForPlatform: (revisionId: string, target: PlatformId | 'both') => void;
-  onRegenerateSingle: (platform: PlatformId, instruction: string) => void;
-  onRewriteParagraph: (platform: PlatformId, paragraphIndex: number | null, instruction: string) => void;
-  onRetryPlatform: (platform: PlatformId) => void;
-  onCancelPlatform: (platform: PlatformId) => void;
-  onAcceptCandidate: (platform: PlatformId) => void;
-  onDismissCandidate: (platform: PlatformId) => void;
-  onFillPlatform: (platform: PlatformId) => void;
-  onSavePlatformDraft: (platform: PlatformId) => void;
-  onOpenPlatformDraftBox: (platform: PlatformId) => void;
-  onOpenFreshEditor: (platform: PlatformId) => void;
-  onVerifyReopened: (platform: PlatformId) => void;
-  onMarkManualVerified: (platform: PlatformId) => void;
-  onCopyText: (label: string, text: string) => void;
-  onChangeSettings: (next: AgentSettings) => void;
-  onSaveSettings: () => void;
-  onOpenPath: (dirPath: string) => void;
-  onProbeInputEcho: (platform: PlatformId) => void;
+  children: React.ReactNode;
 }
 
 function renderToolIcon(id: ToolId) {
@@ -165,49 +101,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   activeTool,
   onChangeDockState,
   onSelectTool,
-  project,
-  creatorRuntime,
-  platformDraftSlots,
-  migrationBanner,
-  onDismissMigrationBanner,
-  activePlatform,
-  busyAction,
-  lastFeedback,
-  pageStatuses,
-  settings,
-  bootstrap,
-  perfMetrics,
-  settingsNotice,
-  onUpdateMaterial,
-  onCreateNote,
-  onDeleteNote,
-  onClearNoteCanvasPosition,
-  onToggleNotePlatformBinding,
-  onImportNote,
-  onImportImages,
-  onLoadDemo,
-  onGenerateBoth,
-  onSelectPlatform,
-  onUpdateDraft,
-  onSaveLocal,
-  onRestoreRevisionForPlatform,
-  onRegenerateSingle,
-  onRewriteParagraph,
-  onRetryPlatform,
-  onCancelPlatform,
-  onAcceptCandidate,
-  onDismissCandidate,
-  onFillPlatform,
-  onSavePlatformDraft,
-  onOpenPlatformDraftBox,
-  onOpenFreshEditor,
-  onVerifyReopened,
-  onMarkManualVerified,
-  onCopyText,
-  onChangeSettings,
-  onSaveSettings,
-  onOpenPath,
-  onProbeInputEcho
+  children
 }) => {
   const surfaceRef = useRef<HTMLElement | null>(null);
   const [surfaceH, setSurfaceH] = useState<number>(() => Math.max(360, window.innerHeight));
@@ -357,8 +251,6 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   const handleToolClick = (toolId: ToolId) => {
     clearHideTimer();
     onSelectTool(toolId);
-    if (toolId === 'xhs') onSelectPlatform('xhs');
-    if (toolId === 'csdn') onSelectPlatform('csdn');
     onChangeDockState('expanded');
   };
 
@@ -458,22 +350,6 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                 <span className="dock-panel-title">{currentToolDef.label}</span>
               </div>
 
-              <div className="dock-quick-switcher" role="toolbar" aria-label="切换工具">
-                {DOCK_TOOLS.map((tool) => (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    className={`dock-mini-btn ${tool.isAi ? 'is-ai' : ''} ${activeTool === tool.id ? 'is-active' : ''}`}
-                    title={tool.label}
-                    aria-label={tool.label}
-                    aria-pressed={activeTool === tool.id}
-                    onClick={() => handleToolClick(tool.id)}
-                  >
-                    {renderToolIcon(tool.id)}
-                  </button>
-                ))}
-              </div>
-
               <button
                 type="button"
                 className="dock-collapse-btn"
@@ -494,89 +370,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
             </header>
 
             <div className="sidebar-scroll dock-panel-body">
-              {migrationBanner && (
-                <div
-                  className={`notice-box ${creatorRuntime.readOnlyFutureVersion ? 'err' : 'warn'}`}
-                  role={creatorRuntime.readOnlyFutureVersion ? 'alert' : 'status'}
-                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}
-                >
-                  <span>{migrationBanner}</span>
-                  {!creatorRuntime.readOnlyFutureVersion && (
-                    <button
-                      type="button"
-                      className="btn btn-xs"
-                      onClick={onDismissMigrationBanner}
-                      aria-label="关闭迁移提示"
-                    >
-                      ×
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {(activeTool === 'note' || activeTool === 'images') && (
-                <MaterialPanel
-                  section={activeTool}
-                  material={project.material}
-                  notes={project.notes || []}
-                  openPlatforms={creatorRuntime.openPlatforms}
-                  busy={Boolean(busyAction)}
-                  onUpdateMaterial={onUpdateMaterial}
-                  onCreateNote={onCreateNote}
-                  onDeleteNote={onDeleteNote}
-                  onClearNoteCanvasPosition={onClearNoteCanvasPosition}
-                  onToggleNotePlatformBinding={onToggleNotePlatformBinding}
-                  onImportNote={onImportNote}
-                  onImportImages={onImportImages}
-                  onLoadDemo={onLoadDemo}
-                  onGenerateBoth={onGenerateBoth}
-                />
-              )}
-
-              {(activeTool === 'xhs' || activeTool === 'csdn' || activeTool === 'facts' || activeTool === 'ai') && (
-                <DraftAgentPanel
-                  section={activeTool}
-                  project={project}
-                  creatorRuntime={creatorRuntime}
-                  platformDraftSlots={platformDraftSlots}
-                  activePlatform={activePlatform}
-                  busyAction={busyAction}
-                  lastFeedback={lastFeedback}
-                  pageStatuses={pageStatuses}
-                  onSelectPlatform={onSelectPlatform}
-                  onUpdateDraft={onUpdateDraft}
-                  onSaveLocal={onSaveLocal}
-                  onRestoreRevisionForPlatform={onRestoreRevisionForPlatform}
-                  onGenerateBoth={onGenerateBoth}
-                  onRegenerateSingle={onRegenerateSingle}
-                  onRewriteParagraph={onRewriteParagraph}
-                  onRetryPlatform={onRetryPlatform}
-                  onCancelPlatform={onCancelPlatform}
-                  onAcceptCandidate={onAcceptCandidate}
-                  onDismissCandidate={onDismissCandidate}
-                  onToggleNotePlatformBinding={onToggleNotePlatformBinding}
-                  onFillPlatform={onFillPlatform}
-                  onSavePlatformDraft={onSavePlatformDraft}
-                  onOpenPlatformDraftBox={onOpenPlatformDraftBox}
-                  onOpenFreshEditor={onOpenFreshEditor}
-                  onVerifyReopened={onVerifyReopened}
-                  onMarkManualVerified={onMarkManualVerified}
-                  onCopyText={onCopyText}
-                />
-              )}
-
-              {activeTool === 'settings' && (
-                <SettingsPanel
-                  settings={settings}
-                  bootstrap={bootstrap}
-                  perfMetrics={perfMetrics}
-                  savedNotice={settingsNotice}
-                  onChangeSettings={onChangeSettings}
-                  onSaveSettings={onSaveSettings}
-                  onOpenPath={onOpenPath}
-                  onProbeInputEcho={onProbeInputEcho}
-                />
-              )}
+              {children}
             </div>
           </div>
         )}

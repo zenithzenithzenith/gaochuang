@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { CreatorIcon } from '../Icon';
 import type {
@@ -71,12 +71,16 @@ export const MaterialsModule = ({
   onDeleteNote,
   onToggleBinding,
   onNoteDragStart,
+  onNoteDragMove,
+  onNoteDragEnd,
+  onPreviewVideo,
   onOpenEditor
 }: MaterialsModuleProps) => {
   const [filter, setFilter] = useState<NoteFilter>('all');
   const [form, setForm] = useState<NoteFormState | null>(null);
   const [formError, setFormError] = useState('');
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const pointerDrag = useRef<{ id: number; x: number; y: number; started: boolean } | null>(null);
 
   const filtered = useMemo(
     () => (filter === 'all' ? notes : notes.filter((note) => note.kind === filter)),
@@ -338,12 +342,39 @@ export const MaterialsModule = ({
                 className={`ct-note ct-material-card tone-${note.tone} kind-${note.kind} ${
                   bound ? 'is-bound' : ''
                 } ${draggingId === note.id ? 'is-dragging' : ''}`}
-                draggable
+                draggable={!onNoteDragMove}
                 tabIndex={0}
                 role="group"
                 aria-label={`${note.title}。${selectedPlatformId ? '按 Enter 或空格切换绑定' : '先在顶部选择键盘绑定目标平台'}`}
                 onDragStart={(event) => handleDragStart(event, note)}
                 onDragEnd={() => setDraggingId(null)}
+                onPointerDown={(event) => {
+                  if (!onNoteDragMove || event.button !== 0 ||
+                    (event.target as HTMLElement).closest('button, input, a')) return;
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  pointerDrag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, started: false };
+                }}
+                onPointerMove={(event) => {
+                  const drag = pointerDrag.current;
+                  if (!drag || drag.id !== event.pointerId || !event.buttons) return;
+                  if (drag.started) {
+                    onNoteDragMove?.(event.clientX, event.clientY);
+                  } else if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 4) {
+                    drag.started = true;
+                    onNoteDragStart({
+                      noteId: note.id, kind: note.kind, title: note.title,
+                      pointer: { x: event.clientX, y: event.clientY }, placement: note.placement,
+                      boundPlatformIds: note.boundPlatformIds, transport: 'pointer'
+                    });
+                  }
+                }}
+                onPointerUp={(event) => {
+                  const drag = pointerDrag.current;
+                  if (!drag || drag.id !== event.pointerId) return;
+                  pointerDrag.current = null;
+                  if (drag.started) onNoteDragEnd?.(event.clientX, event.clientY);
+                }}
+                onPointerCancel={() => { pointerDrag.current = null; }}
                 onKeyDown={(event) => {
                   if (event.key !== 'Enter' && event.key !== ' ') return;
                   if (event.nativeEvent.isComposing) return;
@@ -366,6 +397,7 @@ export const MaterialsModule = ({
 
                 {note.kind === 'image' && (
                   <span className="ct-note-media" aria-hidden="true">
+                    {note.thumbnail && <img className="ct-note-thumbnail" src={note.thumbnail} alt="" draggable={false} />}
                     <span className="ct-note-media-glow" />
                     <span className="ct-note-media-badge">IMG</span>
                     <span className="ct-note-media-label">素材图片</span>
@@ -379,6 +411,9 @@ export const MaterialsModule = ({
                     </span>
                     <span className="ct-note-media-badge">MP4</span>
                   </span>
+                )}
+                {note.kind === 'video' && note.sourcePath && onPreviewVideo && (
+                  <button className="ct-btn ct-btn-sm" type="button" onClick={() => onPreviewVideo(note.id)}>预览视频</button>
                 )}
 
                 <span className="ct-note-title">{note.title}</span>

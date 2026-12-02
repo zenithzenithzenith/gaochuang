@@ -236,6 +236,17 @@ test('迁移：旧版 Gemini 明文 Key 加密落盘，视图与配置文件不�
 
 // ---------- 单平台入口 ----------
 
+test('无附件时仅用用户指令生成 CSDN 稿件', async () => {
+  const server = await startServer((_req, res) => sendJson(res, 200, chatOk(JSON.stringify(XHS_DRAFT))));
+  const host = await createModelHost({ settingsDir: tempDir(), safeStorage: fakeSafeStorage() });
+  await host.setMode('llm');
+  assert.equal((await host.saveConnection(null, connectionInput(server.baseUrl))).ok, true);
+  const result = await host.executePlatform(request({ platformId: 'csdn', materials: [] }));
+  assert.equal(result.ok, true);
+  assert.equal(result.draft.platform, 'csdn');
+  assert.equal(server.hits.length, 1);
+});
+
 test('集成入口：每次调用只发起一次生成，只返回目标平台草稿', async () => {
   const server = await startServer((req, res) => sendJson(res, 200, chatOk(JSON.stringify(XHS_DRAFT))));
   const dir = tempDir();

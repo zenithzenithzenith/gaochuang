@@ -21,7 +21,18 @@ import type {
 
 export * from './creator-contract';
 
+import type { ConnectionInput, ConnectionTestSummary, ModelDiscoveryResult, ModelMode, ModelSettingsView } from './model-types';
+
 export type PlatformId = 'xhs' | 'csdn';
+
+export type ModelSettingsAction =
+  | { kind: 'mode'; mode: ModelMode }
+  | { kind: 'select' | 'delete'; id: string }
+  | { kind: 'save'; id: string | null; input: ConnectionInput };
+
+export type ModelSettingsActionResult =
+  | { ok: true; view: ModelSettingsView; notice?: string }
+  | { ok: false; message: string };
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -87,6 +98,8 @@ export interface DraftRevision {
 }
 
 export interface DeliveryStageStatus {
+  csdnDraftSavedAt?: string;
+  csdnSavedContent?: Pick<PlatformDraft, 'title' | 'body' | 'imageIds'>;
   localSavedAt: string | null;
   localFilePath: string;
   xhsFilledAt: string | null;
@@ -293,13 +306,16 @@ export interface GaoChuangApi {
   ) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
   importReleaseNoteFile: () => Promise<{ canceled: boolean; title?: string; sourcePath?: string; content?: string; error?: string }>;
   importImageFiles: () => Promise<{ canceled: boolean; images: ImageAsset[]; error?: string }>;
+  importVideoFiles: () => Promise<{ noteIds: string[]; error?: string }>;
+  previewMaterialVideo: (noteId: string) => Promise<boolean>;
   loadDemoAssets: () => Promise<{ ok: boolean; title: string; sourcePath: string; content: string; images: ImageAsset[]; error?: string }>;
 
   // Agent settings & legacy generation compatibility
-  loadAgentSettings: () => Promise<AgentSettings>;
-  saveAgentSettings: (settings: AgentSettings) => Promise<{ ok: boolean }>;
-  generateDrafts: (req: GenerateDualRequest) => Promise<AgentGenerationResult>;
-  rewriteDraft: (req: RewriteParagraphRequest) => Promise<AgentGenerationResult>;
+  getModelSettings: () => Promise<ModelSettingsView>;
+  changeModelSettings: (action: ModelSettingsAction) => Promise<ModelSettingsActionResult>;
+  discoverModels: (id: string) => Promise<ModelDiscoveryResult>;
+  testModelConnection: (id: string) => Promise<ConnectionTestSummary>;
+  readPublicLink: (url: string) => Promise<{ ok: true; url: string; title: string; text: string; truncated: boolean } | { ok: false; error: { message: string } }>;
 
   // Phase 2 Creator Run Orchestration (per-platform dispatch, epoch, cancel, retry, manual-edit conflict)
   getCreatorRuntimeState: () => Promise<CreatorRuntimeState>;

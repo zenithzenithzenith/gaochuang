@@ -498,7 +498,8 @@ export async function saveCsdnDraft(
       articleIdBefore,
       articleIdAfter,
       confirmReason,
-      markdownImageLinksCount: after.markdownImageLinks.length
+      markdownImageLinksCount: after.markdownImageLinks.length,
+      ...(confirmed ? { savedContent: { title: snap.titleValue, body: snap.mdText, imageIds: draft.imageIds } } : {})
     },
     manualSteps: confirmed
       ? undefined
