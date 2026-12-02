@@ -1,11 +1,27 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  NoteDropResult,
+  PrototypeStickyNote,
+  WorkspaceCardSnapshot
+} from '../../shared/creator-prototype';
+import type {
   CardBoundsPayload,
   CardDblClickAction,
   PlatformId,
   PlatformPageStatus,
   ShieldPointerEvent
 } from '../../shared/types';
+
+interface PlacedCanvasNote {
+  uid: string;
+  noteId: string;
+  title: string;
+  excerpt: string;
+  accent: PrototypeStickyNote['accent'];
+  canvasX: number;
+  canvasY: number;
+  timestamp: string;
+}
 
 interface CardLayout {
   platform: PlatformId;
@@ -184,6 +200,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [isDraggingSelection, setIsDraggingSelection] = useState(false);
   const [qBouncing, setQBouncing] = useState<Record<PlatformId, boolean>>({ xhs: false, csdn: false });
   const [workspaceSize, setWorkspaceSize] = useState({ width: 0, height: 0 });
+  const [placedNotes, setPlacedNotes] = useState<PlacedCanvasNote[]>([]);
+  const [dropHitPlatform, setDropHitPlatform] = useState<PlatformId | null>(null);
+  const dropHitTimerRef = useRef<number | null>(null);
   const initializedLayoutRef = useRef(false);
 
   const cardsRef = useRef(cards);
@@ -218,6 +237,42 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, [selectedPlatforms.length > 0]);
 
   useEffect(() => {
+    const offDrop = window.gaoChuangApi.onNoteDropped((res: NoteDropResult) => {
+      if (res.kind === 'canvas-blank') {
+        setPlacedNotes((prev) => [
+          ...prev.slice(-11),
+          {
+            uid: `${res.noteId}_${Date.now()}`,
+            noteId: res.noteId,
+            title: res.noteTitle,
+            excerpt: res.excerpt,
+            accent: res.accent,
+            canvasX: res.output.canvasX,
+            canvasY: res.output.canvasY,
+            timestamp: res.timestamp
+          }
+        ]);
+      } else {
+        setDropHitPlatform(res.output.platformId);
+        if (dropHitTimerRef.current !== null) {
+          window.clearTimeout(dropHitTimerRef.current);
+        }
+        dropHitTimerRef.current = window.setTimeout(() => {
+          dropHitTimerRef.current = null;
+          setDropHitPlatform(null);
+        }, 1600);
+      }
+    });
+
+    return () => {
+      offDrop();
+      if (dropHitTimerRef.current !== null) {
+        window.clearTimeout(dropHitTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       for (const p of ['xhs', 'csdn'] as PlatformId[]) {
         const t = bounceTimersRef.current[p];
@@ -249,14 +304,48 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const viewW = canvasEl ? canvasEl.clientWidth : window.innerWidth;
     const viewH = canvasEl ? canvasEl.clientHeight : window.innerHeight;
 
+    const canvasRectDom = canvasEl
+      ? canvasEl.getBoundingClientRect()
+      : { left: 0, top: 0, width: viewW, height: viewH };
+
+    const geometryCards: WorkspaceCardSnapshot[] = [];
     const payload: CardBoundsPayload[] = list.map((card) => {
       const slot = bodySlotRefs.current[card.platform];
+      const fallbackRect = getCardScreenRect(card, cameraRef.current);
       const rect = slot
         ? slot.getBoundingClientRect()
-        : { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+        : {
+            left: canvasRectDom.left + fallbackRect.left,
+            top: canvasRectDom.top + fallbackRect.top,
+            right: canvasRectDom.left + fallbackRect.left + fallbackRect.width,
+            bottom: canvasRectDom.top + fallbackRect.top + fallbackRect.height,
+            width: fallbackRect.width,
+            height: fallbackRect.height
+          };
 
       const w = Math.max(0, Math.round(rect.width));
       const h = Math.max(0, Math.round(rect.height));
+      const visible =
+        !card.collapsed &&
+        !bouncing[card.platform] &&
+        rect.width > 12 &&
+        rect.height > 12 &&
+        rect.right > 0 &&
+        rect.left < viewW &&
+        rect.bottom > TITLEBAR_CLIP_Y &&
+        rect.top < viewH;
+
+      geometryCards.push({
+        platform: card.platform,
+        displayName: card.displayName,
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: w,
+        height: h,
+        visible,
+        collapsed: card.collapsed,
+        zOrder: card.zOrder
+      });
 
       return {
         platform: card.platform,
@@ -265,20 +354,22 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         width: w,
         height: h,
         // Keep native WebContentsView hidden during the 400ms Q-bounce expand/collapse so webpage never reflows mid-animation
-        visible:
-          !card.collapsed &&
-          !bouncing[card.platform] &&
-          rect.width > 12 &&
-          rect.height > 12 &&
-          rect.right > 0 &&
-          rect.left < viewW &&
-          rect.bottom > TITLEBAR_CLIP_Y &&
-          rect.top < viewH,
+        visible,
         zOrder: card.zOrder
       };
     });
     window.gaoChuangApi.syncCardBounds(payload);
-  }, []);
+    window.gaoChuangApi.syncWorkspaceGeometry({
+      canvasRect: {
+        x: Math.round(canvasRectDom.left),
+        y: Math.round(canvasRectDom.top),
+        width: Math.round(canvasRectDom.width),
+        height: Math.round(canvasRectDom.height)
+      },
+      camera: { ...cameraRef.current },
+      cards: geometryCards
+    });
+  }, [getCardScreenRect]);
 
   // Sync WebContentsView bounds and combined zoom (card.userZoom * camera.zoom) after layout updates
   useEffect(() => {
@@ -529,6 +620,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         if (!inter.movedEnough) {
           inter.movedEnough = true;
           setIsDraggingSelection(true);
+          window.gaoChuangApi.setInteractionShield(true, 'grabbing');
         }
         const origins = inter.groupOrigins;
         const minWorldTop = (TITLEBAR_CLIP_Y - cameraRef.current.panY) / z;
@@ -605,6 +697,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
     if (cur.kind === 'group-drag') {
       setIsDraggingSelection(false);
+      window.gaoChuangApi.setInteractionShield(false);
       return;
     }
 
@@ -969,6 +1062,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           const rect = getCardScreenRect(card, camera);
           const isSelected = selectedPlatforms.includes(card.platform);
           const isBouncing = qBouncing[card.platform];
+          const isDropHit = dropHitPlatform === card.platform;
 
           return (
             <section
@@ -978,7 +1072,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 card.collapsed ? 'is-minimized' : 'is-expanded',
                 isBouncing ? 'is-q-bouncing' : '',
                 isSelected ? 'is-selected' : '',
-                isSelected && isDraggingSelection ? 'is-dragging' : ''
+                isSelected && isDraggingSelection ? 'is-dragging' : '',
+                isDropHit ? `is-drop-hit hit-${card.platform}` : ''
               ]
                 .filter(Boolean)
                 .join(' ')}
@@ -1032,6 +1127,35 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 </>
               )}
             </section>
+          );
+        })}
+
+        {placedNotes.map((note) => {
+          const sx = Math.round(camera.panX + note.canvasX * camera.zoom);
+          const sy = Math.round(camera.panY + note.canvasY * camera.zoom);
+          return (
+            <article
+              key={note.uid}
+              className={`canvas-sticky-note accent-${note.accent}`}
+              style={{ left: sx, top: sy }}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="canvas-sticky-head">
+                <strong>{note.title}</strong>
+                <button
+                  type="button"
+                  className="canvas-sticky-close"
+                  aria-label={`移除便签 ${note.title}`}
+                  onClick={() => setPlacedNotes((prev) => prev.filter((item) => item.uid !== note.uid))}
+                >
+                  ×
+                </button>
+              </div>
+              <p className="canvas-sticky-excerpt">{note.excerpt}</p>
+              <div className="canvas-sticky-coords">
+                画布坐标 ({note.canvasX}, {note.canvasY})
+              </div>
+            </article>
           );
         })}
 

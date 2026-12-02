@@ -1,3 +1,13 @@
+import type {
+  CreatorPanelStatePayload,
+  NoteDragCancelEvent,
+  NoteDragCancelReason,
+  NoteDragPointerPayload,
+  NoteDragStartPayload,
+  NoteDropResult,
+  WorkspaceGeometrySnapshot
+} from './creator-prototype';
+
 export type PlatformId = 'xhs' | 'csdn';
 
 export type ThemeMode = 'light' | 'dark';
@@ -15,6 +25,7 @@ export type AppMenuCommand =
   | 'open-recordings-dir'
   | 'toggle-recording'
   | 'toggle-sidebar'
+  | 'toggle-creator-panel'
   | 'reset-camera'
   | 'tab-material'
   | 'tab-draft'
@@ -238,7 +249,14 @@ export interface GaoChuangApi {
 
   // Workspace cards, topmost dockView & native WebContentsView sync
   syncCardBounds: (cards: CardBoundsPayload[]) => void;
+  syncWorkspaceGeometry: (snapshot: WorkspaceGeometrySnapshot) => void;
   setDockState: (state: DockState) => void;
+  getCreatorPanelState: () => Promise<CreatorPanelStatePayload>;
+  setCreatorPanelOpen: (open: boolean, source?: string) => void;
+  startNoteDrag: (payload: NoteDragStartPayload) => void;
+  updateNoteDrag: (pointer?: NoteDragPointerPayload) => void;
+  endNoteDrag: (pointer?: NoteDragPointerPayload) => void;
+  cancelNoteDrag: (reason: NoteDragCancelReason) => void;
   setInteractionShield: (active: boolean, cursor?: string, bounds?: { x: number; y: number; width: number; height: number }) => void;
   setSelectionShield: (active: boolean, cursor?: string) => void;
   navigateCard: (platform: PlatformId, url: string) => void;
@@ -280,4 +298,8 @@ export interface GaoChuangApi {
   onCanvasEscape: (cb: () => void) => () => void;
   onPlatformSelected: (cb: (platform: PlatformId) => void) => () => void;
   onDockStateChanged: (cb: (state: DockState) => void) => () => void;
+  onCreatorPanelStateChanged: (cb: (state: CreatorPanelStatePayload) => void) => () => void;
+  onCreatorPanelFocusInput: (cb: () => void) => () => void;
+  onNoteDropped: (cb: (result: NoteDropResult) => void) => () => void;
+  onNoteDragCancelled: (cb: (event: NoteDragCancelEvent) => void) => () => void;
 }

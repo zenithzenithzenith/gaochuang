@@ -183,11 +183,47 @@ export const App: React.FC = () => {
       }
     });
 
+    const offCreator = window.gaoChuangApi.onCreatorPanelStateChanged((st) => {
+      if (!st.open && st.restoredFocusTarget) {
+        const label =
+          st.restoredFocusTarget === 'xhs'
+            ? '小红书卡片'
+            : st.restoredFocusTarget === 'csdn'
+              ? 'CSDN 卡片'
+              : st.restoredFocusTarget === 'dock'
+                ? '左侧悬浮栏'
+                : '工作区画布';
+        showToast(`AI 面板已关闭 · 焦点已恢复至${label}`);
+      }
+    });
+
+    const offNoteDrop = window.gaoChuangApi.onNoteDropped((res) => {
+      if (res.kind === 'platform-card') {
+        showToast(`命中平台卡片 → platformId: "${res.output.platformId}"（未写入官方页）`);
+      } else {
+        showToast(`命中画布空白处 → (${res.output.canvasX}, ${res.output.canvasY})`);
+      }
+    });
+
+    const offNoteCancel = window.gaoChuangApi.onNoteDragCancelled((ev) => {
+      const reasonMap: Record<string, string> = {
+        escape: '按 Esc 取消',
+        'window-blur': '窗口失焦自动恢复',
+        'drag-out-of-window': '拖出窗口自动取消',
+        'dock-origin': '停留在左栏内取消',
+        'pointer-cancel': '指针中断自动恢复'
+      };
+      showToast(`便签拖放已中止（${reasonMap[ev.reason] || ev.reason}）· 交互已恢复`);
+    });
+
     return () => {
       active = false;
       offStatus();
       offZoom();
       offMenu();
+      offCreator();
+      offNoteDrop();
+      offNoteCancel();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);

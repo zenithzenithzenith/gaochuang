@@ -1,17 +1,20 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { CreatorPanelApp } from './CreatorPanelApp';
 import { DockApp } from './DockApp';
 import './styles.css';
 
-const isDockView = new URLSearchParams(window.location.search).get('view') === 'dock';
+const viewMode = new URLSearchParams(window.location.search).get('view');
 
-if (isDockView) {
+if (viewMode === 'dock') {
   document.documentElement.classList.add('dock-view-root');
+} else if (viewMode === 'creator') {
+  document.documentElement.classList.add('creator-view-root');
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {isDockView ? <DockApp /> : <App />}
+    {viewMode === 'dock' ? <DockApp /> : viewMode === 'creator' ? <CreatorPanelApp /> : <App />}
   </React.StrictMode>
 );

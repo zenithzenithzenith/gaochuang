@@ -210,6 +210,10 @@ export const DockApp: React.FC = () => {
       setActivePlatform(p);
     });
 
+    const offDockState = window.gaoChuangApi.onDockStateChanged((nextState) => {
+      setDockState(nextState);
+    });
+
     const offMenu = window.gaoChuangApi.onMenuCommand((cmd: AppMenuCommand) => {
       if (cmd === 'import-note') {
         setActiveTool('note');
@@ -282,6 +286,7 @@ export const DockApp: React.FC = () => {
       offStatus();
       offPerf();
       offPlatform();
+      offDockState();
       offMenu();
       window.removeEventListener('keydown', onKeyDown);
     };

@@ -1,0 +1,342 @@
+import type { PlatformId } from './types';
+
+export const TITLEBAR_HEIGHT = 36;
+export const CREATOR_BOTTOM_MARGIN = 12;
+
+export interface RectBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CreatorPanelGeometry extends RectBounds {
+  radius: number;
+  compact: boolean;
+  dpiScale: number;
+}
+
+export type FocusRestoreTarget = 'ui' | 'dock' | PlatformId;
+
+export interface WorkspaceCardSnapshot {
+  platform: PlatformId;
+  displayName: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+  collapsed: boolean;
+  zOrder: number;
+}
+
+export interface WorkspaceCameraSnapshot {
+  panX: number;
+  panY: number;
+  zoom: number;
+}
+
+export interface WorkspaceGeometrySnapshot {
+  canvasRect: RectBounds;
+  camera: WorkspaceCameraSnapshot;
+  cards: WorkspaceCardSnapshot[];
+}
+
+export interface CreatorPanelStatePayload {
+  open: boolean;
+  bounds: CreatorPanelGeometry;
+  windowBounds: RectBounds;
+  dpiScale: number;
+  lastFocusTarget: FocusRestoreTarget;
+  restoredFocusTarget?: FocusRestoreTarget | null;
+  openPlatforms: Array<{
+    platform: PlatformId;
+    displayName: string;
+    collapsed: boolean;
+  }>;
+}
+
+export interface PrototypeStickyNote {
+  id: string;
+  title: string;
+  kind: 'text' | 'snippet' | 'image';
+  excerpt: string;
+  accent: 'amber' | 'sky' | 'rose';
+}
+
+export const PROTOTYPE_TEST_NOTES: PrototypeStickyNote[] = [
+  {
+    id: 'note_release_core',
+    title: '版本亮点便签',
+    kind: 'text',
+    excerpt: '双真实编辑页并行承载小红书与 CSDN，支持自由缩放与 80% 聚焦。',
+    accent: 'amber'
+  },
+  {
+    id: 'note_cli_cmds',
+    title: '实操命令便签',
+    kind: 'snippet',
+    excerpt: 'npm run build && npm start（便携版直接运行 GaoChuang.exe）',
+    accent: 'sky'
+  },
+  {
+    id: 'note_demo_shot_1',
+    title: '工作台总览截图便签',
+    kind: 'image',
+    excerpt: '测试素材：demo-shot-1.png（不写入官方页，仅验证命中反馈）',
+    accent: 'rose'
+  }
+];
+
+export interface NoteDragStartPayload {
+  noteId: string;
+  title: string;
+  kind: PrototypeStickyNote['kind'];
+  excerpt: string;
+  accent: PrototypeStickyNote['accent'];
+  contentX?: number;
+  contentY?: number;
+}
+
+export interface NoteDragPointerPayload {
+  contentX?: number;
+  contentY?: number;
+}
+
+export type NoteDragCancelReason =
+  | 'escape'
+  | 'window-blur'
+  | 'drag-out-of-window'
+  | 'dock-origin'
+  | 'pointer-cancel';
+
+export type ResolvedDropTarget =
+  | {
+      kind: 'outside-window';
+      contentX: number;
+      contentY: number;
+    }
+  | {
+      kind: 'dock-origin';
+      contentX: number;
+      contentY: number;
+    }
+  | {
+      kind: 'platform-card';
+      platformId: PlatformId;
+      displayName: string;
+      cardRect: RectBounds;
+      zOrder: number;
+    }
+  | {
+      kind: 'canvas-blank';
+      canvasX: number;
+      canvasY: number;
+      contentX: number;
+      contentY: number;
+    };
+
+export interface NoteDragLiveState {
+  active: boolean;
+  note: NoteDragStartPayload | null;
+  contentX: number;
+  contentY: number;
+  target: ResolvedDropTarget | null;
+}
+
+export type NoteDropResult =
+  | {
+      kind: 'canvas-blank';
+      noteId: string;
+      noteTitle: string;
+      excerpt: string;
+      accent: PrototypeStickyNote['accent'];
+      output: { canvasX: number; canvasY: number };
+      timestamp: string;
+    }
+  | {
+      kind: 'platform-card';
+      noteId: string;
+      noteTitle: string;
+      excerpt: string;
+      accent: PrototypeStickyNote['accent'];
+      output: { platformId: PlatformId };
+      timestamp: string;
+    };
+
+export interface NoteDragCancelEvent {
+  noteId: string;
+  noteTitle: string;
+  reason: NoteDragCancelReason;
+  timestamp: string;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+/**
+ * Compute bottom-center upward AI creator panel bounds in DIPs.
+ * Guarantees horizontal centering, upward growth from bottom edge, safe clearance below titlebar,
+ * and usable layout across 150% DPI (e.g. 1280x680 logical) and narrow windows (e.g. 720-960px wide).
+ */
+export function computeCreatorPanelGeometry(
+  contentBounds: { width: number; height: number },
+  open: boolean,
+  dpiScale = 1
+): CreatorPanelGeometry {
+  const safeW = Math.max(320, Math.round(contentBounds.width || 1280));
+  const safeH = Math.max(360, Math.round(contentBounds.height || 720));
+  const availH = Math.max(200, safeH - TITLEBAR_HEIGHT);
+  const safeScale = Number.isFinite(dpiScale) && dpiScale > 0 ? dpiScale : 1;
+
+  if (!open) {
+    const width = Math.min(228, Math.max(156, safeW - 32));
+    const height = 42;
+    const x = Math.max(8, Math.round((safeW - width) / 2));
+    const y = Math.max(TITLEBAR_HEIGHT + 8, safeH - height - CREATOR_BOTTOM_MARGIN);
+    return {
+      x,
+      y,
+      width,
+      height,
+      radius: 21,
+      compact: safeW < 920 || safeH < 660 || safeScale >= 1.4,
+      dpiScale: safeScale
+    };
+  }
+
+  const sideMargin = safeW < 820 ? 14 : 24;
+  const maxAllowedW = Math.max(300, safeW - sideMargin * 2);
+  const preferredW = safeW < 980 ? Math.round(safeW * 0.84) : 640;
+  const width = Math.round(clamp(preferredW, Math.min(340, maxAllowedW), Math.min(660, maxAllowedW)));
+
+  const compact = width < 560 || safeH < 680 || safeScale >= 1.4;
+  const topClearance = compact ? 44 : 64;
+  const maxAllowedH = Math.max(220, availH - CREATOR_BOTTOM_MARGIN - topClearance);
+  const preferredH = compact
+    ? Math.min(324, Math.round(availH * 0.56))
+    : Math.min(372, Math.round(availH * 0.48));
+  const height = Math.round(clamp(preferredH, Math.min(256, maxAllowedH), maxAllowedH));
+
+  const x = Math.max(sideMargin, Math.round((safeW - width) / 2));
+  const y = Math.max(TITLEBAR_HEIGHT + 8, safeH - height - CREATOR_BOTTOM_MARGIN);
+
+  return {
+    x,
+    y,
+    width,
+    height,
+    radius: 16,
+    compact,
+    dpiScale: safeScale
+  };
+}
+
+function pointInRect(x: number, y: number, rect: RectBounds): boolean {
+  return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+}
+
+/**
+ * Resolve cross-view note drop target from window-content coordinates (DIPs).
+ * Precedence:
+ * 1. Outside window content area (or inside top titlebar) -> outside-window
+ * 2. Inside currently expanded left dock panel -> dock-origin (cancel on release)
+ * 3. Topmost expanded visible platform card (highest zOrder first) -> platform-card (platformId only)
+ * 4. Blank workspace canvas -> canvas-blank (world canvasX, canvasY)
+ */
+export function resolveNoteDropTarget(
+  contentX: number,
+  contentY: number,
+  windowSize: { width: number; height: number },
+  snapshot: WorkspaceGeometrySnapshot,
+  dockRect: RectBounds | null
+): ResolvedDropTarget {
+  const winW = Math.max(1, windowSize.width);
+  const winH = Math.max(1, windowSize.height);
+
+  if (
+    !Number.isFinite(contentX) ||
+    !Number.isFinite(contentY) ||
+    contentX < 0 ||
+    contentX > winW ||
+    contentY < TITLEBAR_HEIGHT ||
+    contentY > winH
+  ) {
+    return {
+      kind: 'outside-window',
+      contentX: Math.round(contentX),
+      contentY: Math.round(contentY)
+    };
+  }
+
+  if (dockRect && dockRect.width > 0 && dockRect.height > 0 && pointInRect(contentX, contentY, dockRect)) {
+    return {
+      kind: 'dock-origin',
+      contentX: Math.round(contentX),
+      contentY: Math.round(contentY)
+    };
+  }
+
+  // Sort by zOrder DESC, tie-breaking by later index (painted on top in Electron contentView)
+  const sortedCards = snapshot.cards
+    .map((card, index) => ({ card, index }))
+    .sort((a, b) => {
+      if (b.card.zOrder !== a.card.zOrder) {
+        return b.card.zOrder - a.card.zOrder;
+      }
+      return b.index - a.index;
+    });
+
+  for (const { card } of sortedCards) {
+    if (card.collapsed || !card.visible || card.width <= 0 || card.height <= 0) {
+      continue;
+    }
+    const rect: RectBounds = {
+      x: card.x,
+      y: card.y,
+      width: card.width,
+      height: card.height
+    };
+    if (pointInRect(contentX, contentY, rect)) {
+      return {
+        kind: 'platform-card',
+        platformId: card.platform,
+        displayName: card.displayName,
+        cardRect: rect,
+        zOrder: card.zOrder
+      };
+    }
+  }
+
+  const zoom = snapshot.camera.zoom > 0 ? snapshot.camera.zoom : 1;
+  const localX = contentX - snapshot.canvasRect.x;
+  const localY = contentY - snapshot.canvasRect.y;
+  const canvasX = Math.round((localX - snapshot.camera.panX) / zoom);
+  const canvasY = Math.round((localY - snapshot.camera.panY) / zoom);
+
+  return {
+    kind: 'canvas-blank',
+    canvasX,
+    canvasY,
+    contentX: Math.round(contentX),
+    contentY: Math.round(contentY)
+  };
+}
+
+/**
+ * Format strict prototype drop output:
+ * - Blank canvas -> { canvasX, canvasY }
+ * - Platform card -> { platformId } ONLY
+ */
+export function formatStrictDropOutput(
+  target: Extract<ResolvedDropTarget, { kind: 'canvas-blank' | 'platform-card' }>
+): { canvasX: number; canvasY: number } | { platformId: PlatformId } {
+  if (target.kind === 'platform-card') {
+    return { platformId: target.platformId };
+  }
+  return {
+    canvasX: target.canvasX,
+    canvasY: target.canvasY
+  };
+}

@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  CreatorPanelStatePayload,
+  NoteDragCancelEvent,
+  NoteDragCancelReason,
+  NoteDragPointerPayload,
+  NoteDragStartPayload,
+  NoteDropResult,
+  WorkspaceGeometrySnapshot
+} from '../shared/creator-prototype';
+import type {
   AgentSettings,
   AppMenuCommand,
   CardBoundsPayload,
@@ -34,7 +43,16 @@ const api: GaoChuangApi = {
   rewriteDraft: (req) => ipcRenderer.invoke('agent:rewrite-draft', req),
 
   syncCardBounds: (cards: CardBoundsPayload[]) => ipcRenderer.send('cards:sync-bounds', cards),
+  syncWorkspaceGeometry: (snapshot: WorkspaceGeometrySnapshot) =>
+    ipcRenderer.send('workspace:sync-geometry', snapshot),
   setDockState: (state: DockState) => ipcRenderer.send('dock:set-state', state),
+  getCreatorPanelState: () => ipcRenderer.invoke('creator:get-state'),
+  setCreatorPanelOpen: (open: boolean, source?: string) =>
+    ipcRenderer.send('creator:set-open', { open, source }),
+  startNoteDrag: (payload: NoteDragStartPayload) => ipcRenderer.send('note-drag:start', payload),
+  updateNoteDrag: (pointer?: NoteDragPointerPayload) => ipcRenderer.send('note-drag:move', pointer),
+  endNoteDrag: (pointer?: NoteDragPointerPayload) => ipcRenderer.send('note-drag:end', pointer),
+  cancelNoteDrag: (reason: NoteDragCancelReason) => ipcRenderer.send('note-drag:cancel', reason),
   setInteractionShield: (active, cursor, bounds) =>
     ipcRenderer.send('cards:set-shield', { active, cursor, bounds }),
   setSelectionShield: (active, cursor) =>
@@ -126,6 +144,26 @@ const api: GaoChuangApi = {
     const handler = (_e: Electron.IpcRendererEvent, state: DockState) => cb(state);
     ipcRenderer.on('dock:state-changed', handler);
     return () => ipcRenderer.removeListener('dock:state-changed', handler);
+  },
+  onCreatorPanelStateChanged: (cb: (state: CreatorPanelStatePayload) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, state: CreatorPanelStatePayload) => cb(state);
+    ipcRenderer.on('creator:state-changed', handler);
+    return () => ipcRenderer.removeListener('creator:state-changed', handler);
+  },
+  onCreatorPanelFocusInput: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on('creator:focus-input', handler);
+    return () => ipcRenderer.removeListener('creator:focus-input', handler);
+  },
+  onNoteDropped: (cb: (result: NoteDropResult) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, result: NoteDropResult) => cb(result);
+    ipcRenderer.on('note-drag:dropped', handler);
+    return () => ipcRenderer.removeListener('note-drag:dropped', handler);
+  },
+  onNoteDragCancelled: (cb: (event: NoteDragCancelEvent) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, event: NoteDragCancelEvent) => cb(event);
+    ipcRenderer.on('note-drag:cancelled', handler);
+    return () => ipcRenderer.removeListener('note-drag:cancelled', handler);
   }
 };
 

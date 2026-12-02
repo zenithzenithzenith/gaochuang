@@ -38,8 +38,23 @@ import type {
   ThemeMode,
   TitleMenuId
 } from '../shared/types';
+import {
+  computeCreatorPanelGeometry,
+  resolveNoteDropTarget,
+  type CreatorPanelStatePayload,
+  type FocusRestoreTarget,
+  type NoteDragCancelEvent,
+  type NoteDragCancelReason,
+  type NoteDragLiveState,
+  type NoteDragPointerPayload,
+  type NoteDragStartPayload,
+  type NoteDropResult,
+  type RectBounds,
+  type ResolvedDropTarget,
+  type WorkspaceGeometrySnapshot
+} from '../shared/creator-prototype';
 import { generatePlatformDrafts, rewritePlatformDraft } from './agent';
-import { buildImageAsset, LocalStore } from './store';
+import { buildImageAsset, formatLocalTimestamp, LocalStore } from './store';
 import { resolveWindowRecordingSource, saveRecordingFile } from './recorder';
 import {
   CSDN_EDITOR_URL,
@@ -158,6 +173,9 @@ let uiView: WebContentsView | null = null;
 let canvasClipView: View | null = null;
 let dockBackdropView: View | null = null;
 let dockView: WebContentsView | null = null;
+let creatorBackdropView: View | null = null;
+let creatorPanelView: WebContentsView | null = null;
+let dragOverlayView: WebContentsView | null = null;
 let shieldView: WebContentsView | null = null;
 let manualShieldActive = false;
 let selectionShieldActive = false;
@@ -165,6 +183,22 @@ let ctrlCameraActive = false;
 let shiftZoomActive = false;
 let shiftHoldTimer: NodeJS.Timeout | null = null;
 let currentDockState: DockState = 'hidden';
+let creatorPanelOpen = false;
+let topOverlayLayer: 'dock' | 'creator' = 'dock';
+let lastNonCreatorFocus: FocusRestoreTarget = 'ui';
+let workspaceGeometry: WorkspaceGeometrySnapshot = {
+  canvasRect: { x: 0, y: 0, width: 1520, height: 940 },
+  camera: { panX: 0, panY: 0, zoom: 1 },
+  cards: []
+};
+let activeNoteDrag: {
+  note: NoteDragStartPayload;
+  lastTarget: ResolvedDropTarget | null;
+  lastPoint: { contentX: number; contentY: number } | null;
+  initialOsCursor: { x: number; y: number };
+  osCursorMoved: boolean;
+  pollTimer: NodeJS.Timeout | null;
+} | null = null;
 let dockAnimTimer: NodeJS.Timeout | null = null;
 let dockDelayTimer: NodeJS.Timeout | null = null;
 let lastZOrderKey = '';
@@ -177,6 +211,23 @@ function broadcastToUiViews(channel: string, payload?: unknown): void {
   }
   if (dockView && !dockView.webContents.isDestroyed()) {
     dockView.webContents.send(channel, payload);
+  }
+  if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
+    creatorPanelView.webContents.send(channel, payload);
+  }
+}
+
+function getCurrentWindowDpiScale(): number {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const display = screen.getDisplayMatching(mainWindow.getBounds());
+      if (display && Number.isFinite(display.scaleFactor) && display.scaleFactor > 0) {
+        return display.scaleFactor;
+      }
+    }
+    return screen.getPrimaryDisplay().scaleFactor || 1;
+  } catch {
+    return 1;
   }
 }
 
@@ -326,15 +377,515 @@ function raiseTopmostViews(): void {
   if (anyShield && !shieldAboveDock && shieldView && !shieldView.webContents.isDestroyed()) {
     mainWindow.contentView.addChildView(shieldView);
   }
-  if (dockBackdropView) {
-    mainWindow.contentView.addChildView(dockBackdropView);
+
+  const raiseDock = () => {
+    if (dockBackdropView) {
+      mainWindow!.contentView.addChildView(dockBackdropView);
+    }
+    if (dockView && !dockView.webContents.isDestroyed()) {
+      mainWindow!.contentView.addChildView(dockView);
+    }
+  };
+
+  const raiseCreator = () => {
+    if (creatorBackdropView) {
+      mainWindow!.contentView.addChildView(creatorBackdropView);
+    }
+    if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
+      mainWindow!.contentView.addChildView(creatorPanelView);
+    }
+  };
+
+  if (topOverlayLayer === 'creator' || creatorPanelOpen) {
+    raiseDock();
+    raiseCreator();
+  } else {
+    raiseCreator();
+    raiseDock();
   }
-  if (dockView && !dockView.webContents.isDestroyed()) {
-    mainWindow.contentView.addChildView(dockView);
-  }
+
   if (shieldAboveDock && shieldView && !shieldView.webContents.isDestroyed()) {
     mainWindow.contentView.addChildView(shieldView);
   }
+
+  if (activeNoteDrag && dragOverlayView && !dragOverlayView.webContents.isDestroyed()) {
+    mainWindow.contentView.addChildView(dragOverlayView);
+  }
+}
+
+function getOpenPlatformSummaries(): CreatorPanelStatePayload['openPlatforms'] {
+  if (workspaceGeometry.cards.length > 0) {
+    return workspaceGeometry.cards.map((card) => ({
+      platform: card.platform,
+      displayName: card.displayName,
+      collapsed: card.collapsed
+    }));
+  }
+  const fallback: CreatorPanelStatePayload['openPlatforms'] = [];
+  if (platforms.has('xhs')) {
+    fallback.push({ platform: 'xhs', displayName: '小红书', collapsed: false });
+  }
+  if (platforms.has('csdn')) {
+    fallback.push({ platform: 'csdn', displayName: 'CSDN', collapsed: false });
+  }
+  return fallback;
+}
+
+function buildCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | null = null): CreatorPanelStatePayload {
+  const windowBounds =
+    mainWindow && !mainWindow.isDestroyed()
+      ? mainWindow.getContentBounds()
+      : { x: 0, y: 0, width: 1520, height: 940 };
+  const dpiScale = getCurrentWindowDpiScale();
+  const bounds = computeCreatorPanelGeometry(windowBounds, creatorPanelOpen, dpiScale);
+  return {
+    open: creatorPanelOpen,
+    bounds,
+    windowBounds,
+    dpiScale,
+    lastFocusTarget: lastNonCreatorFocus,
+    restoredFocusTarget,
+    openPlatforms: getOpenPlatformSummaries()
+  };
+}
+
+function broadcastCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | null = null): void {
+  broadcastToUiViews('creator:state-changed', buildCreatorPanelState(restoredFocusTarget));
+}
+
+function applyCreatorGlassSurface(): void {
+  if (!creatorBackdropView) return;
+  try {
+    creatorBackdropView.setBackgroundColor(
+      currentTheme === 'dark'
+        ? creatorPanelOpen
+          ? 'rgba(22, 22, 26, 0.72)'
+          : 'rgba(28, 28, 32, 0.56)'
+        : creatorPanelOpen
+          ? 'rgba(244, 247, 252, 0.78)'
+          : 'rgba(240, 244, 250, 0.68)'
+    );
+    creatorBackdropView.setBackgroundBlur(creatorPanelOpen ? 24 : 18);
+    creatorBackdropView.setVisible(true);
+  } catch {
+    // Graceful fallback if compositor ignores blur
+  }
+  raiseTopmostViews();
+}
+
+function syncCreatorPanelGeometry(broadcast = true, restoredFocusTarget: FocusRestoreTarget | null = null): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const state = buildCreatorPanelState(restoredFocusTarget);
+  const { x, y, width, height, radius } = state.bounds;
+
+  if (creatorBackdropView) {
+    creatorBackdropView.setBounds({ x, y, width, height });
+    try {
+      creatorBackdropView.setBorderRadius(radius);
+    } catch {
+      // Ignore if border radius unsupported
+    }
+  }
+  if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
+    creatorPanelView.setBounds({ x, y, width, height });
+  }
+  applyCreatorGlassSurface();
+  if (broadcast) {
+    broadcastToUiViews('creator:state-changed', state);
+  }
+}
+
+function restoreFocusAfterCreatorClose(): FocusRestoreTarget {
+  const tryFocusPlatform = (platform: PlatformId): boolean => {
+    const rt = platforms.get(platform);
+    const cardMeta = workspaceGeometry.cards.find((c) => c.platform === platform);
+    const cardVisible = cardMeta ? !cardMeta.collapsed && cardMeta.visible : true;
+    if (rt && !rt.view.webContents.isDestroyed() && cardVisible) {
+      rt.view.webContents.focus();
+      return true;
+    }
+    return false;
+  };
+
+  if (lastNonCreatorFocus === 'xhs' || lastNonCreatorFocus === 'csdn') {
+    if (tryFocusPlatform(lastNonCreatorFocus)) {
+      return lastNonCreatorFocus;
+    }
+    // Fallback to topmost visible expanded platform card if prior card was collapsed
+    const visibleTop = [...workspaceGeometry.cards]
+      .filter((c) => !c.collapsed && c.visible)
+      .sort((a, b) => b.zOrder - a.zOrder)[0];
+    if (visibleTop && tryFocusPlatform(visibleTop.platform)) {
+      return visibleTop.platform;
+    }
+  } else if (lastNonCreatorFocus === 'dock') {
+    if (currentDockState === 'expanded' && dockView && !dockView.webContents.isDestroyed()) {
+      dockView.webContents.focus();
+      return 'dock';
+    }
+  }
+
+  if (uiView && !uiView.webContents.isDestroyed()) {
+    uiView.webContents.focus();
+  }
+  return 'ui';
+}
+
+function setCreatorPanelOpen(nextOpen: boolean): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wasOpen = creatorPanelOpen;
+  creatorPanelOpen = nextOpen;
+
+  if (nextOpen) {
+    topOverlayLayer = 'creator';
+    syncCreatorPanelGeometry(true, null);
+    if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
+      creatorPanelView.webContents.focus();
+      creatorPanelView.webContents.send('creator:focus-input');
+    }
+    return;
+  }
+
+  // Shrink & restack creatorPanelView BEFORE restoring focus so addChildView/setBounds never steals focus back
+  syncCreatorPanelGeometry(false, null);
+  const restoredTarget = wasOpen ? restoreFocusAfterCreatorClose() : null;
+  broadcastCreatorPanelState(restoredTarget);
+}
+
+function ensureDragOverlayView(): WebContentsView {
+  if (dragOverlayView && !dragOverlayView.webContents.isDestroyed()) {
+    return dragOverlayView;
+  }
+
+  dragOverlayView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'drag-overlay-preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false
+    }
+  });
+  dragOverlayView.setBackgroundColor('#00000000');
+
+  const overlayHtml = `<!doctype html>
+  <html lang="zh-CN"><head><meta charset="utf-8"><style>
+    *{box-sizing:border-box;margin:0;padding:0;}
+    html,body{width:100%;height:100%;overflow:hidden;background:transparent;font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",sans-serif;user-select:none;-webkit-user-select:none;cursor:grabbing;}
+    #root{position:relative;width:100%;height:100%;}
+    .card-hit-frame{position:absolute;border-radius:14px;border:3px solid #2563eb;background:rgba(37,99,235,0.12);box-shadow:0 0 0 4px rgba(37,99,235,0.22),inset 0 0 24px rgba(37,99,235,0.14);pointer-events:none;display:none;}
+    .card-hit-frame.is-xhs{border-color:#e11d48;background:rgba(225,29,72,0.12);box-shadow:0 0 0 4px rgba(225,29,72,0.24),inset 0 0 24px rgba(225,29,72,0.14);}
+    .card-hit-badge{position:absolute;top:12px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:999px;font-size:12px;font-weight:700;color:#fff;background:#1e293b;box-shadow:0 8px 24px rgba(0,0,0,0.28);white-space:nowrap;}
+    .card-hit-frame.is-xhs .card-hit-badge{background:#e11d48;}
+    .card-hit-frame.is-csdn .card-hit-badge{background:#2563eb;}
+    .canvas-reticle{position:absolute;width:20px;height:20px;margin-left:-10px;margin-top:-10px;border-radius:50%;border:2px solid #059669;background:rgba(16,185,129,0.24);box-shadow:0 0 0 6px rgba(16,185,129,0.16);display:none;pointer-events:none;}
+    .canvas-coord-badge{position:absolute;padding:5px 10px;border-radius:8px;background:#065f46;color:#ecfdf5;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:0 8px 20px rgba(0,0,0,0.24);display:none;pointer-events:none;}
+    .outside-banner{position:fixed;top:46px;left:50%;transform:translateX(-50%);padding:7px 16px;border-radius:999px;background:rgba(220,38,38,0.94);color:#fff;font-size:12px;font-weight:700;box-shadow:0 10px 26px rgba(220,38,38,0.34);display:none;pointer-events:none;}
+    .ghost-note{position:absolute;width:214px;padding:10px 12px;border-radius:12px;background:rgba(255,251,235,0.95);border:1.5px solid #f59e0b;color:#1e293b;box-shadow:0 16px 36px rgba(15,23,42,0.24);pointer-events:none;display:none;}
+    .ghost-note.accent-sky{background:rgba(240,249,255,0.95);border-color:#0ea5e9;}
+    .ghost-note.accent-rose{background:rgba(255,241,242,0.95);border-color:#f43f5e;}
+    .ghost-title{font-size:12px;font-weight:700;margin-bottom:4px;display:flex;justify-content:space-between;gap:6px;}
+    .ghost-tag{font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(15,23,42,0.08);color:#334155;}
+    .ghost-excerpt{font-size:11px;line-height:1.4;color:#475569;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+    .ghost-hint{margin-top:6px;padding-top:5px;border-top:1px dashed rgba(15,23,42,0.16);font-size:10.5px;font-weight:600;color:#0f172a;}
+  </style></head><body><div id="root">
+    <div id="cardFrame" class="card-hit-frame"><div id="cardBadge" class="card-hit-badge"></div></div>
+    <div id="reticle" class="canvas-reticle"></div>
+    <div id="coordBadge" class="canvas-coord-badge"></div>
+    <div id="outsideBanner" class="outside-banner">已拖出窗口 · 松手将取消拖放并恢复交互</div>
+    <div id="ghost" class="ghost-note">
+      <div class="ghost-title"><span id="ghostTitle"></span><span id="ghostTag" class="ghost-tag"></span></div>
+      <div id="ghostExcerpt" class="ghost-excerpt"></div>
+      <div id="ghostHint" class="ghost-hint"></div>
+    </div>
+  </div><script>
+    const cardFrame = document.getElementById('cardFrame');
+    const cardBadge = document.getElementById('cardBadge');
+    const reticle = document.getElementById('reticle');
+    const coordBadge = document.getElementById('coordBadge');
+    const outsideBanner = document.getElementById('outsideBanner');
+    const ghost = document.getElementById('ghost');
+    const ghostTitle = document.getElementById('ghostTitle');
+    const ghostTag = document.getElementById('ghostTag');
+    const ghostExcerpt = document.getElementById('ghostExcerpt');
+    const ghostHint = document.getElementById('ghostHint');
+
+    window.dragOverlayBridge.onDragUpdate((state) => {
+      if (!state || !state.active || !state.note) {
+        cardFrame.style.display = 'none';
+        reticle.style.display = 'none';
+        coordBadge.style.display = 'none';
+        outsideBanner.style.display = 'none';
+        ghost.style.display = 'none';
+        return;
+      }
+
+      const t = state.target;
+      ghost.className = 'ghost-note accent-' + (state.note.accent || 'amber');
+      ghostTitle.textContent = state.note.title || '测试便签';
+      ghostTag.textContent = state.note.kind === 'image' ? '图片便签' : state.note.kind === 'snippet' ? '命令便签' : '文本便签';
+      ghostExcerpt.textContent = state.note.excerpt || '';
+
+      const gx = Math.max(8, Math.min(window.innerWidth - 224, state.contentX + 16));
+      const gy = Math.max(42, Math.min(window.innerHeight - 108, state.contentY + 14));
+      ghost.style.left = gx + 'px';
+      ghost.style.top = gy + 'px';
+      ghost.style.display = 'block';
+
+      cardFrame.style.display = 'none';
+      reticle.style.display = 'none';
+      coordBadge.style.display = 'none';
+      outsideBanner.style.display = 'none';
+
+      if (t && t.kind === 'platform-card') {
+        cardFrame.className = 'card-hit-frame is-' + t.platformId;
+        cardFrame.style.left = t.cardRect.x + 'px';
+        cardFrame.style.top = t.cardRect.y + 'px';
+        cardFrame.style.width = t.cardRect.width + 'px';
+        cardFrame.style.height = t.cardRect.height + 'px';
+        cardFrame.style.display = 'block';
+        cardBadge.textContent = '命中真实卡片：' + t.displayName + ' · 输出 platformId="' + t.platformId + '"（不写入官方页）';
+        ghostHint.textContent = '松手输出平台 ID：' + t.platformId + '（Esc 取消）';
+      } else if (t && t.kind === 'canvas-blank') {
+        reticle.style.left = t.contentX + 'px';
+        reticle.style.top = t.contentY + 'px';
+        reticle.style.display = 'block';
+        coordBadge.style.left = Math.max(8, Math.min(window.innerWidth - 230, t.contentX + 16)) + 'px';
+        coordBadge.style.top = Math.max(42, t.contentY - 32) + 'px';
+        coordBadge.textContent = '画布空白处 · (' + t.canvasX + ', ' + t.canvasY + ')';
+        coordBadge.style.display = 'block';
+        ghostHint.textContent = '松手输出画布坐标 (' + t.canvasX + ', ' + t.canvasY + ')';
+      } else if (t && t.kind === 'outside-window') {
+        outsideBanner.style.display = 'block';
+        ghostHint.textContent = '已拖出窗口 · 松手将自动取消';
+      } else {
+        ghostHint.textContent = '向右拖至空白画布或真实平台卡片（Esc 取消）';
+      }
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      window.dragOverlayBridge.sendPointer({
+        type: 'move',
+        buttons: e.buttons,
+        contentX: Math.round(e.clientX),
+        contentY: Math.round(e.clientY)
+      });
+    });
+    window.addEventListener('mouseup', (e) => {
+      window.dragOverlayBridge.sendPointer({
+        type: 'up',
+        buttons: e.buttons,
+        contentX: Math.round(e.clientX),
+        contentY: Math.round(e.clientY)
+      });
+    });
+    window.addEventListener('mousedown', () => {
+      window.dragOverlayBridge.sendCancel('pointer-cancel');
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        window.dragOverlayBridge.sendCancel('escape');
+      }
+    });
+  </script></body></html>`;
+
+  attachCtrlCameraListener(dragOverlayView.webContents);
+  dragOverlayView.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml)}`);
+  dragOverlayView.setVisible(false);
+  dragOverlayView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  return dragOverlayView;
+}
+
+function getCurrentDockHitRect(): RectBounds | null {
+  if (currentDockState !== 'expanded') return null;
+  const g = getDockBackdropGeometry('expanded');
+  return { x: g.x, y: g.y, width: g.width, height: g.height };
+}
+
+function pushDragOverlayState(state: NoteDragLiveState): void {
+  if (dragOverlayView && !dragOverlayView.webContents.isDestroyed()) {
+    dragOverlayView.webContents.send('note-drag:overlay-update', state);
+  }
+}
+
+function hideDragOverlay(): void {
+  if (activeNoteDrag?.pollTimer) {
+    clearInterval(activeNoteDrag.pollTimer);
+    activeNoteDrag.pollTimer = null;
+  }
+  activeNoteDrag = null;
+  if (dragOverlayView && !dragOverlayView.webContents.isDestroyed()) {
+    pushDragOverlayState({ active: false, note: null, contentX: 0, contentY: 0, target: null });
+    dragOverlayView.setVisible(false);
+    dragOverlayView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  }
+  raiseTopmostViews();
+}
+
+function refreshActiveNoteDragPosition(pointer?: NoteDragPointerPayload): ResolvedDropTarget | null {
+  if (!activeNoteDrag || !mainWindow || mainWindow.isDestroyed()) return null;
+  const content = mainWindow.getContentBounds();
+  const osCursor = screen.getCursorScreenPoint();
+  if (
+    Math.abs(osCursor.x - activeNoteDrag.initialOsCursor.x) > 1 ||
+    Math.abs(osCursor.y - activeNoteDrag.initialOsCursor.y) > 1
+  ) {
+    activeNoteDrag.osCursorMoved = true;
+  }
+
+  let contentX: number;
+  let contentY: number;
+  if (activeNoteDrag.osCursorMoved) {
+    contentX = Math.round(osCursor.x - content.x);
+    contentY = Math.round(osCursor.y - content.y);
+  } else if (
+    pointer &&
+    typeof pointer.contentX === 'number' &&
+    typeof pointer.contentY === 'number' &&
+    Number.isFinite(pointer.contentX) &&
+    Number.isFinite(pointer.contentY)
+  ) {
+    contentX = Math.round(pointer.contentX);
+    contentY = Math.round(pointer.contentY);
+  } else if (activeNoteDrag.lastPoint) {
+    contentX = activeNoteDrag.lastPoint.contentX;
+    contentY = activeNoteDrag.lastPoint.contentY;
+  } else {
+    contentX = Math.round(osCursor.x - content.x);
+    contentY = Math.round(osCursor.y - content.y);
+  }
+
+  activeNoteDrag.lastPoint = { contentX, contentY };
+  const target = resolveNoteDropTarget(
+    contentX,
+    contentY,
+    { width: content.width, height: content.height },
+    workspaceGeometry,
+    getCurrentDockHitRect()
+  );
+  activeNoteDrag.lastTarget = target;
+  pushDragOverlayState({
+    active: true,
+    note: activeNoteDrag.note,
+    contentX,
+    contentY,
+    target
+  });
+  return target;
+}
+
+function startNoteDragSession(note: NoteDragStartPayload): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (activeNoteDrag) {
+    cancelNoteDragSession('pointer-cancel');
+  }
+  const content = mainWindow.getContentBounds();
+  const initialOsCursor = screen.getCursorScreenPoint();
+  const overlay = ensureDragOverlayView();
+  overlay.setBounds({
+    x: 0,
+    y: 0,
+    width: Math.max(1, content.width),
+    height: Math.max(1, content.height)
+  });
+  overlay.setVisible(true);
+
+  const initialPoint =
+    typeof note.contentX === 'number' && typeof note.contentY === 'number'
+      ? { contentX: Math.round(note.contentX), contentY: Math.round(note.contentY) }
+      : null;
+
+  activeNoteDrag = {
+    note,
+    lastTarget: null,
+    lastPoint: initialPoint,
+    initialOsCursor,
+    osCursorMoved: false,
+    pollTimer: null
+  };
+  raiseTopmostViews();
+  refreshActiveNoteDragPosition(initialPoint || undefined);
+
+  activeNoteDrag.pollTimer = setInterval(() => {
+    if (!activeNoteDrag || !mainWindow || mainWindow.isDestroyed()) {
+      hideDragOverlay();
+      return;
+    }
+    const osCursor = screen.getCursorScreenPoint();
+    if (
+      activeNoteDrag.osCursorMoved ||
+      Math.abs(osCursor.x - activeNoteDrag.initialOsCursor.x) > 1 ||
+      Math.abs(osCursor.y - activeNoteDrag.initialOsCursor.y) > 1
+    ) {
+      refreshActiveNoteDragPosition();
+    }
+  }, 16);
+}
+
+function cancelNoteDragSession(reason: NoteDragCancelReason): void {
+  if (!activeNoteDrag) return;
+  const note = activeNoteDrag.note;
+  hideDragOverlay();
+  const eventPayload: NoteDragCancelEvent = {
+    noteId: note.noteId,
+    noteTitle: note.title,
+    reason,
+    timestamp: formatLocalTimestamp()
+  };
+  broadcastToUiViews('note-drag:cancelled', eventPayload);
+}
+
+function finishNoteDragSession(pointer?: NoteDragPointerPayload): void {
+  if (!activeNoteDrag) return;
+  const note = activeNoteDrag.note;
+  const target = refreshActiveNoteDragPosition(pointer);
+  hideDragOverlay();
+
+  if (!target || target.kind === 'outside-window') {
+    const cancelEv: NoteDragCancelEvent = {
+      noteId: note.noteId,
+      noteTitle: note.title,
+      reason: 'drag-out-of-window',
+      timestamp: formatLocalTimestamp()
+    };
+    broadcastToUiViews('note-drag:cancelled', cancelEv);
+    return;
+  }
+
+  if (target.kind === 'dock-origin') {
+    const cancelEv: NoteDragCancelEvent = {
+      noteId: note.noteId,
+      noteTitle: note.title,
+      reason: 'dock-origin',
+      timestamp: formatLocalTimestamp()
+    };
+    broadcastToUiViews('note-drag:cancelled', cancelEv);
+    return;
+  }
+
+  const timestamp = formatLocalTimestamp();
+  const dropResult: NoteDropResult =
+    target.kind === 'platform-card'
+      ? {
+          kind: 'platform-card',
+          noteId: note.noteId,
+          noteTitle: note.title,
+          excerpt: note.excerpt,
+          accent: note.accent,
+          output: { platformId: target.platformId },
+          timestamp
+        }
+      : {
+          kind: 'canvas-blank',
+          noteId: note.noteId,
+          noteTitle: note.title,
+          excerpt: note.excerpt,
+          accent: note.accent,
+          output: { canvasX: target.canvasX, canvasY: target.canvasY },
+          timestamp
+        };
+
+  broadcastToUiViews('note-drag:dropped', dropResult);
 }
 
 function getDockBackdropGeometry(state: DockState): { x: number; y: number; width: number; height: number; radius: number } {
@@ -610,7 +1161,19 @@ function setShiftZoomMode(active: boolean): void {
 }
 
 function attachCtrlCameraListener(wc: Electron.WebContents): void {
-  wc.on('before-input-event', (_event, input) => {
+  wc.on('before-input-event', (event, input) => {
+    if (
+      input.type === 'keyDown' &&
+      (input.control || input.meta) &&
+      !input.alt &&
+      !input.shift &&
+      input.key.toLowerCase() === 'j'
+    ) {
+      event.preventDefault();
+      setCreatorPanelOpen(!creatorPanelOpen);
+      return;
+    }
+
     if (input.key === 'Control') {
       if (input.type === 'keyDown' && !input.alt && !input.shift) {
         setShiftZoomMode(false);
@@ -637,6 +1200,18 @@ function attachCtrlCameraListener(wc: Electron.WebContents): void {
     }
 
     if (input.type === 'keyDown' && input.key === 'Escape') {
+      if (activeNoteDrag) {
+        event.preventDefault();
+        cancelNoteDragSession('escape');
+        return;
+      }
+      if (creatorPanelOpen && creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
+        if (wc !== creatorPanelView.webContents) {
+          event.preventDefault();
+          setCreatorPanelOpen(false);
+          return;
+        }
+      }
       if (uiView && !uiView.webContents.isDestroyed()) {
         uiView.webContents.send('canvas:escape');
       }
@@ -956,6 +1531,10 @@ function createPlatformView(platform: PlatformId): WebContentsView {
   // Keep card zoom independent; while holding Ctrl, Ctrl+Wheel controls the canvas camera instead
   wc.setVisualZoomLevelLimits(1, 3).catch(() => null);
   attachCtrlCameraListener(wc);
+  wc.on('focus', () => {
+    lastNonCreatorFocus = platform;
+    broadcastCreatorPanelState(null);
+  });
   wc.on('zoom-changed', (_event, zoomDirection) => {
     if (ctrlCameraActive) return;
     const current = wc.getZoomFactor();
@@ -1032,7 +1611,6 @@ function createPlatformView(platform: PlatformId): WebContentsView {
 
 function registerIpcHandlers(): void {
   ipcMain.handle('app:get-bootstrap-info', (): BootstrapInfo => {
-    const primaryDisplay = screen.getPrimaryDisplay();
     const contentBounds = mainWindow ? mainWindow.getContentBounds() : { x: 0, y: 0, width: 1500, height: 920 };
     return {
       appVersion: app.getVersion(),
@@ -1041,7 +1619,7 @@ function registerIpcHandlers(): void {
       userDataDir: options.userDataDir,
       projectFilePath: store.projectFilePath,
       recordingsDir: options.recordingsDir,
-      scaleFactor: primaryDisplay.scaleFactor,
+      scaleFactor: getCurrentWindowDpiScale(),
       contentBounds,
       pages: options.pages,
       theme: currentTheme
@@ -1210,11 +1788,66 @@ function registerIpcHandlers(): void {
     }
   });
 
+  ipcMain.on('workspace:sync-geometry', (_event, snapshot: WorkspaceGeometrySnapshot) => {
+    if (!snapshot || !Array.isArray(snapshot.cards)) return;
+    workspaceGeometry = snapshot;
+    broadcastCreatorPanelState(null);
+    if (activeNoteDrag) {
+      refreshActiveNoteDragPosition();
+    }
+  });
+
   ipcMain.on('dock:set-state', (_event, state: DockState) => {
     if (state === 'hidden' || state === 'pill' || state === 'expanded') {
+      if (state === 'expanded' && !creatorPanelOpen) {
+        topOverlayLayer = 'dock';
+      }
       animateDockToState(state, false);
     }
   });
+
+  ipcMain.handle('creator:get-state', () => buildCreatorPanelState(null));
+
+  ipcMain.on('creator:set-open', (_event, payload: { open: boolean; source?: string }) => {
+    setCreatorPanelOpen(Boolean(payload?.open));
+  });
+
+  ipcMain.on('note-drag:start', (_event, payload: NoteDragStartPayload) => {
+    if (!payload || !payload.noteId) return;
+    startNoteDragSession(payload);
+  });
+
+  ipcMain.on('note-drag:move', (_event, pointer?: NoteDragPointerPayload) => {
+    if (!activeNoteDrag) return;
+    refreshActiveNoteDragPosition(pointer);
+  });
+
+  ipcMain.on('note-drag:end', (_event, pointer?: NoteDragPointerPayload) => {
+    finishNoteDragSession(pointer);
+  });
+
+  ipcMain.on('note-drag:cancel', (_event, reason: NoteDragCancelReason) => {
+    cancelNoteDragSession(reason || 'pointer-cancel');
+  });
+
+  ipcMain.on(
+    'note-drag:overlay-pointer',
+    (
+      _event,
+      payload: { type: 'move' | 'up'; buttons: number; contentX?: number; contentY?: number }
+    ) => {
+      if (!activeNoteDrag) return;
+      const pointer =
+        typeof payload.contentX === 'number' && typeof payload.contentY === 'number'
+          ? { contentX: payload.contentX, contentY: payload.contentY }
+          : undefined;
+      if (payload.type === 'up' || (payload.type === 'move' && payload.buttons === 0)) {
+        finishNoteDragSession(pointer);
+        return;
+      }
+      refreshActiveNoteDragPosition(pointer);
+    }
+  );
 
   ipcMain.on('cards:platform-selected', (_event, platform: PlatformId) => {
     broadcastToUiViews('cards:platform-selected', platform);
@@ -1488,6 +2121,10 @@ function registerIpcHandlers(): void {
       } else if (menuId === 'view') {
         template = [
           { label: '折叠 / 展开左侧工作台', click: () => sendMenuCommand('toggle-sidebar') },
+          {
+            label: creatorPanelOpen ? '收起底部 AI 创作面板 (Ctrl+J)' : '展开底部 AI 创作面板 (Ctrl+J)',
+            click: () => setCreatorPanelOpen(!creatorPanelOpen)
+          },
           { label: '重置画布视角 (100%)', click: () => sendMenuCommand('reset-camera') },
           { type: 'separator' },
           { label: '切换到「素材导入」', click: () => sendMenuCommand('tab-material') },
@@ -1599,6 +2236,46 @@ function applyWindowTheme(theme: ThemeMode): void {
     }
   }
   applyDockGlassSurface(currentDockState);
+  applyCreatorGlassSurface();
+}
+
+function createCreatorPanelView(): WebContentsView {
+  creatorBackdropView = new View();
+  try {
+    creatorBackdropView.setBackgroundColor(
+      currentTheme === 'dark' ? 'rgba(28, 28, 32, 0.56)' : 'rgba(240, 244, 250, 0.68)'
+    );
+    creatorBackdropView.setBackgroundBlur(18);
+    creatorBackdropView.setBorderRadius(21);
+  } catch {
+    // Graceful fallback
+  }
+  creatorBackdropView.setVisible(true);
+  mainWindow!.contentView.addChildView(creatorBackdropView);
+
+  creatorPanelView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false
+    }
+  });
+  creatorPanelView.setBackgroundColor('#00000000');
+  attachCtrlCameraListener(creatorPanelView.webContents);
+
+  if (options.devServerUrl) {
+    const sep = options.devServerUrl.includes('?') ? '&' : '?';
+    creatorPanelView.webContents.loadURL(`${options.devServerUrl}${sep}view=creator`).catch(() => null);
+  } else {
+    creatorPanelView.webContents
+      .loadFile(path.resolve(__dirname, '../../dist-renderer/index.html'), { query: { view: 'creator' } })
+      .catch(() => null);
+  }
+
+  mainWindow!.contentView.addChildView(creatorPanelView);
+  syncCreatorPanelGeometry(false);
+  return creatorPanelView;
 }
 
 function createDockView(): WebContentsView {
@@ -1626,6 +2303,10 @@ function createDockView(): WebContentsView {
   dockView.setBackgroundColor('#00000000');
 
   attachCtrlCameraListener(dockView.webContents);
+  dockView.webContents.on('focus', () => {
+    lastNonCreatorFocus = 'dock';
+    broadcastCreatorPanelState(null);
+  });
 
   if (options.devServerUrl) {
     const sep = options.devServerUrl.includes('?') ? '&' : '?';
@@ -1642,11 +2323,15 @@ function createDockView(): WebContentsView {
 }
 
 function createMainWindow(): void {
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const initialWidth = Math.min(1520, Math.max(760, workArea.width - 36));
+  const initialHeight = Math.min(940, Math.max(580, workArea.height - 36));
+
   mainWindow = new BaseWindow({
-    width: 1520,
-    height: 940,
-    minWidth: 1020,
-    minHeight: 680,
+    width: initialWidth,
+    height: initialHeight,
+    minWidth: 720,
+    minHeight: 540,
     center: true,
     show: false,
     backgroundColor: currentTheme === 'dark' ? '#121212' : '#F4F6F9',
@@ -1669,6 +2354,10 @@ function createMainWindow(): void {
     }
   });
   attachCtrlCameraListener(uiView.webContents);
+  uiView.webContents.on('focus', () => {
+    lastNonCreatorFocus = 'ui';
+    broadcastCreatorPanelState(null);
+  });
 
   // Scoped strictly to trusted local uiView session: allows built-in 1-click window recording via getDisplayMedia
   uiView.webContents.session.setDisplayMediaRequestHandler(async (_request, callback) => {
@@ -1713,10 +2402,17 @@ function createMainWindow(): void {
     createPlatformView('csdn');
   }
   createDockView();
+  createCreatorPanelView();
 
   const notifyResize = () => {
     syncUiViewBounds();
     animateDockToState(currentDockState, true);
+    syncCreatorPanelGeometry(true);
+    if (activeNoteDrag && dragOverlayView && !dragOverlayView.webContents.isDestroyed() && mainWindow && !mainWindow.isDestroyed()) {
+      const c = mainWindow.getContentBounds();
+      dragOverlayView.setBounds({ x: 0, y: 0, width: Math.max(1, c.width), height: Math.max(1, c.height) });
+      refreshActiveNoteDragPosition();
+    }
     if (mainWindow && !mainWindow.isDestroyed() && uiView && !uiView.webContents.isDestroyed()) {
       uiView.webContents.send('window:resized', mainWindow.getContentBounds());
     }
@@ -1727,9 +2423,28 @@ function createMainWindow(): void {
     setImmediate(notifyResize);
   });
 
+  mainWindow.on('moved', () => {
+    syncCreatorPanelGeometry(true);
+  });
+
   mainWindow.on('blur', () => {
     setCtrlCameraMode(false);
     setShiftZoomMode(false);
+    if (activeNoteDrag) {
+      cancelNoteDragSession('window-blur');
+    }
+  });
+
+  mainWindow.on('minimize', () => {
+    if (activeNoteDrag) {
+      cancelNoteDragSession('window-blur');
+    }
+  });
+
+  mainWindow.on('hide', () => {
+    if (activeNoteDrag) {
+      cancelNoteDragSession('window-blur');
+    }
   });
 
   mainWindow.on('show', () => {
@@ -1763,6 +2478,11 @@ function createMainWindow(): void {
       clearTimeout(dockDelayTimer);
       dockDelayTimer = null;
     }
+    if (activeNoteDrag?.pollTimer) {
+      clearInterval(activeNoteDrag.pollTimer);
+    }
+    activeNoteDrag = null;
+    creatorPanelOpen = false;
     for (const rt of platforms.values()) {
       if (rt.pollTimer) clearInterval(rt.pollTimer);
     }
@@ -1770,6 +2490,9 @@ function createMainWindow(): void {
     canvasClipView = null;
     dockBackdropView = null;
     dockView = null;
+    creatorBackdropView = null;
+    creatorPanelView = null;
+    dragOverlayView = null;
     shieldView = null;
     uiView = null;
     mainWindow = null;

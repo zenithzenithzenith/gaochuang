@@ -1,6 +1,20 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  PROTOTYPE_TEST_NOTES,
+  type NoteDragCancelEvent,
+  type NoteDropResult,
+  type PrototypeStickyNote
+} from '../../shared/creator-prototype';
 import { extractMaterialFacts } from '../../shared/fact-check';
 import type { ImageAsset, ReleaseMaterial } from '../../shared/types';
+
+interface DragLogEntry {
+  id: string;
+  kind: 'canvas' | 'platform' | 'cancel';
+  summary: string;
+  payloadJson: string;
+  timestamp: string;
+}
 
 export type MaterialSection = 'note' | 'images';
 
@@ -32,6 +46,220 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
   onGenerateBoth
 }) => {
   const facts = useMemo(() => extractMaterialFacts(material.content), [material.content]);
+  const [draggingNoteId, setDraggingNoteId] = useState<string | null>(null);
+  const [dragLogs, setDragLogs] = useState<DragLogEntry[]>([]);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const dragSessionRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    started: boolean;
+    note: PrototypeStickyNote;
+  } | null>(null);
+
+  useEffect(() => {
+    const offDrop = window.gaoChuangApi.onNoteDropped((res: NoteDropResult) => {
+      dragSessionRef.current = null;
+      setDraggingNoteId(null);
+      const entry: DragLogEntry =
+        res.kind === 'platform-card'
+          ? {
+              id: `drop_${Date.now()}`,
+              kind: 'platform',
+              summary: `命中平台卡片 · ${res.noteTitle}`,
+              payloadJson: JSON.stringify(res.output),
+              timestamp: res.timestamp
+            }
+          : {
+              id: `drop_${Date.now()}`,
+              kind: 'canvas',
+              summary: `命中空白画布 · ${res.noteTitle}`,
+              payloadJson: JSON.stringify(res.output),
+              timestamp: res.timestamp
+            };
+      setDragLogs((prev) => [entry, ...prev].slice(0, 5));
+      setLiveAnnouncement(`${entry.summary}，输出 ${entry.payloadJson}`);
+    });
+
+    const offCancel = window.gaoChuangApi.onNoteDragCancelled((ev: NoteDragCancelEvent) => {
+      dragSessionRef.current = null;
+      setDraggingNoteId(null);
+      const entry: DragLogEntry = {
+        id: `cancel_${Date.now()}`,
+        kind: 'cancel',
+        summary: `已取消 (${ev.reason}) · ${ev.noteTitle}`,
+        payloadJson: JSON.stringify({ cancelled: true, reason: ev.reason }),
+        timestamp: ev.timestamp
+      };
+      setDragLogs((prev) => [entry, ...prev].slice(0, 5));
+      setLiveAnnouncement(`便签拖放已取消，原因 ${ev.reason}`);
+    });
+
+    return () => {
+      offDrop();
+      offCancel();
+    };
+  }, []);
+
+  const handleNotePointerDown = (e: React.PointerEvent<HTMLDivElement>, note: PrototypeStickyNote) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    dragSessionRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      started: false,
+      note
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Fallback gracefully if pointer capture unavailable
+    }
+  };
+
+  const handleNotePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+
+    const pointer = {
+      contentX: Math.round(e.clientX),
+      contentY: Math.round(e.clientY + 36)
+    };
+
+    if (e.buttons === 0) {
+      const wasStarted = session.started;
+      dragSessionRef.current = null;
+      setDraggingNoteId(null);
+      if (wasStarted) {
+        window.gaoChuangApi.endNoteDrag(pointer);
+      }
+      return;
+    }
+
+    if (!session.started) {
+      const dist = Math.hypot(e.clientX - session.startX, e.clientY - session.startY);
+      if (dist < 4) return;
+      session.started = true;
+      setDraggingNoteId(session.note.id);
+      window.gaoChuangApi.startNoteDrag({
+        noteId: session.note.id,
+        title: session.note.title,
+        kind: session.note.kind,
+        excerpt: session.note.excerpt,
+        accent: session.note.accent,
+        ...pointer
+      });
+      return;
+    }
+
+    window.gaoChuangApi.updateNoteDrag(pointer);
+  };
+
+  const handleNotePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    const wasStarted = session.started;
+    const pointer = {
+      contentX: Math.round(e.clientX),
+      contentY: Math.round(e.clientY + 36)
+    };
+    dragSessionRef.current = null;
+    setDraggingNoteId(null);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+    if (wasStarted) {
+      window.gaoChuangApi.endNoteDrag(pointer);
+    }
+  };
+
+  const handleNotePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    // Once handed off to main/dragOverlayView (session.started === true), Chromium may fire
+    // pointercancel on dockView when dragOverlayView mounts on top; let dragOverlayView and
+    // main-process Esc/blur/mouseup handlers own completion & cancellation instead of aborting prematurely.
+    if (!session.started) {
+      dragSessionRef.current = null;
+      setDraggingNoteId(null);
+    }
+  };
+
+  const handleNoteLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    // If left mouse button is still held down, dragOverlayView handles move/up seamlessly;
+    // only clear local ref if button was already released without pointerup.
+    if (e.buttons === 0) {
+      const wasStarted = session.started;
+      dragSessionRef.current = null;
+      setDraggingNoteId(null);
+      if (wasStarted) {
+        window.gaoChuangApi.endNoteDrag();
+      }
+    }
+  };
+
+  const stickyNotesTray = (
+    <section className="panel-card note-drag-tray" aria-label="测试素材便签跨视图拖放原型">
+      <div className="panel-title-row">
+        <h3 className="panel-title">素材便签（跨视图拖放原型）</h3>
+        <span className="badge">不写官方页</span>
+      </div>
+      <p className="hint-text">
+        按住任一便签向右拖到空白画布（输出画布坐标）或叠放最前的真实平台卡片（仅输出平台 ID）。支持 Esc、失焦与拖出窗口恢复。
+      </p>
+      <div className="sticky-note-list">
+        {PROTOTYPE_TEST_NOTES.map((note) => (
+          <div
+            key={note.id}
+            role="button"
+            tabIndex={0}
+            aria-label={`拖拽测试便签：${note.title}`}
+            className={`sticky-note-card accent-${note.accent} ${draggingNoteId === note.id ? 'is-dragging' : ''}`}
+            onPointerDown={(e) => handleNotePointerDown(e, note)}
+            onPointerMove={handleNotePointerMove}
+            onPointerUp={handleNotePointerUp}
+            onPointerCancel={handleNotePointerCancel}
+            onLostPointerCapture={handleNoteLostPointerCapture}
+          >
+            <div className="sticky-note-head">
+              <span className="sticky-note-title">{note.title}</span>
+              <span className="sticky-note-tag">
+                {note.kind === 'image' ? '截图' : note.kind === 'snippet' ? '命令' : '文本'}
+              </span>
+            </div>
+            <div className="sticky-note-excerpt">{note.excerpt}</div>
+          </div>
+        ))}
+      </div>
+
+      {dragLogs.length > 0 && (
+        <div className="drop-log-box" aria-label="最近拖放命中结果">
+          <div className="drop-log-head">
+            <span>最近命中输出</span>
+            <button type="button" className="btn btn-xs" onClick={() => setDragLogs([])}>
+              清空
+            </button>
+          </div>
+          {dragLogs.map((log) => (
+            <div key={log.id} className={`drop-log-row kind-${log.kind}`}>
+              <div className="drop-log-summary">{log.summary}</div>
+              <code className="drop-log-json">{log.payloadJson}</code>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="visually-hidden" aria-live="polite">
+        {liveAnnouncement}
+      </div>
+    </section>
+  );
 
   const moveImage = (index: number, delta: -1 | 1) => {
     const nextIdx = index + delta;
@@ -54,6 +282,7 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
   if (section === 'images') {
     return (
       <>
+        {stickyNotesTray}
         <section className="panel-card">
           <div className="panel-title-row">
             <h2 className="panel-title">配图素材（{material.images.length} / 9）</h2>
@@ -144,6 +373,7 @@ export const MaterialPanel: React.FC<MaterialPanelProps> = ({
 
   return (
     <>
+      {stickyNotesTray}
       <section className="panel-card">
         <div className="panel-title-row">
           <h2 className="panel-title">导入真实发布说明</h2>
