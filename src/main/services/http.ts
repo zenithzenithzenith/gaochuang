@@ -34,6 +34,7 @@ export async function requestJson(url: string, req: JsonRequest): Promise<unknow
         headers: req.headers,
         body: req.body === undefined ? undefined : JSON.stringify(req.body),
         redirect: 'manual',
+        credentials: 'omit',
         signal
       });
     } catch (error) {
@@ -68,16 +69,33 @@ async function readText(
   if (declared > MAX_RESPONSE_BYTES) {
     throw new ModelCallError('invalid_response');
   }
+  const body = response.body;
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    const text = await response.text();
-    if (text.length > MAX_RESPONSE_BYTES) {
-      throw new ModelCallError('invalid_response');
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new ModelCallError('invalid_response');
+      }
+      chunks.push(value);
     }
-    return text;
   } catch (error) {
     if (error instanceof ModelCallError) throw error;
     throw translateTransportError(error, userSignal, timeoutSignal);
   }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8').decode(bytes);
 }
 
 async function discard(response: Response): Promise<void> {

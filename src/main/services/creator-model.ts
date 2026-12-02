@@ -141,7 +141,7 @@ function buildUserPrompt(input: CreatorModelPlatformInput, withImages: boolean):
           ? { title: input.currentDraft.title, body: input.currentDraft.body, topics: input.currentDraft.topics }
           : null,
       ...(paragraphIndex !== null ? { paragraphIndex, targetParagraph: target ?? '' } : {}),
-      images: withImages ? input.selectedImageIds : [],
+      images: withImages ? [...effectiveImageIds(input)] : [],
       outputSchema
     },
     null,
@@ -149,9 +149,15 @@ function buildUserPrompt(input: CreatorModelPlatformInput, withImages: boolean):
   );
 }
 
+/** 仅保留既可用又被勾选的图片 id；选中素材 id 由可信主进程解析。 */
+function effectiveImageIds(input: CreatorModelPlatformInput): Set<string> {
+  const available = new Set(input.availableImageIds);
+  return new Set(input.selectedImageIds.filter((id) => available.has(id)));
+}
+
 function buildImages(input: CreatorModelPlatformInput, runtime: ConnectionRuntime): InlineImage[] {
   if (runtime.vision !== 'yes' || !input.images) return [];
-  const selected = new Set(input.selectedImageIds);
+  const selected = effectiveImageIds(input);
   return input.images
     .filter((img) => selected.has(img.id))
     .map((img) => ({ mimeType: img.mimeType, base64: img.base64 }));
