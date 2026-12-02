@@ -1,0 +1,8 @@
+{
+  "_fixtureNote": "离线夹具配置：apiKey 为空且 mode 固定为 structured-local，任何测试都不会请求真实模型。",
+  "mode": "structured-local",
+  "provider": "openai-compatible",
+  "baseUrl": "https://api.example.invalid/v1",
+  "apiKey": "",
+  "model": "fixture-offline-model"
+}
