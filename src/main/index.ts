@@ -377,11 +377,11 @@ function applyDockGlassSurface(state: DockState): void {
     if (state === 'hidden') {
       dockBackdropView.setVisible(false);
     } else if (state === 'pill') {
-      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(24, 24, 26, 0.22)' : 'rgba(255, 255, 255, 0.28)');
+      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(24, 24, 26, 0.22)' : 'rgba(238, 241, 246, 0.20)');
       dockBackdropView.setBackgroundBlur(22);
       dockBackdropView.setVisible(true);
     } else {
-      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(20, 20, 22, 0.24)' : 'rgba(255, 255, 255, 0.34)');
+      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(20, 20, 22, 0.24)' : 'rgba(226, 234, 244, 0.24)');
       dockBackdropView.setBackgroundBlur(24);
       dockBackdropView.setVisible(true);
     }
@@ -1590,8 +1590,8 @@ function applyWindowTheme(theme: ThemeMode): void {
     mainWindow.setBackgroundColor(theme === 'dark' ? '#121212' : '#F4F6F9');
     try {
       mainWindow.setTitleBarOverlay({
-        color: theme === 'dark' ? '#000000' : '#F6F8FB',
-        symbolColor: theme === 'dark' ? '#E5E5E7' : '#334155',
+        color: theme === 'dark' ? '#000000' : '#00000000',
+        symbolColor: theme === 'dark' ? '#E5E5E7' : '#152947',
         height: 36
       });
     } catch {
@@ -1605,7 +1605,7 @@ function createDockView(): WebContentsView {
   // Initialize dockBackdropView's blur layer BEFORE adding dockView so dockView always composites cleanly on top
   dockBackdropView = new View();
   try {
-    dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(24, 24, 26, 0.22)' : 'rgba(255, 255, 255, 0.28)');
+    dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(24, 24, 26, 0.22)' : 'rgba(238, 241, 246, 0.20)');
     dockBackdropView.setBackgroundBlur(22);
     dockBackdropView.setBorderRadius(16);
   } catch {
@@ -1653,8 +1653,8 @@ function createMainWindow(): void {
     title: '稿窗',
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: currentTheme === 'dark' ? '#000000' : '#F6F8FB',
-      symbolColor: currentTheme === 'dark' ? '#E5E5E7' : '#334155',
+      color: currentTheme === 'dark' ? '#000000' : '#00000000',
+      symbolColor: currentTheme === 'dark' ? '#E5E5E7' : '#152947',
       height: 36
     }
   });
