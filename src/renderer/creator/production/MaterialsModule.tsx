@@ -1,0 +1,449 @@
+import { useMemo, useState } from 'react';
+import type { DragEvent } from 'react';
+import { CreatorIcon } from '../Icon';
+import type {
+  MaterialsModuleProps,
+  NoteDragStartEvent,
+  NoteDraftInput,
+  WorkbenchNote,
+  WorkbenchNoteKind,
+  WorkbenchNoteTone
+} from './types';
+import { NOTE_DRAG_MIME } from './types';
+import './production.css';
+
+type NoteFilter = 'all' | WorkbenchNoteKind;
+
+interface NoteFormState {
+  id: string | null;
+  kind: WorkbenchNoteKind;
+  title: string;
+  content: string;
+  href: string;
+  meta: string;
+  tone: WorkbenchNoteTone;
+}
+
+const FILTERS: Array<{ id: NoteFilter; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'text', label: '文字' },
+  { id: 'link', label: '链接' },
+  { id: 'image', label: '图片' },
+  { id: 'video', label: '视频' }
+];
+
+const TONES: WorkbenchNoteTone[] = ['amber', 'blue', 'mint', 'rose', 'violet'];
+
+function emptyForm(tone: WorkbenchNoteTone): NoteFormState {
+  return {
+    id: null,
+    kind: 'text',
+    title: '',
+    content: '',
+    href: '',
+    meta: '',
+    tone
+  };
+}
+
+function noteIcon(kind: WorkbenchNoteKind) {
+  if (kind === 'link') return 'link' as const;
+  if (kind === 'image') return 'image' as const;
+  if (kind === 'video') return 'video' as const;
+  return 'text' as const;
+}
+
+function placementLabel(note: WorkbenchNote): string {
+  if (note.placement.kind === 'tray') return '左侧素材托盘';
+  if (note.placement.kind === 'canvas') {
+    return `画布落点 ${Math.round(note.placement.x)}, ${Math.round(note.placement.y)}`;
+  }
+  return `绑定在 ${note.placement.platformId}`;
+}
+
+export const MaterialsModule = ({
+  notes,
+  platforms,
+  selectedPlatformId,
+  onSelectTargetPlatform,
+  onCreateNote,
+  onUpdateNote,
+  onDeleteNote,
+  onToggleBinding,
+  onNoteDragStart,
+  onOpenEditor
+}: MaterialsModuleProps) => {
+  const [filter, setFilter] = useState<NoteFilter>('all');
+  const [form, setForm] = useState<NoteFormState | null>(null);
+  const [formError, setFormError] = useState('');
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+
+  const filtered = useMemo(
+    () => (filter === 'all' ? notes : notes.filter((note) => note.kind === filter)),
+    [filter, notes]
+  );
+
+  const openCreateForm = () => {
+    setForm(emptyForm(TONES[notes.length % TONES.length]));
+    setFormError('');
+  };
+
+  const openEditForm = (note: WorkbenchNote) => {
+    setForm({
+      id: note.id,
+      kind: note.kind,
+      title: note.title,
+      content: note.content,
+      href: note.href ?? '',
+      meta: note.meta ?? '',
+      tone: note.tone
+    });
+    setFormError('');
+  };
+
+  const submitForm = () => {
+    if (!form) return;
+    if (!form.title.trim()) {
+      setFormError('请先填写便签标题。');
+      return;
+    }
+    if (form.kind === 'link' && !form.href.trim()) {
+      setFormError('链接便签需要填写 URL。');
+      return;
+    }
+    const input: NoteDraftInput = {
+      kind: form.kind,
+      title: form.title.trim(),
+      content: form.content.trim(),
+      href: form.href.trim() || null,
+      meta: form.meta.trim() || undefined,
+      tone: form.tone
+    };
+    if (form.id) {
+      onUpdateNote(form.id, input);
+    } else {
+      onCreateNote(input);
+    }
+    setForm(null);
+    setFormError('');
+  };
+
+  const handleDragStart = (event: DragEvent<HTMLElement>, note: WorkbenchNote) => {
+    const payload = JSON.stringify({
+      noteId: note.id,
+      title: note.title,
+      kind: note.kind,
+      boundPlatformIds: note.boundPlatformIds
+    });
+    event.dataTransfer.setData(NOTE_DRAG_MIME, payload);
+    event.dataTransfer.setData('text/plain', note.title);
+    event.dataTransfer.effectAllowed = 'copy';
+    setDraggingId(note.id);
+    const dragEvent: NoteDragStartEvent = {
+      noteId: note.id,
+      kind: note.kind,
+      title: note.title,
+      pointer: { x: event.clientX, y: event.clientY },
+      placement: note.placement,
+      boundPlatformIds: note.boundPlatformIds,
+      transport: 'drag-event'
+    };
+    onNoteDragStart(dragEvent);
+  };
+
+  return (
+    <div className="ct-materials">
+      <div className="ct-materials-heading">
+        <div>
+          <span className="ct-eyebrow">正式入口 · 素材</span>
+          <h2>图文、链接和视频便签</h2>
+          <p>
+            拖放起点只发事件，真实跨视图拖拽由宿主接入；键盘用户可先选目标平台，再按 Enter 或 Space 绑定。
+          </p>
+        </div>
+        <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" onClick={openCreateForm}>
+          <CreatorIcon name="plus" size={14} />
+          新建便签
+        </button>
+      </div>
+
+      <div className="ct-material-target" role="group" aria-label="键盘绑定目标平台">
+        <span className="ct-composer-label">键盘绑定到</span>
+        <button
+          type="button"
+          className={selectedPlatformId === null ? 'is-active' : ''}
+          aria-pressed={selectedPlatformId === null}
+          onClick={() => onSelectTargetPlatform(null)}
+        >
+          不指定
+        </button>
+        {platforms.map((platform) => (
+          <button
+            key={platform.platform}
+            type="button"
+            className={selectedPlatformId === platform.platform ? 'is-active' : ''}
+            aria-pressed={selectedPlatformId === platform.platform}
+            onClick={() => onSelectTargetPlatform(platform.platform)}
+          >
+            <span className={`ct-dot platform-${platform.platform}`} />
+            {platform.displayName}
+            {platform.collapsed ? ' · 已折叠' : ''}
+          </button>
+        ))}
+        {platforms.length === 0 && <span className="ct-inline-muted">工作区尚未打开平台。</span>}
+      </div>
+
+      <div className="ct-material-toolbar">
+        <div className="ct-material-filters" role="group" aria-label="素材类型筛选">
+          {FILTERS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={filter === item.id ? 'is-active' : ''}
+              aria-pressed={filter === item.id}
+              onClick={() => setFilter(item.id)}
+            >
+              {item.label}
+              <small>
+                {item.id === 'all' ? notes.length : notes.filter((note) => note.kind === item.id).length}
+              </small>
+            </button>
+          ))}
+        </div>
+        <span className="ct-inline-muted">
+          {filtered.length} 张便签 · 拖动卡片可发起宿主拖拽
+        </span>
+      </div>
+
+      {form && (
+        <section className="ct-note-form" aria-label={form.id ? '编辑素材便签' : '新建素材便签'}>
+          <header className="ct-note-form-head">
+            <div>
+              <strong>{form.id ? '编辑素材便签' : '新建素材便签'}</strong>
+              <span>链接填 URL，图片/视频可填尺寸或时长说明。</span>
+            </div>
+            <button
+              type="button"
+              className="ct-icon-btn"
+              aria-label="关闭便签表单"
+              onClick={() => setForm(null)}
+            >
+              <CreatorIcon name="close" size={15} />
+            </button>
+          </header>
+
+          <div className="ct-note-form-grid">
+            <label className="ct-field">
+              <span className="ct-field-label">类型</span>
+              <select
+                className="ct-input"
+                value={form.kind}
+                onChange={(event) =>
+                  setForm((previous) =>
+                    previous ? { ...previous, kind: event.target.value as WorkbenchNoteKind } : previous
+                  )
+                }
+              >
+                <option value="text">文字</option>
+                <option value="link">链接</option>
+                <option value="image">图片</option>
+                <option value="video">视频</option>
+              </select>
+            </label>
+
+            <label className="ct-field">
+              <span className="ct-field-label">标题</span>
+              <input
+                className="ct-input"
+                value={form.title}
+                placeholder="例如：开场钩子 / 官方草稿说明"
+                onChange={(event) =>
+                  setForm((previous) => (previous ? { ...previous, title: event.target.value } : previous))
+                }
+              />
+            </label>
+          </div>
+
+          {form.kind === 'link' && (
+            <label className="ct-field">
+              <span className="ct-field-label">URL</span>
+              <input
+                className="ct-input"
+                value={form.href}
+                placeholder="https://…"
+                onChange={(event) =>
+                  setForm((previous) => (previous ? { ...previous, href: event.target.value } : previous))
+                }
+              />
+            </label>
+          )}
+
+          <label className="ct-field">
+            <span className="ct-field-label">{form.kind === 'text' ? '正文' : '说明 / 摘要'}</span>
+            <textarea
+              className="ct-textarea"
+              rows={3}
+              value={form.content}
+              onChange={(event) =>
+                setForm((previous) => (previous ? { ...previous, content: event.target.value } : previous))
+              }
+            />
+          </label>
+
+          <label className="ct-field">
+            <span className="ct-field-label">附注（尺寸 / 时长 / 文件信息）</span>
+            <input
+              className="ct-input"
+              value={form.meta}
+              placeholder="例如：1440 × 900 · 截图"
+              onChange={(event) =>
+                setForm((previous) => (previous ? { ...previous, meta: event.target.value } : previous))
+              }
+            />
+          </label>
+
+          {formError && <div className="ct-field-error">{formError}</div>}
+
+          <footer className="ct-note-form-foot">
+            <button type="button" className="ct-btn ct-btn-ghost ct-btn-sm" onClick={() => setForm(null)}>
+              取消
+            </button>
+            <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" onClick={submitForm}>
+              <CreatorIcon name="check" size={14} />
+              {form.id ? '保存修改' : '添加便签'}
+            </button>
+          </footer>
+        </section>
+      )}
+
+      {filtered.length === 0 ? (
+        <div className="ct-empty-panel">
+          <span className="ct-empty-icon">
+            <CreatorIcon name="image" size={28} />
+          </span>
+          <h3>这个筛选下还没有便签</h3>
+          <p>新建一条图文、链接或视频便签，再用拖放或键盘绑定到平台。</p>
+          <button type="button" className="ct-btn ct-btn-primary" onClick={openCreateForm}>
+            <CreatorIcon name="plus" size={15} />
+            新建便签
+          </button>
+        </div>
+      ) : (
+        <div className="ct-material-grid">
+          {filtered.map((note) => {
+            const bound = note.boundPlatformIds.length > 0;
+            return (
+              <article
+                key={note.id}
+                className={`ct-note ct-material-card tone-${note.tone} kind-${note.kind} ${
+                  bound ? 'is-bound' : ''
+                } ${draggingId === note.id ? 'is-dragging' : ''}`}
+                draggable
+                tabIndex={0}
+                role="group"
+                aria-label={`${note.title}。${selectedPlatformId ? '按 Enter 或空格切换绑定' : '先在顶部选择键盘绑定目标平台'}`}
+                onDragStart={(event) => handleDragStart(event, note)}
+                onDragEnd={() => setDraggingId(null)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  if (event.nativeEvent.isComposing) return;
+                  if (!selectedPlatformId) return;
+                  event.preventDefault();
+                  onToggleBinding(note.id, selectedPlatformId);
+                }}
+              >
+                <span className="ct-note-pin" aria-hidden="true" />
+                <span className="ct-note-head">
+                  <span className="ct-note-kind">
+                    <CreatorIcon name={noteIcon(note.kind)} size={14} />
+                    <span>{note.meta || FILTERS.find((item) => item.id === note.kind)?.label}</span>
+                  </span>
+                  <span className="ct-material-drag" title="拖动发起宿主拖拽">
+                    <CreatorIcon name="attach" size={12} />
+                    拖动
+                  </span>
+                </span>
+
+                {note.kind === 'image' && (
+                  <span className="ct-note-media" aria-hidden="true">
+                    <span className="ct-note-media-glow" />
+                    <span className="ct-note-media-badge">IMG</span>
+                    <span className="ct-note-media-label">素材图片</span>
+                  </span>
+                )}
+                {note.kind === 'video' && (
+                  <span className="ct-note-media is-video" aria-hidden="true">
+                    <span className="ct-note-media-glow" />
+                    <span className="ct-note-play">
+                      <CreatorIcon name="play" size={22} />
+                    </span>
+                    <span className="ct-note-media-badge">MP4</span>
+                  </span>
+                )}
+
+                <span className="ct-note-title">{note.title}</span>
+                {note.content && <span className="ct-note-body">{note.content}</span>}
+                {note.kind === 'link' && note.href && (
+                  <span className="ct-note-link" title={note.href}>
+                    <CreatorIcon name="link" size={13} />
+                    <span>{note.href.replace(/^https?:\/\//, '')}</span>
+                  </span>
+                )}
+
+                <span className="ct-material-placement">{placementLabel(note)}</span>
+
+                <div className="ct-material-bind">
+                  {platforms.map((platform) => {
+                    const active = note.boundPlatformIds.includes(platform.platform);
+                    return (
+                      <button
+                        key={platform.platform}
+                        type="button"
+                        className={active ? 'is-bound' : ''}
+                        aria-pressed={active}
+                        onClick={() => onToggleBinding(note.id, platform.platform)}
+                      >
+                        <span className={`ct-dot platform-${platform.platform}`} />
+                        {platform.displayName}
+                        <CreatorIcon name={active ? 'check' : 'plus'} size={11} />
+                      </button>
+                    );
+                  })}
+                  {platforms.length === 0 && <span className="ct-inline-muted">暂无平台可绑定</span>}
+                </div>
+
+                <div className="ct-material-actions">
+                  <button type="button" className="ct-text-btn" onClick={() => openEditForm(note)}>
+                    编辑
+                  </button>
+                  <button type="button" className="ct-text-btn" onClick={() => onDeleteNote(note.id)}>
+                    删除
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {platforms.length > 0 && onOpenEditor && (
+        <div className="ct-notice">
+          <CreatorIcon name="editor" size={16} />
+          <span>绑定后的便签会出现在对应平台的编辑卡片里，可随时解绑。</span>
+          <button
+            type="button"
+            className="ct-text-btn"
+            onClick={() => onOpenEditor(platforms[0].platform)}
+          >
+            去编辑
+            <CreatorIcon name="arrow" size={13} />
+          </button>
+        </div>
+      )}
+
+      <span className="visually-hidden" aria-live="polite">
+        {draggingId ? '已开始拖动便签' : ''}
+      </span>
+    </div>
+  );
+};
