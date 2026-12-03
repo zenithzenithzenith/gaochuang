@@ -11,6 +11,7 @@ import type {
 } from './types';
 import { NOTE_DRAG_MIME } from './types';
 import './production.css';
+import './materials-theme.css';
 
 type NoteFilter = 'all' | WorkbenchNoteKind;
 
@@ -157,14 +158,8 @@ export const MaterialsModule = ({
 
   return (
     <div className="ct-materials">
-      <div className="ct-materials-heading">
-        <div>
-          <span className="ct-eyebrow">正式入口 · 素材</span>
-          <h2>图文、链接和视频便签</h2>
-          <p>
-            拖放起点只发事件，真实跨视图拖拽由宿主接入；键盘用户可先选目标平台，再按 Enter 或 Space 绑定。
-          </p>
-        </div>
+      <div className="ct-material-topbar">
+        <span className="ct-material-count">{filtered.length} 张便签</span>
         <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" onClick={openCreateForm}>
           <CreatorIcon name="plus" size={14} />
           新建便签
@@ -214,9 +209,6 @@ export const MaterialsModule = ({
             </button>
           ))}
         </div>
-        <span className="ct-inline-muted">
-          {filtered.length} 张便签 · 拖动卡片可发起宿主拖拽
-        </span>
       </div>
 
       {form && (
@@ -224,7 +216,6 @@ export const MaterialsModule = ({
           <header className="ct-note-form-head">
             <div>
               <strong>{form.id ? '编辑素材便签' : '新建素材便签'}</strong>
-              <span>链接填 URL，图片/视频可填尺寸或时长说明。</span>
             </div>
             <button
               type="button"
@@ -295,7 +286,7 @@ export const MaterialsModule = ({
           </label>
 
           <label className="ct-field">
-            <span className="ct-field-label">附注（尺寸 / 时长 / 文件信息）</span>
+            <span className="ct-field-label">附注</span>
             <input
               className="ct-input"
               value={form.meta}
@@ -462,9 +453,7 @@ export const MaterialsModule = ({
       )}
 
       {platforms.length > 0 && onOpenEditor && (
-        <div className="ct-notice">
-          <CreatorIcon name="editor" size={16} />
-          <span>绑定后的便签会出现在对应平台的编辑卡片里，可随时解绑。</span>
+        <div className="ct-material-footer">
           <button
             type="button"
             className="ct-text-btn"

@@ -1,0 +1,667 @@
+/* 模型配置 · 524px 原生停靠栏重塑。全部规则限定在 .creator-native-dock 下，只使用 --gc-* / 语义状态令牌。 */
+
+.creator-root.creator-native-dock .ct-models {
+  gap: 10px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.creator-root.creator-native-dock .ct-models,
+.creator-root.creator-native-dock .ct-models * {
+  box-sizing: border-box;
+}
+
+/* 顶行：分段模式 + 添加连接；右侧预留 38px 避让外层 < 收起按钮 */
+.creator-root.creator-native-dock .ct-models .ct-models-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding-right: 38px;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 999px;
+  background: var(--gc-segment-track);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-mode-switch button {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-mode-switch button:hover:not(:disabled):not(.is-active) {
+  background: color-mix(in oklab, var(--gc-segment-thumb) 55%, transparent);
+  color: var(--text-primary);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-mode-switch button.is-active {
+  background: var(--gc-segment-thumb);
+  box-shadow: var(--gc-segment-shadow);
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-mode-switch button:focus-visible,
+.creator-root.creator-native-dock .ct-models .ct-model-actions .ct-btn:focus-visible,
+.creator-root.creator-native-dock .ct-models .ct-text-btn:focus-visible,
+.creator-root.creator-native-dock .ct-models .ct-icon-btn:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 1px;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-topbar-add {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* 状态行：一行轻量摘要，替代三块 KPI 卡 */
+.creator-root.creator-native-dock .ct-models .ct-model-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 0 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-summary strong {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+/* 语义提醒条 */
+.creator-root.creator-native-dock .ct-models .ct-models-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-notice {
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-notice.is-warn {
+  background: color-mix(in oklab, var(--status-warn-bg) 82%, transparent);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-notice svg {
+  margin-top: 0;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-empty-panel {
+  min-height: 0;
+  padding: 26px 18px;
+  border: 1px dashed var(--gc-card-border-strong);
+  border-radius: 16px;
+  background: var(--gc-card-bg);
+  box-shadow: inset 0 1px 0 var(--gc-card-highlight);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-empty-panel p {
+  max-width: 340px;
+  font-size: 11.5px;
+}
+
+/* 连接列表：卡片流，取代 4 列网格 */
+.creator-root.creator-native-dock .ct-models .ct-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 11px 12px 10px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 16px;
+  background: var(--gc-card-bg);
+  box-shadow: inset 0 1px 0 var(--gc-card-highlight), var(--gc-card-shadow);
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-row:hover {
+  background: var(--gc-card-bg-hover);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-row.is-active {
+  border-color: var(--gc-accent-border);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--gc-accent) 26%, transparent),
+    inset 0 1px 0 var(--gc-card-highlight),
+    var(--gc-card-shadow);
+}
+
+/* 上段：单选圆点 + 名称 + 徽章 */
+.creator-root.creator-native-dock .ct-models .ct-model-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-radio {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-radio input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-dot {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--gc-card-border-strong);
+  border-radius: 50%;
+  background: var(--gc-well-bg);
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-dot::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gc-accent);
+  transform: scale(0);
+  transition: transform 160ms ease;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-radio:hover .ct-model-dot {
+  border-color: var(--gc-accent-border);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-radio input:checked + .ct-model-dot {
+  border-color: var(--gc-accent);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-radio input:checked + .ct-model-dot::after {
+  transform: scale(1);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-radio input:focus-visible + .ct-model-dot {
+  box-shadow: 0 0 0 3px var(--gc-focus-ring);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-name {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-row-head .ct-soft-pill,
+.creator-root.creator-native-dock .ct-models .ct-model-row-head .ct-status-pill {
+  padding: 2px 7px;
+  font-size: 10px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+/* 中段：等宽模型胶囊 + 截断端点 + Key/视觉 */
+.creator-root.creator-native-dock .ct-models .ct-model-row-body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-id {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 999px;
+  background: var(--gc-pill-bg);
+  color: var(--text-primary);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-endpoint {
+  flex: 1 1 110px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-facts {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-key-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-key-state.is-ok {
+  background: color-mix(in oklab, var(--status-ok) 14%, transparent);
+  color: var(--status-ok-text);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-key-state.is-warn {
+  background: color-mix(in oklab, var(--status-warn) 16%, transparent);
+  color: var(--status-warn-text);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-vision {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+/* 下段：左侧最近测试，右侧操作 */
+.creator-root.creator-native-dock .ct-models .ct-model-row-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--gc-card-border);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-test-result {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-test-result.is-ok {
+  color: var(--status-ok-text);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-test-result.is-err {
+  color: var(--status-err-text);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-actions .ct-btn {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-actions .ct-btn-soft {
+  border: 1px solid var(--gc-accent-border);
+  background: var(--gc-accent-soft);
+  color: var(--gc-accent);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-actions .ct-btn-soft:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--gc-accent-soft) 68%, var(--gc-accent-border));
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-actions .ct-btn-ghost:hover:not(:disabled) {
+  background: var(--gc-card-bg-hover);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-text-btn {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-text-btn:hover:not(:disabled) {
+  background: var(--gc-pill-bg-hover);
+  color: var(--text-primary);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-text-btn.is-danger {
+  color: var(--status-err-text);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-delete-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--status-err-bg) 70%, transparent);
+}
+
+/* 表单卡片 */
+.creator-root.creator-native-dock .ct-models .ct-model-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 18px;
+  background: var(--gc-card-bg);
+  box-shadow: inset 0 1px 0 var(--gc-card-highlight), var(--gc-card-shadow);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-field-full {
+  grid-column: 1 / -1;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-char-count {
+  color: var(--text-muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--gc-well-border);
+  border-radius: 10px;
+  background-color: var(--gc-well-bg);
+  color: var(--text-primary);
+  font-size: 12px;
+  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-input:hover:not(:disabled) {
+  border-color: var(--gc-card-border-strong);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-input:focus {
+  outline: none;
+  border-color: var(--gc-accent-border);
+  background-color: var(--gc-well-bg-focus);
+  box-shadow: 0 0 0 3px var(--gc-focus-ring);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-input::placeholder {
+  color: var(--text-muted);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form select.ct-input {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 26px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+  background-position: calc(100% - 13px) 50%, calc(100% - 9px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form select option {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-field-action {
+  justify-content: flex-end;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-key-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-key-row .ct-input {
+  flex: 1 1 auto;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-key-row > .ct-btn,
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-key-row > .ct-text-btn {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-discover {
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--gc-accent-border);
+  border-radius: 999px;
+  background: var(--gc-accent-soft);
+  color: var(--gc-accent);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 160ms ease;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-discover:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--gc-accent-soft) 68%, var(--gc-accent-border));
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-discover:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-field-warning {
+  color: var(--status-warn-text);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form .ct-notice {
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--gc-card-border);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form-foot .ct-btn {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form-foot .ct-btn-soft {
+  border: 1px solid var(--gc-accent-border);
+  background: var(--gc-accent-soft);
+  color: var(--gc-accent);
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form-foot .ct-btn-soft:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--gc-accent-soft) 68%, var(--gc-accent-border));
+}
+
+.creator-root.creator-native-dock .ct-models .ct-model-form-foot .ct-btn-ghost:hover:not(:disabled) {
+  background: var(--gc-card-bg-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .creator-root.creator-native-dock .ct-models *,
+  .creator-root.creator-native-dock .ct-models *::after {
+    transition: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .creator-root.creator-native-dock .ct-models .ct-mode-switch,
+  .creator-root.creator-native-dock .ct-models .ct-model-row,
+  .creator-root.creator-native-dock .ct-models .ct-model-form,
+  .creator-root.creator-native-dock .ct-models .ct-model-form .ct-input,
+  .creator-root.creator-native-dock .ct-models .ct-model-id,
+  .creator-root.creator-native-dock .ct-models .ct-model-discover,
+  .creator-root.creator-native-dock .ct-models .ct-model-actions .ct-btn-soft,
+  .creator-root.creator-native-dock .ct-models .ct-model-form-foot .ct-btn-soft {
+    border: 1px solid ButtonBorder;
+    box-shadow: none;
+  }
+
+  .creator-root.creator-native-dock .ct-models .ct-model-row.is-active {
+    border: 2px solid Highlight;
+  }
+
+  .creator-root.creator-native-dock .ct-models .ct-mode-switch button.is-active {
+    outline: 2px solid Highlight;
+    box-shadow: none;
+  }
+
+  .creator-root.creator-native-dock .ct-models .ct-model-dot {
+    border: 1.5px solid CanvasText;
+  }
+
+  .creator-root.creator-native-dock .ct-models .ct-model-dot::after {
+    background: Highlight;
+  }
+}

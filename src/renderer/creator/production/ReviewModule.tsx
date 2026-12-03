@@ -3,7 +3,7 @@ import { CreatorIcon } from '../Icon';
 import { diffTextLines, summarizeDiff } from './diff';
 import type { ReviewModuleProps, WorkspacePlatformCard } from './types';
 import type { DraftRevision, PlatformDraft, PlatformId } from '../../../shared/types';
-import './production.css';
+import './review-theme.css';
 
 const PAGE_STATE_LABEL: Record<WorkspacePlatformCard['pageState'], string> = {
   loading: '页面加载中',
@@ -33,6 +33,11 @@ function platformScope(revision: DraftRevision): string {
 function revisionDraftFor(revision: DraftRevision | null, platformId: PlatformId | null): PlatformDraft | null {
   if (!revision || !platformId) return null;
   return revision[platformId];
+}
+
+function noteIcon(kind: string): 'link' | 'image' | 'video' | 'text' {
+  if (kind === 'link' || kind === 'image' || kind === 'video') return kind;
+  return 'text';
 }
 
 export const ReviewModule = ({
@@ -80,219 +85,188 @@ export const ReviewModule = ({
 
   return (
     <div className="ct-review">
-      <div className="ct-review-heading">
-        <div>
-          <span className="ct-eyebrow">正式入口 · 核对与版本</span>
-          <h2>来源、按平台历史与正文差异</h2>
-          <p>每条快照同时保存两个平台的稿件；恢复动作会由宿主先写入一份当前快照。</p>
-        </div>
-        <span className="ct-status-pill is-muted">
-          <span className="ct-status-dot" aria-hidden="true" />
-          {platforms.length === 0 ? '等待平台' : `${history.length} 个平台快照`}
-        </span>
-      </div>
-
       {platforms.length === 0 ? (
-        <div className="ct-empty-panel">
+        <div className="ct-empty-panel ct-review-empty-panel">
           <span className="ct-empty-icon">
             <CreatorIcon name="versions" size={28} />
           </span>
           <h3>没有可核对的平台</h3>
-          <p>工作区打开平台后，这里会自动按平台拆出历史、来源和差异。</p>
+          <p>工作区打开平台后，这里会按平台显示历史与差异。</p>
         </div>
       ) : (
         <>
-          <div className="ct-review-tabs" role="tablist" aria-label="按平台查看历史">
-            {platforms.map((platform) => (
-              <button
-                key={platform.platform}
-                type="button"
-                role="tab"
-                aria-selected={platform.platform === platformId}
-                className={platform.platform === platformId ? 'is-active' : ''}
-                onClick={() => onSelectPlatform(platform.platform)}
-              >
-                <span className={`ct-dot platform-${platform.platform}`} />
-                {platform.displayName}
-                <small>{PAGE_STATE_LABEL[platform.pageState]}</small>
-              </button>
-            ))}
-          </div>
-
-          <div className="ct-review-layout">
-            <aside className="ct-review-panel ct-source-panel" aria-label="稿件来源">
-              <header className="ct-panel-head">
-                <div>
-                  <h3>当前来源</h3>
-                  <p>{activePlatform?.displayName} 的稿件从哪里来。</p>
-                </div>
-              </header>
-
-              <div className="ct-source-card">
-                <span className="ct-eyebrow">当前稿</span>
-                <strong>{sourceLabel(currentDraft)}</strong>
-                <span>更新于 {formatTime(currentDraft?.updatedAt)}</span>
-                <span>
-                  {currentDraft ? `${Array.from(currentDraft.body).length} 字 · ${currentDraft.topics.length} 个话题` : '尚无稿件'}
-                </span>
-              </div>
-
-              <div className="ct-source-card">
-                <span className="ct-eyebrow">对比快照</span>
-                <strong>{activeRevision ? activeRevision.reason : '暂无快照'}</strong>
-                <span>{activeRevision ? formatTime(activeRevision.createdAt) : '—'}</span>
-                <span>{activeRevision ? platformScope(activeRevision) : '生成或保存后会出现在这里'}</span>
-              </div>
-
-              <div className="ct-source-notes">
-                <span className="ct-field-label">关联素材（{boundNotes.length}）</span>
-                <div className="ct-source-note-list">
-                  {boundNotes.length === 0 && <span className="ct-inline-muted">没有绑定素材。</span>}
-                  {boundNotes.map((note) => (
-                    <span key={note.id} className="ct-result-chip is-muted">
-                      <CreatorIcon
-                        name={
-                          note.kind === 'link'
-                            ? 'link'
-                            : note.kind === 'image'
-                              ? 'image'
-                              : note.kind === 'video'
-                                ? 'video'
-                                : 'text'
-                        }
-                        size={12}
-                      />
-                      {note.title}
-                    </span>
-                  ))}
-                </div>
-              </div>
-
+          <div className="ct-review-topbar">
+            <div className="ct-review-segment" role="tablist" aria-label="按平台查看历史">
+              {platforms.map((platform) => {
+                const active = platform.platform === platformId;
+                return (
+                  <button
+                    key={platform.platform}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`ct-review-seg${active ? ' is-active' : ''}`}
+                    onClick={() => onSelectPlatform(platform.platform)}
+                  >
+                    <span className={`ct-dot platform-${platform.platform}`} aria-hidden="true" />
+                    <span className="ct-review-seg-name">{platform.displayName}</span>
+                    <small className="ct-review-seg-state">{PAGE_STATE_LABEL[platform.pageState]}</small>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="ct-review-actions">
+              <span className="ct-review-count">{history.length} 个快照</span>
               {onOpenEditor && platformId && (
-                <button type="button" className="ct-btn ct-btn-soft ct-btn-sm" onClick={() => onOpenEditor(platformId)}>
-                  <CreatorIcon name="editor" size={14} />
+                <button
+                  type="button"
+                  className="ct-quicklink-btn ct-review-back"
+                  onClick={() => onOpenEditor(platformId)}
+                >
+                  <CreatorIcon name="editor" size={13} />
                   回到编辑
                 </button>
               )}
-            </aside>
-
-            <section className="ct-review-panel ct-diff-panel" aria-label="正文差异">
-              <header className="ct-panel-head">
-                <div>
-                  <h3>正文差异</h3>
-                  <p>
-                    {activeRevision
-                      ? `对比「${activeRevision.reason}」与当前稿`
-                      : '选择一条历史快照查看差异'}
-                  </p>
-                </div>
-                <span className="ct-count-badge">
-                  +{diffSummary.added} / -{diffSummary.removed}
-                </span>
-              </header>
-
-              {activeRevision && currentDraft ? (
-                <>
-                  <div className={`ct-diff-title ${titleChanged ? 'is-changed' : ''}`}>
-                    <div>
-                      <span>快照标题</span>
-                      <p>{activeRevisionDraft?.title || '（无标题）'}</p>
-                    </div>
-                    <div>
-                      <span>当前标题</span>
-                      <p>{currentDraft.title || '（无标题）'}</p>
-                    </div>
-                  </div>
-
-                  {diffSummary.added === 0 && diffSummary.removed === 0 ? (
-                    <div className="ct-notice is-ok">
-                      <CreatorIcon name="check" size={16} />
-                      <span>正文与该快照一致。</span>
-                    </div>
-                  ) : (
-                    <div className="ct-diff" role="region" aria-label="正文行级差异">
-                      {diffLines.map((line, index) => (
-                        <div key={`${line.kind}-${index}`} className={`ct-diff-line is-${line.kind}`}>
-                          <span className="ct-diff-sign" aria-hidden="true">
-                            {line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' '}
-                          </span>
-                          <span className="ct-diff-text">{line.text || ' '}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="ct-mini-empty">
-                  <CreatorIcon name="versions" size={22} />
-                  <span>还没有可对比的快照或当前稿。</span>
-                </div>
-              )}
-            </section>
+            </div>
           </div>
 
-          <section className="ct-review-panel ct-history-panel" aria-label="平台版本历史">
-            <header className="ct-panel-head">
-              <div>
-                <h3>{activePlatform?.displayName} 的历史</h3>
-                <p>只显示包含该平台的快照；恢复整条快照时两个平台一起回退。</p>
+          <section className="ct-review-card ct-review-source" aria-label="稿件来源">
+            <div className="ct-review-stats">
+              <div className="ct-review-stat">
+                <span className="ct-review-stat-label">当前稿</span>
+                <strong>{sourceLabel(currentDraft)}</strong>
+                <span>更新于 {formatTime(currentDraft?.updatedAt)}</span>
+                <span>
+                  {currentDraft
+                    ? `${Array.from(currentDraft.body).length} 字 · ${currentDraft.topics.length} 个话题`
+                    : '尚无稿件'}
+                </span>
               </div>
-              <span className="ct-count-badge">{history.length} 个快照</span>
+              <div className="ct-review-stat">
+                <span className="ct-review-stat-label">对比快照</span>
+                <strong>{activeRevision ? activeRevision.reason : '暂无快照'}</strong>
+                <span>{activeRevision ? formatTime(activeRevision.createdAt) : '—'}</span>
+                <span>{activeRevision ? platformScope(activeRevision) : '生成或保存后出现'}</span>
+              </div>
+            </div>
+            <div className="ct-review-tags-row">
+              <span className="ct-review-tags-label">关联素材 {boundNotes.length}</span>
+              {boundNotes.length === 0 ? (
+                <span className="ct-review-muted">未绑定素材</span>
+              ) : (
+                boundNotes.map((note) => (
+                  <span key={note.id} className="ct-review-tag">
+                    <CreatorIcon name={noteIcon(note.kind)} size={12} />
+                    <span className="ct-review-tag-text">{note.title}</span>
+                  </span>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section className="ct-review-card ct-review-diff" aria-label="正文差异">
+            <header className="ct-review-card-head">
+              <h3>正文差异</h3>
+              <span className="ct-review-delta">
+                <em className="is-add">+{diffSummary.added}</em>
+                <em className="is-del">-{diffSummary.removed}</em>
+              </span>
+            </header>
+
+            {activeRevision && currentDraft ? (
+              <>
+                <div className={`ct-review-titles${titleChanged ? ' is-changed' : ''}`}>
+                  <div className="ct-review-title is-before">
+                    <span>快照标题</span>
+                    <p>{activeRevisionDraft?.title || '（无标题）'}</p>
+                  </div>
+                  <div className="ct-review-title is-after">
+                    <span>当前标题</span>
+                    <p>{currentDraft.title || '（无标题）'}</p>
+                  </div>
+                </div>
+
+                {diffSummary.added === 0 && diffSummary.removed === 0 ? (
+                  <div className="ct-review-same">
+                    <CreatorIcon name="check" size={14} />
+                    <span>正文与该快照一致</span>
+                  </div>
+                ) : (
+                  <div className="ct-review-viewport" role="region" aria-label="正文行级差异">
+                    {diffLines.map((line, index) => (
+                      <div key={`${line.kind}-${index}`} className={`ct-review-line is-${line.kind}`}>
+                        <span className="ct-review-sign" aria-hidden="true">
+                          {line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' '}
+                        </span>
+                        <span className="ct-review-line-text">{line.text || ' '}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="ct-review-empty">
+                <CreatorIcon name="versions" size={20} />
+                <span>还没有可对比的快照或当前稿</span>
+              </div>
+            )}
+          </section>
+
+          <section className="ct-review-card ct-review-history" aria-label="平台版本历史">
+            <header className="ct-review-card-head">
+              <h3>{activePlatform?.displayName} 版本历史</h3>
             </header>
 
             {history.length === 0 ? (
-              <div className="ct-mini-empty">
-                <CreatorIcon name="versions" size={22} />
-                <span>这个平台还没有历史快照。</span>
+              <div className="ct-review-empty">
+                <CreatorIcon name="versions" size={20} />
+                <span>这个平台还没有历史快照</span>
               </div>
             ) : (
-              <ol className="ct-timeline">
+              <ol className="ct-review-timeline">
                 {history.map((revision) => {
                   const isCurrent = revision.id === currentRevisionId;
                   const isSelected = revision.id === activeRevision?.id;
                   return (
                     <li
                       key={revision.id}
-                      className={`ct-timeline-item ${isCurrent ? 'is-current' : ''} ${
-                        isSelected ? 'is-selected' : ''
-                      }`}
+                      className={`ct-review-rev${isCurrent ? ' is-current' : ''}${isSelected ? ' is-selected' : ''}`}
                     >
-                      <span className="ct-timeline-dot" aria-hidden="true" />
-                      <div className="ct-revision-card">
-                        <div className="ct-revision-head">
-                          <div>
-                            <strong>{revision.reason}</strong>
-                            <span>{platformScope(revision)} · {formatTime(revision.createdAt)}</span>
-                          </div>
-                          <div className="ct-inline-actions">
-                            {isCurrent && (
-                              <span className="ct-status-pill is-ok">
-                                <span className="ct-status-dot" aria-hidden="true" />
-                                当前版本
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              className="ct-btn ct-btn-ghost ct-btn-xs"
-                              onClick={() => onSelectRevision(revision.id)}
-                            >
-                              {isSelected ? '对比中' : '看差异'}
-                            </button>
-                            <button
-                              type="button"
-                              className="ct-btn ct-btn-soft ct-btn-xs"
-                              disabled={isCurrent}
-                              onClick={() => onRestoreRevision(revision.id)}
-                            >
-                              <CreatorIcon name="restore" size={13} />
-                              恢复此快照
-                            </button>
-                          </div>
+                      <span className="ct-review-rev-dot" aria-hidden="true" />
+                      <div className="ct-review-rev-body">
+                        <div className="ct-review-rev-head">
+                          <strong>{revision.reason}</strong>
+                          {isCurrent && (
+                            <span className="ct-state-chip is-ready">
+                              <span className="ct-state-dot" aria-hidden="true" />
+                              当前版本
+                            </span>
+                          )}
                         </div>
-                        <div className="ct-revision-meta">
-                          <span>
-                            小红书 {formatTime(revision.xhs.updatedAt)} · CSDN {formatTime(revision.csdn.updatedAt)}
-                          </span>
+                        <span className="ct-review-rev-meta">
+                          {platformScope(revision)} · {formatTime(revision.createdAt)}
+                        </span>
+                        <span className="ct-review-rev-meta ct-review-rev-platforms">
+                          小红书 {formatTime(revision.xhs.updatedAt)} · CSDN {formatTime(revision.csdn.updatedAt)}
+                        </span>
+                        <div className="ct-review-rev-actions">
+                          <button
+                            type="button"
+                            className="ct-review-action"
+                            onClick={() => onSelectRevision(revision.id)}
+                          >
+                            {isSelected ? '对比中' : '看差异'}
+                          </button>
+                          <button
+                            type="button"
+                            className="ct-review-action is-restore"
+                            disabled={isCurrent}
+                            title="只回退本地稿件并保留新快照，不写入或覆盖平台草稿箱"
+                            onClick={() => onRestoreRevision(revision.id)}
+                          >
+                            <CreatorIcon name="restore" size={13} />
+                            恢复此快照
+                          </button>
                         </div>
                       </div>
                     </li>
@@ -300,11 +274,6 @@ export const ReviewModule = ({
                 })}
               </ol>
             )}
-
-            <div className="ct-notice">
-              <CreatorIcon name="restore" size={16} />
-              <span>恢复只回退本地稿件并保留新快照，不会写入或覆盖平台草稿箱。</span>
-            </div>
           </section>
         </>
       )}

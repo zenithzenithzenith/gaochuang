@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { CreatorIcon } from '../Icon';
 import type {
@@ -158,25 +158,34 @@ const PlatformEditCard = ({
           aria-controls={`production-edit-panel-${platform.platform}`}
           onClick={onToggleOpen}
         >
-          <span className="ct-platform-mark">{platform.displayName.slice(0, 1)}</span>
+          <span className={`ct-platform-mark platform-${platform.platform}`}>
+            {platform.displayName.slice(0, 1)}
+          </span>
           <span className="ct-edit-head-copy">
             <span className="ct-edit-title-line">
               <strong>{platform.displayName}</strong>
-              <span className="ct-soft-pill">{PAGE_STATE_LABEL[platform.pageState]}</span>
+              <span className={`ct-state-chip ${editorReady ? 'is-ready' : ''}`}>
+                <span className="ct-state-dot" aria-hidden="true" />
+                {PAGE_STATE_LABEL[platform.pageState]}
+              </span>
               {platform.collapsed && <span className="ct-soft-pill">已折叠</span>}
-              {reviewedAt && <span className="ct-soft-pill">已审 {formatUpdatedAt(reviewedAt)}</span>}
+              {reviewedAt && <span className="ct-soft-pill">已审</span>}
             </span>
             <span className="ct-edit-subline">
               {draft.title.trim() || '尚未创建稿件'} · {Array.from(draft.body).length} 字 ·{' '}
-              {draft.topics.length} 个话题
+              {draft.topics.length} 话题
             </span>
           </span>
-          <span className={`ct-status-pill ${runTone(result?.status)}`}>
-            <span className={`ct-status-dot ${running ? 'is-spinning' : ''}`} aria-hidden="true" />
-            {result ? RUN_STATUS_LABEL[result.status] : '空闲'}
-          </span>
-          <span className="ct-chevron" aria-hidden="true">
-            <CreatorIcon name="arrow" size={15} />
+          <span className="ct-edit-head-end">
+            {result && (
+              <span className={`ct-status-pill ${runTone(result.status)}`}>
+                <span className={`ct-status-dot ${running ? 'is-spinning' : ''}`} aria-hidden="true" />
+                {RUN_STATUS_LABEL[result.status]}
+              </span>
+            )}
+            <span className="ct-chevron" aria-hidden="true">
+              <CreatorIcon name="arrow" size={14} />
+            </span>
           </span>
         </button>
       </header>
@@ -184,10 +193,8 @@ const PlatformEditCard = ({
       {open && (
         <div id={`production-edit-panel-${platform.platform}`} className="ct-edit-body">
           <div className="ct-editor-source-line">
-            <span className="ct-run-source">
-              来源：{sourceLabel(draft)} · 更新于 {formatUpdatedAt(draft.updatedAt)}
-            </span>
-            <span className="ct-run-page">{platform.bounds.width}×{platform.bounds.height} DIP</span>
+            <span className="ct-run-source">{sourceLabel(draft)}</span>
+            <span className="ct-run-page">{formatUpdatedAt(draft.updatedAt)}</span>
           </div>
 
           {result && (
@@ -203,13 +210,13 @@ const PlatformEditCard = ({
               <span className="ct-run-actions">
                 {running && onCancelPlatform && (
                   <button type="button" className="ct-btn ct-btn-ghost ct-btn-xs" onClick={onCancelPlatform}>
-                    取消此平台
+                    取消
                   </button>
                 )}
                 {failed && onRetryPlatform && (
                   <button type="button" className="ct-btn ct-btn-soft ct-btn-xs" onClick={onRetryPlatform}>
                     <CreatorIcon name="restore" size={13} />
-                    仅重试此平台
+                    重试
                   </button>
                 )}
               </span>
@@ -220,8 +227,8 @@ const PlatformEditCard = ({
             <section className="ct-candidate" aria-label={`${platform.displayName}待接受候选稿`}>
               <header className="ct-candidate-head">
                 <div>
-                  <strong>AI 新稿已就绪 · 你在等待期间修改了正文</strong>
-                  <span>不会静默覆盖当前手稿。采纳前会由宿主先存一份快照。</span>
+                  <strong>AI 新稿已就绪 · 检测到手动修改</strong>
+                  <span>采纳前会自动保留当前手稿快照。</span>
                 </div>
                 <span className="ct-status-pill is-warn">
                   <span className="ct-status-dot" aria-hidden="true" />
@@ -235,10 +242,10 @@ const PlatformEditCard = ({
               <footer className="ct-candidate-actions">
                 <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" onClick={onAcceptCandidate}>
                   <CreatorIcon name="check" size={14} />
-                  采纳 AI 候选稿
+                  采纳候选稿
                 </button>
                 <button type="button" className="ct-btn ct-btn-ghost ct-btn-sm" onClick={onDismissCandidate}>
-                  保留当前手稿
+                  保留手稿
                 </button>
               </footer>
             </section>
@@ -261,8 +268,8 @@ const PlatformEditCard = ({
               </header>
               <p>
                 {reopenRequest.hasUnsavedChanges
-                  ? '当前编辑栏有未保存修改。重新打开会用本地草稿替换当前内容，请先确认或存草稿。'
-                  : '重新打开会用本地草稿替换当前内容。'}
+                  ? '当前有未保存修改，重新打开将替换现有内容。'
+                  : '重新打开将使用本地草稿替换当前内容。'}
               </p>
               <footer className="ct-reopen-actions">
                 <button
@@ -272,7 +279,7 @@ const PlatformEditCard = ({
                   onClick={onConfirmReopenDraft}
                 >
                   <CreatorIcon name="restore" size={14} />
-                  {busy.reopen ? '正在重开…' : '重新打开草稿'}
+                  {busy.reopen ? '正在重开…' : '重新打开'}
                 </button>
                 <button
                   type="button"
@@ -280,7 +287,7 @@ const PlatformEditCard = ({
                   disabled={Boolean(busy.reopen)}
                   onClick={onCancelReopenDraft}
                 >
-                  继续当前编辑
+                  继续编辑
                 </button>
               </footer>
             </section>
@@ -290,9 +297,7 @@ const PlatformEditCard = ({
             <div className="ct-edit-main">
               <label className="ct-field">
                 <span className="ct-field-label">
-                  <span>
-                    {platform.platform === 'xhs' ? '小红书标题（单行 ≤ 20 字）' : 'CSDN 文章标题'}
-                  </span>
+                  <span>{platform.platform === 'xhs' ? '小红书标题' : 'CSDN 文章标题'}</span>
                   <span className={`ct-char-count ${titleOverLimit ? 'is-over' : ''}`}>
                     {titleLength}
                     {platform.platform === 'xhs' ? ' / 20' : ' 字'}
@@ -301,38 +306,40 @@ const PlatformEditCard = ({
                 <input
                   className={`ct-input ${titleOverLimit ? 'is-invalid' : ''}`}
                   value={draft.title}
+                  placeholder={platform.platform === 'xhs' ? '输入单行标题（≤ 20 字）' : '输入文章标题'}
                   aria-invalid={titleOverLimit}
                   onChange={(event) => patch({ title: event.target.value })}
                 />
                 {titleOverLimit && (
-                  <span className="ct-field-error">标题超出 20 字，填入平台前需要精简。</span>
+                  <span className="ct-field-error">标题超出 20 字，填入前需精简。</span>
                 )}
               </label>
 
               <label className="ct-field">
                 <span className="ct-field-label">
-                  <span>{platform.platform === 'xhs' ? '正文' : 'CSDN Markdown 正文'}</span>
+                  <span>{platform.platform === 'xhs' ? '正文' : 'Markdown 正文'}</span>
                   <span className="ct-char-count">
                     {Array.from(draft.body).length} 字 · {paragraphs.length} 段
                   </span>
                 </span>
                 <textarea
                   className={`ct-textarea ${platform.platform === 'csdn' ? 'is-mono' : ''}`}
-                  rows={platform.platform === 'xhs' ? 7 : 9}
+                  rows={platform.platform === 'xhs' ? 8 : 10}
                   value={draft.body}
+                  placeholder="输入或由 AI 生成稿件正文…"
                   onChange={(event) => patch({ body: event.target.value })}
                 />
               </label>
 
               <div className="ct-field">
                 <span className="ct-field-label">
-                  <span>话题标签（{draft.topics.length}）</span>
-                  <span className="ct-char-count">点击 × 移除</span>
+                  <span>话题标签</span>
+                  <span className="ct-char-count">{draft.topics.length}</span>
                 </span>
                 <div className="ct-topic-row">
                   {draft.topics.map((topic) => (
                     <span key={topic} className="ct-topic-chip">
-                      #{topic}
+                      <span>#{topic}</span>
                       <button
                         type="button"
                         aria-label={`移除话题 ${topic}`}
@@ -346,7 +353,7 @@ const PlatformEditCard = ({
                     <input
                       className="ct-topic-input"
                       value={topicInput}
-                      placeholder="输入话题后回车"
+                      placeholder="添加话题…"
                       onChange={(event) => setTopicInput(event.target.value)}
                       onKeyDown={(event) => {
                         if (event.key !== 'Enter') return;
@@ -365,14 +372,11 @@ const PlatformEditCard = ({
 
             <aside className="ct-edit-notes">
               <div className="ct-notes-head">
-                <div>
-                  <h4>关联素材</h4>
-                  <p>点击便签即可绑定/解绑；素材内容和平台绑定都来自同一份便签列表。</p>
-                </div>
-                <span className="ct-count-badge">{boundNotes.length} 已绑定</span>
+                <h4>关联素材</h4>
+                <span className="ct-count-badge">{boundNotes.length} / {notes.length}</span>
               </div>
               <div className="ct-bound-note-list">
-                {notes.length === 0 && <span className="ct-inline-muted">素材列表为空。</span>}
+                {notes.length === 0 && <span className="ct-inline-muted">暂无素材</span>}
                 {notes.map((note) => {
                   const bound = note.boundPlatformIds.includes(platform.platform);
                   return (
@@ -393,10 +397,10 @@ const PlatformEditCard = ({
                                 ? 'video'
                                 : 'text'
                         }
-                        size={13}
+                        size={12}
                       />
                       <span>{note.title}</span>
-                      <CreatorIcon name={bound ? 'check' : 'plus'} size={12} />
+                      <CreatorIcon name={bound ? 'check' : 'plus'} size={11} />
                     </button>
                   );
                 })}
@@ -405,69 +409,51 @@ const PlatformEditCard = ({
           </div>
 
           <footer className="ct-edit-foot">
-            <div className="ct-edit-status-line">
-              <span>最近更新 {formatUpdatedAt(draft.updatedAt)}</span>
-              <span>
-                {reviewedAt ? `已审 ${formatUpdatedAt(reviewedAt)}` : '尚未标记已审'}
-              </span>
-              {result?.status === 'succeeded' && <span>AI 结果只回传编辑栏</span>}
+            <div className="ct-inline-actions">
+              {onRequestReopenDraft && (
+                <button
+                  type="button"
+                  className="ct-btn ct-btn-ghost ct-btn-sm"
+                  disabled={anyBusy}
+                  onClick={onRequestReopenDraft}
+                >
+                  <CreatorIcon name="restore" size={13} />
+                  重新打开
+                </button>
+              )}
+              <button
+                type="button"
+                className="ct-btn ct-btn-soft ct-btn-sm"
+                disabled={Boolean(busy.save)}
+                onClick={onSaveDraft}
+              >
+                <CreatorIcon name="check" size={13} />
+                {busy.save ? '保存中…' : '存草稿'}
+              </button>
             </div>
 
-            <div className="ct-edit-action-groups">
-              <div className="ct-edit-action-group">
-                <span className="ct-action-label">本地草稿</span>
-                <div className="ct-inline-actions">
-                  {onRequestReopenDraft && (
-                    <button
-                      type="button"
-                      className="ct-btn ct-btn-ghost ct-btn-sm"
-                      disabled={anyBusy}
-                      onClick={onRequestReopenDraft}
-                    >
-                      <CreatorIcon name="restore" size={14} />
-                      重新打开
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="ct-btn ct-btn-soft ct-btn-sm"
-                    disabled={Boolean(busy.save)}
-                    onClick={onSaveDraft}
-                  >
-                    <CreatorIcon name="check" size={14} />
-                    {busy.save ? '保存中…' : '存草稿'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="ct-edit-action-group is-platform">
-                <span className="ct-action-label">平台网页</span>
-                <div className="ct-inline-actions">
-                  <span className="ct-fill-hint">
-                    {editorReady
-                      ? '只填入已打开的平台编辑页，不点击发布。'
-                      : `当前为「${PAGE_STATE_LABEL[platform.pageState]}」，编辑页就绪后才能填入。`}
-                  </span>
-                  <button
-                    type="button"
-                    className="ct-btn ct-btn-primary ct-btn-sm"
-                    disabled={Boolean(busy.fill) || !hasContent || !editorReady || titleOverLimit}
-                    title={
-                      !editorReady
-                        ? '平台编辑页未就绪'
-                        : titleOverLimit
-                          ? '先精简标题'
-                          : !hasContent
-                            ? '先写入标题或正文'
-                            : '只填入，不发布'
-                    }
-                    onClick={onExplicitFillWebpage}
-                  >
-                    <CreatorIcon name="editor" size={14} />
-                    {busy.fill ? '填入中…' : '填入平台编辑页'}
-                  </button>
-                </div>
-              </div>
+            <div className="ct-inline-actions ct-edit-foot-primary">
+              {!editorReady && (
+                <span className="ct-fill-hint">{PAGE_STATE_LABEL[platform.pageState]}</span>
+              )}
+              <button
+                type="button"
+                className="ct-btn ct-btn-primary ct-btn-sm"
+                disabled={Boolean(busy.fill) || !hasContent || !editorReady || titleOverLimit}
+                title={
+                  !editorReady
+                    ? '平台编辑页未就绪'
+                    : titleOverLimit
+                      ? '先精简标题'
+                      : !hasContent
+                        ? '先写入标题或正文'
+                        : '填入已打开的平台编辑页（不自动发布）'
+                }
+                onClick={onExplicitFillWebpage}
+              >
+                <CreatorIcon name="editor" size={13} />
+                {busy.fill ? '填入中…' : '填入编辑页'}
+              </button>
             </div>
           </footer>
         </div>
@@ -499,17 +485,14 @@ export const EditorModule = ({
   onOpenMaterials,
   onOpenReview
 }: EditorModuleProps) => {
-  const [openIds, setOpenIds] = useState<string[]>(platforms.map((platform) => platform.platform));
-
-  useEffect(() => {
-    setOpenIds((previous) => {
-      const next = previous.filter((id) => platforms.some((platform) => platform.platform === id));
-      platforms.forEach((platform) => {
-        if (!next.includes(platform.platform)) next.push(platform.platform);
-      });
-      return next;
-    });
-  }, [platforms]);
+  const runId = activeRun?.requestId ?? null;
+  const [expansion, setExpansion] = useState<{
+    runId: string | null;
+    byPlatform: Partial<Record<PlatformId, boolean>>;
+  }>({ runId: null, byPlatform: {} });
+  const expansionOverrides = expansion.runId === runId ? expansion.byPlatform : {};
+  const isOpen = (platform: PlatformId) =>
+    expansionOverrides[platform] ?? (activeRun?.platformIds.includes(platform) ?? true);
 
   const runningCount = platforms.filter((platform) => {
     const status = activeRun?.results[platform.platform]?.status;
@@ -518,43 +501,56 @@ export const EditorModule = ({
   const candidateCount = platforms.filter((platform) => pendingCandidates[platform.platform]).length;
   const reopenCount = platforms.filter((platform) => reopenRequests[platform.platform]).length;
 
+  const hasTopBar = Boolean(
+    onOpenMaterials || onOpenReview || runningCount > 0 || candidateCount > 0 || reopenCount > 0
+  );
+
   return (
     <div className="ct-editor">
-      <div className="ct-editor-summary">
-        <div>
-          <span className="ct-eyebrow">编辑</span>
-          <h2>
-            {platforms.length === 0
-              ? '没有可编辑的平台'
-              : `${platforms.length} 个平台 · ${runningCount} 个运行中 · ${candidateCount} 个待接受 · ${reopenCount} 个待重开`}
-          </h2>
-        </div>
-        <div className="ct-editor-summary-actions">
-          <p>AI 结果只回传到编辑栏；存草稿、重新打开和填入平台网页是三个独立动作。</p>
-          <div className="ct-inline-actions">
+      {hasTopBar && (
+        <div className="ct-editor-topbar">
+          <div className="ct-editor-quicklinks">
             {onOpenMaterials && (
-              <button type="button" className="ct-text-btn" onClick={onOpenMaterials}>
-                打开素材
-                <CreatorIcon name="arrow" size={13} />
+              <button type="button" className="ct-quicklink-btn" onClick={onOpenMaterials}>
+                <CreatorIcon name="image" size={13} />
+                <span>打开素材</span>
+                <CreatorIcon name="arrow" size={12} />
               </button>
             )}
             {onOpenReview && (
-              <button type="button" className="ct-text-btn" onClick={onOpenReview}>
-                核对与版本
-                <CreatorIcon name="arrow" size={13} />
+              <button type="button" className="ct-quicklink-btn" onClick={onOpenReview}>
+                <CreatorIcon name="versions" size={13} />
+                <span>核对与版本</span>
+                <CreatorIcon name="arrow" size={12} />
               </button>
             )}
           </div>
+          {(runningCount > 0 || candidateCount > 0 || reopenCount > 0) && (
+            <div className="ct-editor-live-badges">
+              {runningCount > 0 && (
+                <span className="ct-status-pill is-testing">
+                  <span className="ct-status-dot is-spinning" aria-hidden="true" />
+                  {runningCount} 运行中
+                </span>
+              )}
+              {candidateCount > 0 && (
+                <span className="ct-status-pill is-warn">{candidateCount} 待接受</span>
+              )}
+              {reopenCount > 0 && (
+                <span className="ct-status-pill is-warn">{reopenCount} 待重开</span>
+              )}
+            </div>
+          )}
         </div>
-      </div>
+      )}
 
       {platforms.length === 0 ? (
         <div className="ct-empty-panel">
           <span className="ct-empty-icon">
-            <CreatorIcon name="editor" size={28} />
+            <CreatorIcon name="editor" size={24} />
           </span>
-          <h3>编辑卡片随工作区真实平台列表渲染</h3>
-          <p>工作区没有打开的平台。折叠卡片也算已打开，只要列表里有就会出现在这里。</p>
+          <h3>暂无已打开平台</h3>
+          <p>在右侧工作区打开平台卡片后即可在此编辑。</p>
         </div>
       ) : (
         <div className="ct-edit-list">
@@ -569,13 +565,12 @@ export const EditorModule = ({
               reviewedAt={reviewedAt[platform.platform] ?? null}
               busy={busyByPlatform[platform.platform] ?? {}}
               reopenRequest={reopenRequests[platform.platform] ?? null}
-              open={openIds.includes(platform.platform)}
+              open={isOpen(platform.platform)}
               onToggleOpen={() =>
-                setOpenIds((previous) =>
-                  previous.includes(platform.platform)
-                    ? previous.filter((id) => id !== platform.platform)
-                    : [...previous, platform.platform]
-                )
+                setExpansion({
+                  runId,
+                  byPlatform: { ...expansionOverrides, [platform.platform]: !isOpen(platform.platform) }
+                })
               }
               onEditDraft={(next) => onEditDraft(platform.platform, next)}
               onToggleNoteBinding={(noteId) => onToggleNoteBinding(noteId, platform.platform)}

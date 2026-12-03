@@ -1,0 +1,593 @@
+/* 核对与版本：524px 单栏卡片流（Apple HIG × Material 3，明暗双主题毛玻璃） */
+
+.creator-root.creator-native-dock {
+  --rv-add-bg: rgba(22, 163, 74, 0.12);
+  --rv-add-fg: #15803d;
+  --rv-del-bg: rgba(220, 38, 38, 0.1);
+  --rv-del-fg: #b91c1c;
+}
+
+[data-theme="dark"] .creator-root.creator-native-dock {
+  --rv-add-bg: rgba(74, 222, 128, 0.12);
+  --rv-add-fg: #86efac;
+  --rv-del-bg: rgba(248, 113, 113, 0.14);
+  --rv-del-fg: #fca5a5;
+}
+
+.creator-native-dock .ct-review {
+  max-width: none;
+  margin: 0;
+  gap: 12px;
+  min-width: 0;
+}
+
+.creator-native-dock .ct-review-empty-panel {
+  margin-top: 24px;
+  min-height: 160px;
+}
+
+/* 顶行：分段切换 + 快照数 + 回到编辑；右侧 38px 避让外层 < 收起按钮 */
+.creator-native-dock .ct-review-topbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  padding-right: 38px;
+}
+
+.creator-native-dock .ct-review-segment {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--gc-segment-track, color-mix(in oklab, var(--gc-card-bg) 70%, transparent));
+}
+
+.creator-native-dock .ct-review-seg {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+
+.creator-native-dock .ct-review-seg:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: color-mix(in oklab, var(--gc-segment-thumb, var(--gc-card-bg)) 45%, transparent);
+}
+
+.creator-native-dock .ct-review-seg.is-active {
+  background: var(--gc-segment-thumb, var(--gc-card-bg));
+  color: var(--text-primary);
+  box-shadow: var(--gc-segment-shadow, 0 1px 2px rgba(15, 23, 42, 0.14));
+}
+
+.creator-native-dock .ct-review-seg:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 1px;
+}
+
+.creator-native-dock .ct-review-seg-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.creator-native-dock .ct-review-seg-state {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.creator-native-dock .ct-review-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.creator-native-dock .ct-review-count {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 999px;
+  background: var(--gc-well-bg, var(--gc-card-bg));
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.creator-native-dock .ct-review-back {
+  white-space: nowrap;
+}
+
+/* 卡片基底 */
+.creator-native-dock .ct-review-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 16px;
+  background: var(--gc-card-bg);
+  box-shadow: inset 0 1px 0 var(--gc-card-highlight, rgba(255, 255, 255, 0.6)), var(--gc-card-shadow, 0 6px 18px rgba(15, 23, 42, 0.06));
+}
+
+.creator-native-dock .ct-review-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 10px;
+}
+
+.creator-native-dock .ct-review-card-head h3 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.creator-native-dock .ct-review-muted {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* 来源概览 */
+.creator-native-dock .ct-review-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.creator-native-dock .ct-review-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--gc-well-bg, var(--gc-card-bg));
+}
+
+.creator-native-dock .ct-review-stat-label {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.creator-native-dock .ct-review-stat strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.creator-native-dock .ct-review-stat > span:not(.ct-review-stat-label) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.creator-native-dock .ct-review-tags-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--gc-card-border);
+}
+
+.creator-native-dock .ct-review-tags-label {
+  flex: 0 0 auto;
+  margin-right: 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.creator-native-dock .ct-review-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 999px;
+  background: var(--gc-well-bg, var(--gc-card-bg));
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.creator-native-dock .ct-review-tag-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 正文差异 */
+.creator-native-dock .ct-review-delta {
+  display: inline-flex;
+  gap: 8px;
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.creator-native-dock .ct-review-delta em {
+  font-style: normal;
+}
+
+.creator-native-dock .ct-review-delta .is-add {
+  color: var(--rv-add-fg);
+}
+
+.creator-native-dock .ct-review-delta .is-del {
+  color: var(--rv-del-fg);
+}
+
+.creator-native-dock .ct-review-titles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.creator-native-dock .ct-review-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--gc-well-bg, var(--gc-card-bg));
+}
+
+.creator-native-dock .ct-review-title span {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.creator-native-dock .ct-review-title p {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.creator-native-dock .ct-review-titles.is-changed .ct-review-title.is-before {
+  background: var(--rv-del-bg);
+}
+
+.creator-native-dock .ct-review-titles.is-changed .ct-review-title.is-after {
+  background: var(--rv-add-bg);
+}
+
+.creator-native-dock .ct-review-same {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--status-ok-bg, var(--gc-well-bg));
+  color: var(--status-ok-text, var(--text-primary));
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.creator-native-dock .ct-review-viewport {
+  box-sizing: border-box;
+  min-width: 0;
+  max-height: 300px;
+  overflow: auto;
+  padding: 6px 0;
+  border-radius: 10px;
+  background: var(--gc-well-bg, var(--gc-card-bg));
+  color: var(--text-primary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb, rgba(120, 120, 128, 0.4)) transparent;
+}
+
+@supports not (scrollbar-color: auto) {
+  .creator-native-dock .ct-review-viewport {
+    scrollbar-width: auto;
+  }
+
+  .creator-native-dock .ct-review-viewport::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .creator-native-dock .ct-review-viewport::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--scrollbar-thumb);
+  }
+}
+
+.creator-native-dock .ct-review-line {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  min-width: 0;
+}
+
+.creator-native-dock .ct-review-line.is-added {
+  background: var(--rv-add-bg);
+  color: var(--rv-add-fg);
+}
+
+.creator-native-dock .ct-review-line.is-removed {
+  background: var(--rv-del-bg);
+  color: var(--rv-del-fg);
+}
+
+.creator-native-dock .ct-review-sign {
+  text-align: center;
+  user-select: none;
+  opacity: 0.8;
+}
+
+.creator-native-dock .ct-review-line-text {
+  min-width: 0;
+  padding-right: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.creator-native-dock .ct-review-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 12px;
+  border-radius: 10px;
+  background: var(--gc-well-bg, var(--gc-card-bg));
+  color: var(--text-muted);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+/* 版本历史时间线 */
+.creator-native-dock .ct-review-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.creator-native-dock .ct-review-rev {
+  position: relative;
+  min-width: 0;
+  padding: 0 0 6px 22px;
+}
+
+.creator-native-dock .ct-review-rev::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 16px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--gc-card-border);
+}
+
+.creator-native-dock .ct-review-rev:last-child::before {
+  display: none;
+}
+
+.creator-native-dock .ct-review-rev-dot {
+  position: absolute;
+  left: 0;
+  top: 13px;
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border: 2px solid var(--text-muted);
+  border-radius: 50%;
+  background: var(--gc-card-bg);
+}
+
+.creator-native-dock .ct-review-rev.is-current .ct-review-rev-dot {
+  border-color: var(--gc-accent);
+  background: var(--gc-accent);
+  box-shadow: 0 0 0 3px var(--gc-accent-soft);
+}
+
+.creator-native-dock .ct-review-rev-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.creator-native-dock .ct-review-rev.is-selected .ct-review-rev-body {
+  border-color: var(--gc-accent-border);
+  background: var(--gc-accent-soft);
+}
+
+.creator-native-dock .ct-review-rev-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.creator-native-dock .ct-review-rev-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.creator-native-dock .ct-review-rev-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.creator-native-dock .ct-review-rev-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.creator-native-dock .ct-review-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 999px;
+  background: var(--gc-well-bg, var(--gc-card-bg));
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.creator-native-dock .ct-review-action:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--gc-card-border-strong, var(--gc-card-border));
+  background: var(--gc-pill-bg-hover, var(--gc-card-bg));
+}
+
+.creator-native-dock .ct-review-action:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.creator-native-dock .ct-review-action.is-restore {
+  border-color: var(--gc-accent-border);
+  background: var(--gc-accent-soft);
+  color: var(--gc-accent);
+}
+
+.creator-native-dock .ct-review-action.is-restore:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--gc-accent-soft) 70%, var(--gc-accent) 30%);
+  color: var(--gc-accent);
+}
+
+.creator-native-dock .ct-review-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.creator-native-dock .ct-review-action:focus-visible,
+.creator-native-dock .ct-review-back:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .creator-native-dock .ct-review-seg,
+  .creator-native-dock .ct-review-rev-body,
+  .creator-native-dock .ct-review-action {
+    transition: none;
+  }
+
+  .creator-native-dock .ct-review-action:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .creator-native-dock .ct-review-card,
+  .creator-native-dock .ct-review-count,
+  .creator-native-dock .ct-review-tag,
+  .creator-native-dock .ct-review-action {
+    border: 1px solid ButtonBorder;
+  }
+
+  .creator-native-dock .ct-review-seg.is-active,
+  .creator-native-dock .ct-review-rev.is-selected .ct-review-rev-body {
+    border: 1px solid Highlight;
+  }
+
+  .creator-native-dock .ct-review-action.is-restore {
+    border-color: Highlight;
+    color: Highlight;
+  }
+
+  .creator-native-dock .ct-review-rev.is-current .ct-review-rev-dot {
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  .creator-native-dock .ct-review-action:disabled {
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+}

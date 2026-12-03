@@ -91,6 +91,7 @@ function renderToolIcon(id: ToolId) {
 }
 
 const TITLEBAR_HEIGHT = 36;
+const DOCK_EXPANDED_WIDTH = 524;
 const HOVER_LEAVE_DWELL_MS = 280;
 const EXPANDED_MOUNT_DELAY_MS = 240;
 const EXPANDED_DEFLATE_DELAY_MS = 120;
@@ -259,8 +260,6 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
     onChangeDockState('hidden');
   };
 
-  const currentToolDef = DOCK_TOOLS.find((t) => t.id === activeTool) || DOCK_TOOLS[0];
-
   // Exact pixel geometry matching main/index.ts dockBackdropView so the single liquid droplet swells seamlessly in place
   const h = Math.max(360, surfaceH);
   const midLocalY = Math.round((h + TITLEBAR_HEIGHT) / 2) - TITLEBAR_HEIGHT;
@@ -274,7 +273,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
       ? { left: 6, top: hiddenTop, width: 5, height: 52, borderRadius: 3 }
       : visualState === 'pill'
         ? { left: 14, top: pillTop, width: 52, height: pillH, borderRadius: 26 }
-        : { left: 12, top: 6, width: 392, height: expandedH, borderRadius: 16 };
+        : { left: 12, top: 6, width: DOCK_EXPANDED_WIDTH, height: expandedH, borderRadius: 16 };
 
   return (
     <aside
@@ -342,14 +341,25 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
         {panelMounted && (
           <div
             className={`dock-expanded-layer ${panelRevealed ? 'is-visible' : ''}`}
-            style={{ width: 392, height: expandedH }}
+            style={{ width: DOCK_EXPANDED_WIDTH, height: expandedH }}
             aria-hidden={!panelRevealed}
           >
             <header className="dock-panel-header">
-              <div className="dock-panel-title-wrap">
-                <span className="dock-panel-title">{currentToolDef.label}</span>
-              </div>
-
+              <nav className="dock-quick-switcher" aria-label="切换创作模块">
+                {DOCK_TOOLS.map((tool) => (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    className={`dock-mini-btn ${tool.isAi ? 'is-ai' : ''} ${activeTool === tool.id ? 'is-active' : ''}`}
+                    title={tool.label}
+                    aria-label={tool.label}
+                    aria-pressed={activeTool === tool.id}
+                    onClick={() => handleToolClick(tool.id)}
+                  >
+                    {renderToolIcon(tool.id)}
+                  </button>
+                ))}
+              </nav>
               <button
                 type="button"
                 className="dock-collapse-btn"
@@ -361,7 +371,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                   <path
                     d="M10.5 3.5L6 8L10.5 12.5"
                     stroke="currentColor"
-                    strokeWidth="1.6"
+                    strokeWidth="1.7"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />

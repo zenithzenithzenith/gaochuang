@@ -8,6 +8,7 @@ import type {
   WorkspacePlatformCard
 } from './types';
 import './production.css';
+import './ai-theme.css';
 
 const RUN_STATUS_LABEL: Record<CreatorPlatformStatus, string> = {
   pending: '排队中',
@@ -131,12 +132,7 @@ export const CreatorComposer = ({
             <span className="ct-composer-pill-icon" aria-hidden="true">
               <CreatorIcon name="sparkle" size={16} />
             </span>
-            <div>
-              <h2 id="creator-production-composer-title">AI 创作输入器</h2>
-              <span>
-                生成后在左侧编辑栏审稿
-              </span>
-            </div>
+            <h2 id="creator-production-composer-title">AI 创作</h2>
           </div>
           <div className="ct-composer-head-actions">
             <span className="ct-composer-context">
@@ -144,12 +140,12 @@ export const CreatorComposer = ({
             </span>
             <button
               type="button"
-              className="ct-btn ct-btn-ghost ct-btn-xs"
+              className="ct-composer-close"
               aria-label="收起 AI 创作输入器"
+              title="收起（Esc）"
               onClick={() => onClose('close-button')}
             >
-              <CreatorIcon name="close" size={14} />
-              收起 · Esc
+              <CreatorIcon name="close" size={13} />
             </button>
           </div>
         </header>
@@ -203,9 +199,6 @@ export const CreatorComposer = ({
             <div className="ct-composer-section">
               <div className="ct-composer-section-head">
                 <span className="ct-composer-label">生成到</span>
-                <span className="ct-inline-muted">
-                  列表来自工作区真实平台；折叠卡片仍然可选。
-                </span>
               </div>
               <div className="ct-platform-picker" role="group" aria-label="选择生成平台">
                 {openPlatforms.length === 0 && (
@@ -239,9 +232,6 @@ export const CreatorComposer = ({
             <div className="ct-composer-section">
               <div className="ct-composer-section-head">
                 <span className="ct-composer-label">关联素材</span>
-                <span className="ct-inline-muted">
-                  勾选本次创作要参考的素材。
-                </span>
               </div>
               <div className="ct-material-picker" role="group" aria-label="选择关联素材">
                 {availableNotes.length === 0 && (
@@ -344,8 +334,11 @@ export const CreatorComposer = ({
           </div>
 
           <footer className="ct-composer-foot">
-            <span className="ct-composer-hint">
-              Enter 发送 · Shift + Enter 换行 · 中文输入法组合期间不触发提交
+            <span className="ct-composer-hint" aria-hidden="true">
+              <kbd className="ct-kbd">↵</kbd> 发送 · <kbd className="ct-kbd">⇧</kbd><kbd className="ct-kbd">↵</kbd> 换行
+            </span>
+            <span className="ct-sr-only">
+              Enter 发送，Shift 加 Enter 换行；中文输入法组合期间不触发提交
             </span>
             <div className="ct-composer-actions">
               <span className="ct-composer-count">

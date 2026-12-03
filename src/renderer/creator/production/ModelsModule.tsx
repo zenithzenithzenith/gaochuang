@@ -14,6 +14,7 @@ import type {
   VisionSupport
 } from './types';
 import './production.css';
+import './models-theme.css';
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -38,8 +39,14 @@ const KEY_STORAGE_LABEL: Record<KeyStorage, string> = {
   none: '尚未保存 Key'
 };
 
+const KEY_STORAGE_SHORT: Record<KeyStorage, string> = {
+  'safe-storage': '加密保存',
+  'session-only': '仅本次有效',
+  none: '未保存'
+};
+
 const VISION_LABEL: Record<VisionSupport, string> = {
-  unknown: '视觉能力未知',
+  unknown: '视觉未知',
   yes: '支持图片',
   no: '仅文本'
 };
@@ -57,10 +64,6 @@ interface FormState {
   initialProtocol: ModelProtocol;
   initialBaseUrl: string;
   message: string;
-}
-
-function initial(name: string): string {
-  return name.trim().slice(0, 1).toUpperCase() || 'M';
 }
 
 function normalizeEndpoint(value: string): string {
@@ -107,7 +110,7 @@ function createForm(secretStorageAvailable: boolean): FormState {
     initialBaseUrl: '',
     message: secretStorageAvailable
       ? ''
-      : '系统安全存储当前不可用；本次保存的 Key 只会留在进程内存中。'
+      : '系统安全存储不可用，本次保存的 Key 只会留在进程内存中。'
   };
 }
 
@@ -189,86 +192,102 @@ const ModelRow = ({
 
   return (
     <article className={`ct-model-row ${active ? 'is-active' : ''}`}>
-      <label className="ct-connection-select">
-        <input
-          type="radio"
-          name="active-model-connection"
-          checked={active}
-          onChange={onSelect}
-          aria-label={`选择 ${connection.name} 作为当前连接`}
-        />
-        <span className="ct-model-avatar" aria-hidden="true">
-          {initial(connection.name)}
-        </span>
-      </label>
-
-      <div className="ct-model-copy">
-        <div className="ct-model-title">
-          <strong>{connection.name}</strong>
-          <span className="ct-soft-pill">{PROTOCOL_LABEL[connection.protocol]}</span>
-          {active && (
-            <span className="ct-status-pill is-ok">
-              <span className="ct-status-dot" aria-hidden="true" />
-              当前连接
-            </span>
-          )}
-          <span className={`ct-status-pill ${status.className}`}>
-            <span className={`ct-status-dot ${busy ? 'is-spinning' : ''}`} aria-hidden="true" />
-            {busy ? '测试 / 发现中' : status.label}
+      <div className="ct-model-row-head">
+        <label className="ct-model-radio" title="设为当前连接">
+          <input
+            type="radio"
+            name="active-model-connection"
+            checked={active}
+            onChange={onSelect}
+            aria-label={`选择 ${connection.name} 作为当前连接`}
+          />
+          <span className="ct-model-dot" aria-hidden="true" />
+        </label>
+        <strong className="ct-model-name" title={connection.name}>
+          {connection.name}
+        </strong>
+        <span className="ct-soft-pill">{PROTOCOL_LABEL[connection.protocol]}</span>
+        {active && (
+          <span className="ct-status-pill is-ok">
+            <span className="ct-status-dot" aria-hidden="true" />
+            当前
           </span>
-        </div>
-        <div className="ct-model-meta">
-          <span className="ct-model-id">{connection.model || '尚未选择模型'}</span>
-          <span className="ct-model-endpoint" title={connection.baseUrl}>
-            {connection.baseUrl}
-          </span>
-        </div>
-        <div className="ct-model-keyline">
-          <span className={`ct-key-state ${connection.hasApiKey ? 'is-ok' : 'is-warn'}`}>
-            <CreatorIcon name={connection.hasApiKey ? 'check' : 'close'} size={12} />
-            {connection.hasApiKey ? 'Key 已配置' : 'Key 未配置'}
-          </span>
-          <span className="ct-key-storage">{KEY_STORAGE_LABEL[connection.keyStorage]}</span>
-          <span className="ct-key-storage">{VISION_LABEL[connection.vision]}</span>
-          {connection.keyNeedsReentry && (
-            <span className="ct-key-error">端点已变更，请重新输入 Key 后再测试。</span>
-          )}
-        </div>
-        {connection.lastTest && (
-          <p className={`ct-model-test-result ${connection.lastTest.ok ? 'is-ok' : 'is-err'}`}>
-            {testSummary(connection.lastTest)}
-          </p>
         )}
+        <span className={`ct-status-pill ${status.className}`}>
+          <span className={`ct-status-dot ${busy ? 'is-spinning' : ''}`} aria-hidden="true" />
+          {busy ? '测试 / 发现中' : status.label}
+        </span>
       </div>
 
-      <div className="ct-model-actions">
-        <button
-          type="button"
-          className="ct-btn ct-btn-soft ct-btn-sm"
-          disabled={testDisabled}
-          title={testHint}
-          onClick={onTest}
-        >
-          <CreatorIcon name="test" size={14} />
-          {busy ? '处理中…' : '测试连接'}
-        </button>
-        <button type="button" className="ct-btn ct-btn-ghost ct-btn-sm" onClick={onEdit}>
-          编辑
-        </button>
-        {confirmingDelete ? (
-          <span className="ct-delete-confirm">
-            <button type="button" className="ct-text-btn is-danger" onClick={onDelete}>
-              确认删除
-            </button>
-            <button type="button" className="ct-text-btn" onClick={onCancelDelete}>
-              取消
-            </button>
+      <div className="ct-model-row-body">
+        <span className="ct-model-id" title={connection.model || '尚未选择模型'}>
+          {connection.model || '未选模型'}
+        </span>
+        <span className="ct-model-endpoint" title={connection.baseUrl}>
+          {connection.baseUrl}
+        </span>
+        <span className="ct-model-facts">
+          <span
+            className={`ct-key-state ${
+              connection.keyNeedsReentry ? 'is-warn' : connection.hasApiKey ? 'is-ok' : 'is-warn'
+            }`}
+            title={KEY_STORAGE_LABEL[connection.keyStorage]}
+          >
+            <CreatorIcon
+              name={connection.hasApiKey && !connection.keyNeedsReentry ? 'check' : 'close'}
+              size={12}
+            />
+            {connection.keyNeedsReentry
+              ? '需重输 Key'
+              : connection.hasApiKey
+                ? `Key · ${KEY_STORAGE_SHORT[connection.keyStorage]}`
+                : 'Key 未配置'}
           </span>
+          <span className="ct-model-vision">{VISION_LABEL[connection.vision]}</span>
+        </span>
+      </div>
+
+      <div className="ct-model-row-foot">
+        {connection.lastTest ? (
+          <p
+            className={`ct-model-test-result ${connection.lastTest.ok ? 'is-ok' : 'is-err'}`}
+            title={testSummary(connection.lastTest)}
+          >
+            {testSummary(connection.lastTest)}
+          </p>
         ) : (
-          <button type="button" className="ct-text-btn" onClick={onAskDelete}>
-            删除
-          </button>
+          <p className="ct-model-test-result">尚未测试</p>
         )}
+
+        <div className="ct-model-actions">
+          <button
+            type="button"
+            className="ct-btn ct-btn-soft ct-btn-sm"
+            disabled={testDisabled}
+            title={testHint}
+            onClick={onTest}
+          >
+            <CreatorIcon name="test" size={13} />
+            {busy ? '处理中…' : '测试连接'}
+          </button>
+          <button type="button" className="ct-btn ct-btn-ghost ct-btn-sm" onClick={onEdit}>
+            编辑
+          </button>
+          {confirmingDelete ? (
+            <span className="ct-delete-confirm">
+              <button type="button" className="ct-text-btn is-danger" onClick={onDelete}>
+                确认删除
+              </button>
+              <button type="button" className="ct-text-btn" onClick={onCancelDelete}>
+                取消
+              </button>
+            </span>
+          ) : (
+            <button type="button" className="ct-text-btn" onClick={onAskDelete}>
+              删除
+            </button>
+          )}
+        </div>
       </div>
     </article>
   );
@@ -311,6 +330,7 @@ export const ModelsModule = ({
 
   const configured = settings.connections.filter((connection) => connection.hasApiKey).length;
   const passing = settings.connections.filter((connection) => connection.lastTest?.ok).length;
+  const reentryCount = settings.connections.filter((connection) => connection.keyNeedsReentry).length;
   const activeConnection =
     settings.connections.find((connection) => connection.id === settings.activeConnectionId) ?? null;
 
@@ -392,75 +412,65 @@ export const ModelsModule = ({
     patchForm({ apiKey: '', message: '已请求清除保存的 Key。' });
   };
 
+  const alerts: string[] = [];
+  if (!settings.persistent) alerts.push('设置尚未持久化，本次修改仅保存在内存中。');
+  if (!settings.secretStorageAvailable) {
+    alerts.push('系统安全存储不可用，Key 仅本次进程有效，重启后需重新输入。');
+  }
+  if (reentryCount > 0) alerts.push(`${reentryCount} 个连接的 Key 需重新输入后才能测试。`);
+  if (settings.mode !== 'structured-local' && !settings.activeConnectionId) {
+    alerts.push('未选中当前连接，生成将走主进程的回退规则。');
+  }
+
   return (
     <div className="ct-models">
-      <div className="ct-models-heading">
-        <div>
-          <span className="ct-eyebrow">模型</span>
-          <h2>连接、模型与测试</h2>
-          <p>发现、手填、测试和保存都只发回调；真实网络请求由主进程执行。</p>
+      <div className="ct-models-topbar">
+        <div className="ct-mode-switch" role="group" aria-label="生成模式">
+          {MODE_META.map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              className={settings.mode === mode.id ? 'is-active' : ''}
+              aria-pressed={settings.mode === mode.id}
+              title={mode.hint}
+              onClick={() => onSetMode(mode.id)}
+            >
+              {mode.label}
+            </button>
+          ))}
         </div>
-        <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" onClick={openCreate}>
+        <button type="button" className="ct-btn ct-btn-primary ct-topbar-add" onClick={openCreate}>
           <CreatorIcon name="plus" size={14} />
           添加连接
         </button>
       </div>
 
-      <div className="ct-mode-switch" role="group" aria-label="生成模式">
-        <span className="ct-composer-label">生成模式</span>
-        {MODE_META.map((mode) => (
-          <button
-            key={mode.id}
-            type="button"
-            className={settings.mode === mode.id ? 'is-active' : ''}
-            aria-pressed={settings.mode === mode.id}
-            title={mode.hint}
-            onClick={() => onSetMode(mode.id)}
-          >
-            {mode.label}
-          </button>
-        ))}
-      </div>
+      <p className="ct-model-summary">
+        <span>
+          <strong>{settings.connections.length}</strong> 连接
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>
+          <strong>{configured}</strong> 已配 Key
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>
+          <strong>{passing}</strong> 测试通过
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>{activeConnection ? `当前 ${activeConnection.name}` : '未选当前连接'}</span>
+      </p>
 
-      {!settings.persistent && (
-        <div className="ct-notice is-warn" role="status">
-          <CreatorIcon name="test" size={16} />
-          <span>
-            设置尚未持久化：正在等待系统加密可用，本次修改只保存在内存中。关闭应用前请留意。
-          </span>
+      {alerts.length > 0 && (
+        <div className="ct-models-alerts">
+          {alerts.map((alert) => (
+            <div key={alert} className="ct-notice is-warn" role="status">
+              <CreatorIcon name="test" size={14} />
+              <span>{alert}</span>
+            </div>
+          ))}
         </div>
       )}
-
-      {!settings.secretStorageAvailable && (
-        <div className="ct-notice is-warn" role="status">
-          <CreatorIcon name="test" size={16} />
-          <span>
-            系统安全存储不可用，Key 只能用于本次进程；重启后需要重新输入，无法迁移旧 Key。
-          </span>
-        </div>
-      )}
-
-      <div className="ct-model-summary">
-        <div className="ct-summary-tile is-ok">
-          <span>连接总数</span>
-          <strong>{settings.connections.length}</strong>
-          <small>{configured} 个已配置 Key</small>
-        </div>
-        <div className="ct-summary-tile">
-          <span>最近测试通过</span>
-          <strong>{passing}</strong>
-          <small>真实生成一次短文本</small>
-        </div>
-        <div className="ct-summary-tile is-muted">
-          <span>当前连接</span>
-          <strong>{activeConnection ? '已选' : '未选'}</strong>
-          <small>
-            {activeConnection
-              ? activeConnection.name
-              : '删除当前连接后不会自动改选'}
-          </small>
-        </div>
-      </div>
 
       {settings.connections.length === 0 ? (
         <div className="ct-empty-panel">
@@ -468,7 +478,7 @@ export const ModelsModule = ({
             <CreatorIcon name="models" size={28} />
           </span>
           <h3>还没有模型连接</h3>
-          <p>先添加一个 OpenAI 兼容端点或 Gemini 连接。首个连接会自动成为当前连接。</p>
+          <p>添加 OpenAI 兼容或 Gemini 连接，首个连接会自动启用。</p>
           <button type="button" className="ct-btn ct-btn-primary" onClick={openCreate}>
             <CreatorIcon name="plus" size={15} />
             添加连接
@@ -502,18 +512,18 @@ export const ModelsModule = ({
       )}
 
       {form && (
-        <section className="ct-model-form" aria-label={form.mode === 'create' ? '添加模型连接' : '编辑模型连接'}>
-          <header className="ct-note-form-head">
-            <div>
-              <strong>{form.mode === 'create' ? '添加模型连接' : `编辑 ${form.name || '连接'}`}</strong>
-              <span>Key 只用于本次保存，不会回填到列表；端点变更后需要重新输入并测试。</span>
-            </div>
+        <section
+          className="ct-model-form"
+          aria-label={form.mode === 'create' ? '添加模型连接' : '编辑模型连接'}
+        >
+          <header className="ct-model-form-head">
+            <strong>{form.mode === 'create' ? '添加连接' : `编辑 ${form.name || '连接'}`}</strong>
             <button type="button" className="ct-icon-btn" aria-label="关闭连接表单" onClick={() => setForm(null)}>
               <CreatorIcon name="close" size={15} />
             </button>
           </header>
 
-          <div className="ct-form-grid">
+          <div className="ct-model-form-grid">
             <label className="ct-field">
               <span className="ct-field-label">名称</span>
               <input
@@ -543,34 +553,32 @@ export const ModelsModule = ({
                 }}
               >
                 <option value="openai-compatible">OpenAI 兼容</option>
-                <option value="gemini">Gemini（固定官方地址）</option>
+                <option value="gemini">Gemini</option>
               </select>
             </label>
-          </div>
 
-          <label className="ct-field">
-            <span className="ct-field-label">
-              Base URL
-              {form.protocol === 'gemini' && <span className="ct-char-count">固定，不可修改</span>}
-            </span>
-            <input
-              className="ct-input"
-              value={form.protocol === 'gemini' ? GEMINI_BASE_URL : form.baseUrl}
-              disabled={form.protocol === 'gemini'}
-              placeholder="https://api.example.com/v1"
-              onChange={(event) => patchForm({ baseUrl: event.target.value })}
-            />
-            {endpointChanged && (
-              <span className="ct-field-warning">
-                已更换端点：旧 Key 仍绑定在原端点，需要重新输入 Key 并测试。
+            <label className="ct-field ct-field-full">
+              <span className="ct-field-label">
+                Base URL
+                {form.protocol === 'gemini' && <span className="ct-char-count">Gemini 固定地址</span>}
               </span>
-            )}
-          </label>
+              <input
+                className="ct-input"
+                value={form.protocol === 'gemini' ? GEMINI_BASE_URL : form.baseUrl}
+                disabled={form.protocol === 'gemini'}
+                placeholder="https://api.example.com/v1"
+                onChange={(event) => patchForm({ baseUrl: event.target.value })}
+              />
+              {endpointChanged && (
+                <span className="ct-field-warning">
+                  端点已变更：旧 Key 不再适用，请重新输入 Key 并测试。
+                </span>
+              )}
+            </label>
 
-          <div className="ct-form-grid">
             <label className="ct-field">
               <span className="ct-field-label">
-                已发现 / 已保存的模型
+                模型
                 <span className="ct-char-count">{formModels.length} 个</span>
               </span>
               <select
@@ -597,7 +605,7 @@ export const ModelsModule = ({
                 <input
                   className="ct-input"
                   value={form.manualModel}
-                  placeholder="例如：deepseek-chat"
+                  placeholder="deepseek-chat"
                   onChange={(event) => patchForm({ manualModel: event.target.value })}
                 />
                 <button
@@ -610,42 +618,40 @@ export const ModelsModule = ({
                 </button>
               </span>
             </label>
-          </div>
 
-          <div className="ct-form-grid">
             <label className="ct-field">
               <span className="ct-field-label">视觉能力</span>
               <select
                 className="ct-input"
                 value={form.vision}
+                title="未知时按纯文本处理"
                 onChange={(event) => patchForm({ vision: event.target.value as VisionSupport })}
               >
-                <option value="unknown">未知（按纯文本处理）</option>
-                <option value="yes">支持图片</option>
-                <option value="no">仅文本</option>
+                <option value="unknown">{VISION_LABEL.unknown}</option>
+                <option value="yes">{VISION_LABEL.yes}</option>
+                <option value="no">{VISION_LABEL.no}</option>
               </select>
             </label>
 
-            <div className="ct-inline-actions">
+            <div className="ct-field ct-field-action">
               <button
                 type="button"
                 className="ct-btn ct-btn-soft ct-btn-sm"
                 disabled={discoverBusy || !form.baseUrl.trim()}
-                title={form.baseUrl.trim() ? '请求宿主发现该端点的模型' : '先填写 Base URL'}
+                title={form.baseUrl.trim() ? '从端点拉取可用模型；失败不影响手填' : '先填写 Base URL'}
                 onClick={discoverForm}
               >
                 <CreatorIcon name={discoverBusy ? 'test' : 'plus'} size={14} />
                 {discoverBusy ? '发现中…' : '发现模型'}
               </button>
-              <span className="ct-inline-muted">发现失败不会阻断手填。</span>
             </div>
           </div>
 
           <label className="ct-field">
             <span className="ct-field-label">
-              API Key（仅本次输入）
+              API Key
               {editingConnection?.hasApiKey && (
-                <span className="ct-char-count">{KEY_STORAGE_LABEL[editingConnection.keyStorage]}</span>
+                <span className="ct-char-count">{KEY_STORAGE_SHORT[editingConnection.keyStorage]}</span>
               )}
             </span>
             <span className="ct-key-row">
@@ -654,42 +660,37 @@ export const ModelsModule = ({
                 type="password"
                 autoComplete="new-password"
                 value={form.apiKey}
+                title="Key 只用于本次保存，不会回填到列表"
                 placeholder={
                   keyNeedsReentry
-                    ? '端点已变更，请重新输入 Key'
+                    ? '重新输入 Key'
                     : editingConnection?.hasApiKey
-                      ? '已配置，留空保持原 Key'
+                      ? '留空保持原 Key'
                       : settings.secretStorageAvailable
-                        ? '输入本次使用的 API Key'
-                        : '安全存储不可用，Key 只用于本次进程'
+                        ? '输入 API Key'
+                        : '仅本次进程有效'
                 }
                 onChange={(event) => patchForm({ apiKey: event.target.value })}
               />
               {editingConnection?.hasApiKey && (
                 <button type="button" className="ct-text-btn is-danger" onClick={clearSavedKey}>
-                  清除已保存 Key
+                  清除
                 </button>
               )}
             </span>
-            <span className="ct-field-hint">
-              {editingConnection
-                ? editingConnection.keyNeedsReentry
-                  ? '已保存的 Key 与当前端点不匹配；重新输入后才会参与测试。'
-                  : KEY_STORAGE_LABEL[editingConnection.keyStorage]
-                : settings.secretStorageAvailable
-                  ? '首个连接保存后会自动成为当前连接。'
-                  : '系统安全存储不可用；保存后 Key 只在本次进程内有效。'}
-            </span>
+            {keyNeedsReentry && !endpointChanged && (
+              <span className="ct-field-warning">已保存的 Key 与当前端点不匹配，请重新输入。</span>
+            )}
           </label>
 
           {form.message && (
             <div className="ct-notice" role="status">
-              <CreatorIcon name="sparkle" size={16} />
+              <CreatorIcon name="sparkle" size={14} />
               <span>{form.message}</span>
             </div>
           )}
 
-          <footer className="ct-note-form-foot">
+          <footer className="ct-model-form-foot">
             <button type="button" className="ct-btn ct-btn-ghost ct-btn-sm" onClick={() => setForm(null)}>
               取消
             </button>
@@ -701,13 +702,13 @@ export const ModelsModule = ({
                 !form.model.trim()
                   ? '先选择或手填模型'
                   : hasUsableKey
-                    ? '只发测试请求'
+                    ? '只发测试请求，不保存'
                     : '先输入可用的 API Key'
               }
               onClick={testForm}
             >
               <CreatorIcon name="test" size={14} />
-              {testBusy ? '测试中…' : '测试当前表单'}
+              {testBusy ? '测试中…' : '测试'}
             </button>
             <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" onClick={submitForm}>
               <CreatorIcon name="check" size={14} />
@@ -716,16 +717,6 @@ export const ModelsModule = ({
           </footer>
         </section>
       )}
-
-      <div className="ct-notice">
-        <CreatorIcon name="models" size={16} />
-        <span>
-          连接列表只显示 Key 是否已配置和存储方式。已有 Key 绑定的端点发生变化时，必须重新输入并测试。
-          {settings.mode !== 'structured-local' && !settings.activeConnectionId
-            ? ' 当前没有选中连接，生成会走主进程的回退规则。'
-            : ''}
-        </span>
-      </div>
     </div>
   );
 };

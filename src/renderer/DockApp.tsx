@@ -718,10 +718,10 @@ export const DockApp: React.FC = () => {
         </div>
       )}
       {section === 'materials' && (
-        <div className="creator-native-actions">
-          <button className="btn btn-xs" type="button" onClick={() => void handleImportNote()}>导入文本</button>
-          <button className="btn btn-xs" type="button" onClick={() => void handleImportImages()}>导入图片</button>
-          <button className="btn btn-xs" type="button" onClick={async () => {
+        <div className="ct-native-import-bar" role="group" aria-label="导入素材">
+          <button className="ct-import-chip" type="button" onClick={() => void handleImportNote()}>导入文本</button>
+          <button className="ct-import-chip" type="button" onClick={() => void handleImportImages()}>导入图片</button>
+          <button className="ct-import-chip" type="button" onClick={async () => {
             const result = await window.gaoChuangApi.importVideoFiles();
             if (result.error) setLastFeedback({ ok: false, message: result.error });
           }}>导入视频</button>
@@ -804,41 +804,127 @@ export const DockApp: React.FC = () => {
       />
       </div>
       {section === 'editor' && actionPlatform && (
-        <div className="creator-native-actions">
-          <label>草稿平台
-            <select value={actionPlatform} onChange={(event) => setActivePlatform(event.target.value as PlatformId)}>
-              {platforms.map((item) => <option key={item.platform} value={item.platform}>{item.displayName}</option>)}
-            </select>
-          </label>
-          <button className="btn btn-xs" type="button" disabled={Boolean(busyAction)} onClick={() => void handleSavePlatformDraft(actionPlatform)}>保存平台草稿</button>
-          <button className="btn btn-xs" type="button" disabled={Boolean(busyAction)} onClick={() => handleOpenPlatformDraftBox(actionPlatform)}>打开草稿箱</button>
-          <button className="btn btn-xs" type="button" disabled={Boolean(busyAction)} onClick={() => void handleVerifyReopened(actionPlatform)}>核对重开页</button>
-          <button className="btn btn-xs" type="button" disabled={Boolean(busyAction)} onClick={() => {
-            window.gaoChuangApi.navigateCard(actionPlatform, actionPlatform === 'csdn'
-              ? 'https://editor.csdn.net/md/'
-              : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image');
-          }}>打开新编辑页</button>
-          <button className="btn btn-xs" type="button" onClick={async () => {
-            const ok = await window.gaoChuangApi.copyText(project.drafts[actionPlatform].body);
-            setLastFeedback({ ok, message: ok ? '正文已复制。' : '复制正文失败。' });
-          }}>复制正文</button>
-          {actionPlatform === 'csdn' && project.status.csdnDraftSavedAt && (
-            <span className="creator-native-notice">
-              {project.status.csdnVerifyMethod === 'reopen-check' ? '草稿箱重开核对通过' : '平台草稿已保存，待重开核对'}
-            </span>
-          )}
-          <form onSubmit={(event) => {
-            event.preventDefault();
-            const form = new FormData(event.currentTarget);
-            const instruction = String(form.get('instruction') ?? '').trim();
-            const paragraph = String(form.get('paragraph') ?? '');
-            if (instruction) void handleRewriteParagraph(actionPlatform, paragraph ? Number(paragraph) - 1 : null, instruction);
-          }}>
-            <input name="instruction" aria-label="改写指令" placeholder="改写指令" required />
-            <input name="paragraph" type="number" min={1} aria-label="段落序号" placeholder="段落序号（选填）" />
-            <button className="btn btn-xs" type="submit" disabled={Boolean(busyAction)}>改写</button>
+        <section className="ct-native-toolbar" aria-label="平台草稿与定向改写">
+          <div className="ct-native-toolbar-head">
+            <div className="ct-platform-segment" role="group" aria-label="草稿目标平台">
+              {platforms.map((item) => {
+                const isSelected = item.platform === actionPlatform;
+                return (
+                  <button
+                    key={item.platform}
+                    type="button"
+                    className={`ct-platform-seg-btn platform-${item.platform} ${isSelected ? 'is-active' : ''}`}
+                    aria-pressed={isSelected}
+                    onClick={() => setActivePlatform(item.platform)}
+                  >
+                    <span className={`ct-dot platform-${item.platform}`} aria-hidden="true" />
+                    <span>{item.displayName}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="ct-native-toolbar-meta">
+              {actionPlatform === 'csdn' && project.status.csdnDraftSavedAt && (
+                <span
+                  className={`ct-verify-pill ${
+                    project.status.csdnVerifyMethod === 'reopen-check' ? 'is-ok' : 'is-warn'
+                  }`}
+                >
+                  {project.status.csdnVerifyMethod === 'reopen-check' ? '已核对通过' : '待重开核对'}
+                </span>
+              )}
+              <button
+                className="ct-toolbar-ghost-btn"
+                type="button"
+                onClick={async () => {
+                  const ok = await window.gaoChuangApi.copyText(project.drafts[actionPlatform].body);
+                  setLastFeedback({ ok, message: ok ? '正文已复制。' : '复制正文失败。' });
+                }}
+              >
+                复制正文
+              </button>
+            </div>
+          </div>
+
+          <div className="ct-native-action-grid">
+            <button
+              className="ct-toolbar-btn"
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleSavePlatformDraft(actionPlatform)}
+            >
+              保存平台草稿
+            </button>
+            <button
+              className="ct-toolbar-btn"
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() => handleOpenPlatformDraftBox(actionPlatform)}
+            >
+              打开草稿箱
+            </button>
+            <button
+              className="ct-toolbar-btn"
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleVerifyReopened(actionPlatform)}
+            >
+              核对重开页
+            </button>
+            <button
+              className="ct-toolbar-btn"
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() => {
+                window.gaoChuangApi.navigateCard(
+                  actionPlatform,
+                  actionPlatform === 'csdn'
+                    ? 'https://editor.csdn.net/md/'
+                    : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
+                );
+              }}
+            >
+              打开新编辑页
+            </button>
+          </div>
+
+          <form
+            className="ct-rewrite-bar"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const formEl = event.currentTarget;
+              const form = new FormData(formEl);
+              const instruction = String(form.get('instruction') ?? '').trim();
+              const paragraph = String(form.get('paragraph') ?? '');
+              if (instruction) {
+                void handleRewriteParagraph(actionPlatform, paragraph ? Number(paragraph) - 1 : null, instruction);
+                formEl.reset();
+              }
+            }}
+          >
+            <input
+              className="ct-rewrite-input"
+              name="instruction"
+              aria-label="改写指令"
+              placeholder="输入定向改写指令…"
+              required
+            />
+            <span className="ct-rewrite-divider" aria-hidden="true" />
+            <input
+              className="ct-rewrite-para"
+              name="paragraph"
+              type="number"
+              min={1}
+              aria-label="段落序号（选填）"
+              title="段落序号（选填，留空改写全文）"
+              placeholder="段落"
+            />
+            <button className="ct-rewrite-submit" type="submit" disabled={Boolean(busyAction)}>
+              改写
+            </button>
           </form>
-        </div>
+        </section>
       )}
     </FloatingToolDock>
   );

@@ -432,11 +432,15 @@ function raiseTopmostViews(): void {
     }
   };
 
-  if (topOverlayLayer === 'creator' || creatorPanelOpen) {
-    raiseDock();
-    raiseCreator();
+  if (creatorPanelOpen) {
+    if (topOverlayLayer === 'creator') {
+      raiseDock();
+      raiseCreator();
+    } else {
+      raiseCreator();
+      raiseDock();
+    }
   } else {
-    raiseCreator();
     raiseDock();
   }
 
@@ -553,17 +557,17 @@ function broadcastCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | nu
 
 function applyCreatorGlassSurface(): void {
   if (!creatorBackdropView) return;
+  if (!creatorPanelOpen) {
+    creatorBackdropView.setVisible(false);
+    return;
+  }
   try {
     creatorBackdropView.setBackgroundColor(
       currentTheme === 'dark'
-        ? creatorPanelOpen
-          ? 'rgba(22, 22, 26, 0.72)'
-          : 'rgba(28, 28, 32, 0.56)'
-        : creatorPanelOpen
-          ? 'rgba(244, 247, 252, 0.78)'
-          : 'rgba(240, 244, 250, 0.68)'
+        ? 'rgba(22, 22, 26, 0.72)'
+        : 'rgba(244, 247, 252, 0.78)'
     );
-    creatorBackdropView.setBackgroundBlur(creatorPanelOpen ? 24 : 18);
+    creatorBackdropView.setBackgroundBlur(24);
     creatorBackdropView.setVisible(true);
   } catch {
     // Graceful fallback if compositor ignores blur
@@ -574,6 +578,22 @@ function applyCreatorGlassSurface(): void {
 function syncCreatorPanelGeometry(broadcast = true, restoredFocusTarget: FocusRestoreTarget | null = null): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const state = buildCreatorPanelState(restoredFocusTarget);
+
+  if (!creatorPanelOpen) {
+    if (creatorBackdropView) {
+      creatorBackdropView.setVisible(false);
+      creatorBackdropView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    }
+    if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
+      creatorPanelView.setVisible(false);
+      creatorPanelView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    }
+    if (broadcast) {
+      broadcastToUiViews('creator:state-changed', state);
+    }
+    return;
+  }
+
   const { x, y, width, height, radius } = state.bounds;
 
   if (creatorBackdropView) {
@@ -586,6 +606,7 @@ function syncCreatorPanelGeometry(broadcast = true, restoredFocusTarget: FocusRe
   }
   if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
     creatorPanelView.setBounds({ x, y, width, height });
+    creatorPanelView.setVisible(true);
   }
   applyCreatorGlassSurface();
   if (broadcast) {
@@ -1023,7 +1044,7 @@ function getDockBackdropGeometry(state: DockState): { x: number; y: number; widt
     const localTop = Math.max(8, Math.round(midLocalY - pillH / 2));
     return { x: 14, y: TITLEBAR_HEIGHT + localTop, width: 52, height: pillH, radius: 26 };
   }
-  return { x: 12, y: TITLEBAR_HEIGHT + 6, width: 392, height: Math.max(360, surfaceH - 18), radius: 16 };
+  return { x: 12, y: TITLEBAR_HEIGHT + 6, width: 524, height: Math.max(360, surfaceH - 18), radius: 16 };
 }
 
 function getDockWebViewGeometry(state: DockState): { x: number; y: number; width: number; height: number } {
@@ -1033,7 +1054,7 @@ function getDockWebViewGeometry(state: DockState): { x: number; y: number; width
   const h = Math.max(420, content.height);
   const surfaceH = Math.max(360, h - TITLEBAR_HEIGHT);
   // Keep x=0, y=TITLEBAR_HEIGHT, height=surfaceH invariant across ALL states so the droplet NEVER jumps vertically!
-  const width = state === 'hidden' ? 18 : state === 'pill' ? 82 : 416;
+  const width = state === 'hidden' ? 18 : state === 'pill' ? 82 : 548;
   return { x: 0, y: TITLEBAR_HEIGHT, width, height: surfaceH };
 }
 
@@ -2610,7 +2631,7 @@ function createCreatorPanelView(): WebContentsView {
   } catch {
     // Graceful fallback
   }
-  creatorBackdropView.setVisible(true);
+  creatorBackdropView.setVisible(false);
   mainWindow!.contentView.addChildView(creatorBackdropView);
 
   creatorPanelView = new WebContentsView({
@@ -2622,6 +2643,7 @@ function createCreatorPanelView(): WebContentsView {
     }
   });
   creatorPanelView.setBackgroundColor('#00000000');
+  creatorPanelView.setVisible(false);
   attachCtrlCameraListener(creatorPanelView.webContents);
 
   if (options.devServerUrl) {

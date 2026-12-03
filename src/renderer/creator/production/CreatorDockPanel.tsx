@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { CreatorIcon } from '../Icon';
 import type { IconName } from '../Icon';
 import { EditorModule } from './EditorModule';
@@ -10,6 +11,7 @@ import type {
   WorkbenchSectionId
 } from './types';
 import './production.css';
+import './ai-theme.css';
 
 interface SectionMeta {
   id: WorkbenchSectionId;
@@ -87,18 +89,19 @@ const AiSummary = ({ composer }: { composer: CreatorDockPanelProps['composer'] }
         .filter((result): result is CreatorPlatformResult => Boolean(result))
     : [];
 
+  const runState = composer.activeRun && !composer.activeRun.finishedAt
+    ? 'is-running'
+    : composer.open
+      ? 'is-open'
+      : 'is-idle';
+  const runStateLabel = runState === 'is-running' ? '运行中' : runState === 'is-open' ? '输入器已展开' : '输入器已收起';
+
   return (
     <div className="ct-dock-ai">
-      <div className="ct-ai-heading">
-        <div>
-          <span className="ct-eyebrow">独立底部输入器</span>
-          <h2>
-            {composer.open ? '输入器已展开' : '输入器已收起'}
-            {composer.compact ? ' · 窄窗布局' : ''}
-          </h2>
-          <p>
-            文本、附件、平台与素材勾选都由宿主保留；提交只发一个运行事件，生成结果只回编辑栏。
-          </p>
+      <div className="ct-ai-topbar">
+        <div className="ct-ai-title">
+          <span className={`ct-ai-state-dot ${runState}`} title={runStateLabel} aria-hidden="true" />
+          <h2>AI 创作输入器</h2>
         </div>
         <button
           type="button"
@@ -127,6 +130,12 @@ const AiSummary = ({ composer }: { composer: CreatorDockPanelProps['composer'] }
               <div
                 key={platform.platform}
                 className={`ct-ai-platform-card ${checked ? 'is-checked' : ''}`}
+                style={
+                  {
+                    '--platform-accent': `var(--accent-${platform.platform})`,
+                    '--platform-soft': `var(--accent-${platform.platform}-soft)`
+                  } as CSSProperties
+                }
               >
                 <span className="ct-platform-mark">{platform.displayName.slice(0, 1)}</span>
                 <div>
@@ -192,26 +201,25 @@ const AiSummary = ({ composer }: { composer: CreatorDockPanelProps['composer'] }
             </span>
           </div>
           <div className="ct-dock-chip-row">
-            {results.map((result) => (
-              <span key={result.platformId} className="ct-result-chip">
-                <span className={`ct-dot platform-${result.platformId}`} />
-                {result.platformId}
-                <span className={`ct-status-pill ${runTone(result)}`}>
-                  <span className="ct-status-dot" aria-hidden="true" />
-                  {RUN_STATUS_LABEL[result.status]}
+            {results.map((result) => {
+              const platformMeta = composer.openPlatforms.find(
+                (item) => item.platform === result.platformId
+              );
+              return (
+                <span key={result.platformId} className="ct-result-chip">
+                  <span className={`ct-dot platform-${result.platformId}`} />
+                  {platformMeta?.displayName ?? (result.platformId === 'xhs' ? '小红书' : 'CSDN')}
+                  <span className={`ct-status-pill ${runTone(result)}`}>
+                    <span className="ct-status-dot" aria-hidden="true" />
+                    {RUN_STATUS_LABEL[result.status]}
+                  </span>
                 </span>
-              </span>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
 
-      <div className="ct-dock-chip-row">
-        <span className="ct-result-chip is-muted">指令 {composer.instruction.trim().length} 字</span>
-        <span className="ct-result-chip is-muted">素材 {composer.selectedMaterialIds.length}</span>
-        <span className="ct-result-chip is-muted">平台 {composer.selectedPlatformIds.length}</span>
-        <span className="ct-result-chip is-muted">附件 {composer.attachments.length}</span>
-      </div>
     </div>
   );
 };
@@ -228,7 +236,9 @@ export const CreatorDockPanel = ({
   review,
   models,
   composer,
-  notice
+  notice,
+  showRail = false,
+  showHeader = false
 }: CreatorDockPanelProps) => {
   const activeMeta = SECTIONS.find((section) => section.id === activeSection) ?? SECTIONS[0];
 
@@ -241,42 +251,52 @@ export const CreatorDockPanel = ({
   };
 
   return (
-    <div className="ct-dock">
-      <nav className="ct-dock-rail" aria-label="创作工作台入口">
-        {SECTIONS.map((section) => (
-          <button
-            key={section.id}
-            type="button"
-            className={`ct-dock-rail-btn ${activeSection === section.id ? 'is-active' : ''}`}
-            aria-current={activeSection === section.id ? 'page' : undefined}
-            aria-label={`${section.label}：${section.hint}`}
-            title={`${section.label} · ${section.hint}`}
-            onClick={() => onSectionChange(section.id)}
-          >
-            <span className="ct-dock-icon">
-              <CreatorIcon name={section.icon} size={17} />
-            </span>
-            <span>{section.label}</span>
-          </button>
-        ))}
-        <div className="ct-dock-rail-foot">
-          <span className="creator-live-dot" aria-hidden="true" />
-          <strong>{editor.platforms.length}</strong>
-          <span>平台</span>
-        </div>
-      </nav>
+    <div className={`ct-dock ${showRail ? '' : 'is-single-pane'}`}>
+      {showRail && (
+        <nav className="ct-dock-rail" aria-label="创作工作台入口">
+          {SECTIONS.map((section) => (
+            <button
+              key={section.id}
+              type="button"
+              className={`ct-dock-rail-btn ${activeSection === section.id ? 'is-active' : ''}`}
+              aria-current={activeSection === section.id ? 'page' : undefined}
+              aria-label={`${section.label}：${section.hint}`}
+              title={`${section.label} · ${section.hint}`}
+              onClick={() => onSectionChange(section.id)}
+            >
+              <span className="ct-dock-icon">
+                <CreatorIcon name={section.icon} size={17} />
+              </span>
+              <span>{section.label}</span>
+            </button>
+          ))}
+          <div className="ct-dock-rail-foot">
+            <span className="creator-live-dot" aria-hidden="true" />
+            <strong>{editor.platforms.length}</strong>
+            <span>平台</span>
+          </div>
+        </nav>
+      )}
 
-      <section className="ct-dock-panel" aria-label={activeMeta.label}>
-        <header className="ct-dock-head">
-          <h1>{activeMeta.label}</h1>
-          <p>{activeMeta.description}</p>
-          {notice && (
-            <div className="ct-dock-notice" role="status" aria-live="polite">
-              <CreatorIcon name="check" size={13} />
-              {notice}
-            </div>
-          )}
-        </header>
+      <section className={`ct-dock-panel ${showRail ? '' : 'is-frameless'}`} aria-label={activeMeta.label}>
+        {showHeader && (
+          <header className="ct-dock-head">
+            <h1>{activeMeta.label}</h1>
+            <p>{activeMeta.description}</p>
+            {notice && (
+              <div className="ct-dock-notice" role="status" aria-live="polite">
+                <CreatorIcon name="check" size={13} />
+                {notice}
+              </div>
+            )}
+          </header>
+        )}
+        {!showHeader && notice && (
+          <div className="ct-dock-notice is-floating" role="status" aria-live="polite">
+            <CreatorIcon name="check" size={13} />
+            <span>{notice}</span>
+          </div>
+        )}
         <div className="ct-dock-body">{renderPanel()}</div>
       </section>
     </div>

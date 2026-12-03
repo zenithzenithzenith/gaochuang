@@ -983,6 +983,8 @@ export const CreatorWorkbenchDemo = () => {
       ) : (
         <CreatorDockPanel
           activeSection={activeSection}
+          showRail
+          showHeader
           onSectionChange={(section) => {
             setActiveSection(section);
             if (section === 'ai') setComposerOpen(true);

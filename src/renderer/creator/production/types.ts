@@ -303,4 +303,8 @@ export interface CreatorDockPanelProps {
     'selectedPlatformIds' | 'availableNotes' | 'selectedMaterialIds' |
     'instruction' | 'attachments' | 'activeRun' | 'onToggleOpen'>;
   notice?: string;
+  /** 是否在展开面板内显示内置竖向导航轨（默认 false，由外层悬浮边栏激活切换）。 */
+  showRail?: boolean;
+  /** 是否在展开面板顶部显示标题与说明卡片（默认 false，保持精简）。 */
+  showHeader?: boolean;
 }

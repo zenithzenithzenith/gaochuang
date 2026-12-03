@@ -198,6 +198,10 @@ export const CreatorPanelApp: React.FC = () => {
     ])]);
   };
 
+  if (!panelState.open) {
+    return null;
+  }
+
   return (
     <div className="creator-root creator-native-view">
       {panelState.open && (readOnlyFutureVersion || submitMessage) && (
