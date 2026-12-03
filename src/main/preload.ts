@@ -48,6 +48,7 @@ const api: GaoChuangApi = {
   deleteNote: (noteId: string) => ipcRenderer.invoke('notes:delete', { noteId }),
   updateNotePlacement: (noteId: string, position: NoteCanvasPosition | null) =>
     ipcRenderer.invoke('notes:update-placement', { noteId, position }),
+  updateCanvasNotes: (updates) => ipcRenderer.invoke('notes:update-canvas-layouts', updates),
   bindNotePlatform: (noteId: string, platformId: PlatformId) =>
     ipcRenderer.invoke('notes:bind-platform', { noteId, platformId }),
   unbindNotePlatform: (noteId: string, platformId: PlatformId) =>

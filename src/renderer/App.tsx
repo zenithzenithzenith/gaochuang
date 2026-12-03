@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import type {
   AppMenuCommand,
   BootstrapInfo,
-  MaterialNote,
   PlatformId,
   PlatformPageStatus,
   ProjectDocument,
@@ -25,7 +24,7 @@ function formatRecTime(sec: number): string {
 
 export const App: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
-  const [projectNotes, setProjectNotes] = useState<MaterialNote[]>([]);
+  const [project, setProject] = useState<ProjectDocument | null>(null);
   const [activeMenuIdx, setActiveMenuIdx] = useState(0);
   const [resetCameraTick, setResetCameraTick] = useState(0);
   const [pageStatuses, setPageStatuses] = useState<Record<PlatformId, PlatformPageStatus>>({
@@ -155,7 +154,7 @@ export const App: React.FC = () => {
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
       setBootstrap(info);
-      setProjectNotes(proj.notes || []);
+      setProject(proj);
       requestAnimationFrame(() => {
         window.gaoChuangApi.notifyUiFirstFrame();
       });
@@ -164,7 +163,7 @@ export const App: React.FC = () => {
     void init();
 
     const offProject = window.gaoChuangApi.onProjectUpdated((proj: ProjectDocument) => {
-      setProjectNotes(proj.notes || []);
+      setProject(proj);
     });
 
     const offStatus = window.gaoChuangApi.onCardStatusChanged((st) => {
@@ -319,7 +318,9 @@ export const App: React.FC = () => {
         <WorkspaceCanvas
           pages={bootstrap.pages}
           pageStatuses={pageStatuses}
-          notes={projectNotes}
+          notes={project?.notes ?? []}
+          images={project?.material.images ?? []}
+          onNoteLayoutError={showToast}
           resetCameraTick={resetCameraTick}
           onSelectActivePlatform={(p) => window.gaoChuangApi.notifyPlatformSelected(p)}
           onRemoveNoteFromCanvas={(noteId) => {

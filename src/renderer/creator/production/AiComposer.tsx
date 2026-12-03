@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { CreatorIcon } from '../Icon';
+import { MaterialPreviewCard } from './MaterialPreviewCard';
 import type {
   ComposerAttachment,
   CreatorComposerProps,
@@ -237,33 +238,14 @@ export const CreatorComposer = ({
                 {availableNotes.length === 0 && (
                   <span className="ct-inline-muted">素材列表为空，可先到「素材」新建。</span>
                 )}
-                {availableNotes.map((note) => {
-                  const checked = selectedMaterialIds.includes(note.id);
-                  return (
-                    <button
-                      key={note.id}
-                      type="button"
-                      className={`ct-material-pick ${checked ? 'is-checked' : ''}`}
-                      aria-pressed={checked}
-                      onClick={() => onToggleMaterial(note.id)}
-                    >
-                      <CreatorIcon
-                        name={
-                          note.kind === 'link'
-                            ? 'link'
-                            : note.kind === 'image'
-                              ? 'image'
-                              : note.kind === 'video'
-                                ? 'video'
-                                : 'text'
-                        }
-                        size={12}
-                      />
-                      {note.title}
-                      <CreatorIcon name={checked ? 'check' : 'plus'} size={11} />
-                    </button>
-                  );
-                })}
+                {availableNotes.map((note) => (
+                  <MaterialPreviewCard
+                    key={note.id}
+                    note={note}
+                    selected={selectedMaterialIds.includes(note.id)}
+                    onToggle={() => onToggleMaterial(note.id)}
+                  />
+                ))}
               </div>
             </div>
 

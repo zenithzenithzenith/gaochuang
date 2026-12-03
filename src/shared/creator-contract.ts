@@ -66,6 +66,37 @@ export function normalizeMaterialNoteKind(raw: unknown): MaterialNoteKind {
 export interface NoteCanvasPosition {
   canvasX: number;
   canvasY: number;
+  width?: number;
+  height?: number;
+  contentZoom?: number;
+}
+
+export interface NoteCanvasUpdate {
+  noteId: string;
+  position: NoteCanvasPosition;
+}
+
+export const NOTE_CANVAS_LIMITS = {
+  minWidth: 150,
+  minHeight: 104,
+  maxSize: 2000,
+  minZoom: 0.5,
+  maxZoom: 2
+} as const;
+
+export function normalizeNoteCanvasPosition(position: NoteCanvasPosition): NoteCanvasPosition {
+  const { canvasX, canvasY, width, height, contentZoom } = position;
+  const { minWidth, minHeight, maxSize, minZoom, maxZoom } = NOTE_CANVAS_LIMITS;
+  return {
+    canvasX: Math.round(canvasX),
+    canvasY: Math.round(canvasY),
+    ...(typeof width === 'number' && Number.isFinite(width)
+      ? { width: Math.round(Math.min(maxSize, Math.max(minWidth, width))) } : {}),
+    ...(typeof height === 'number' && Number.isFinite(height)
+      ? { height: Math.round(Math.min(maxSize, Math.max(minHeight, height))) } : {}),
+    ...(typeof contentZoom === 'number' && Number.isFinite(contentZoom)
+      ? { contentZoom: Math.round(Math.min(maxZoom, Math.max(minZoom, contentZoom)) * 100) / 100 } : {})
+  };
 }
 
 /** 便签画布位置与多目标绑定分离存储；绑定不会移动已有便签 */
@@ -112,12 +143,12 @@ export function setNoteCanvasPosition(
   updatedAt?: string
 ): MaterialNote {
   if (position && Number.isFinite(position.canvasX) && Number.isFinite(position.canvasY)) {
-    const canvasX = Math.round(position.canvasX);
-    const canvasY = Math.round(position.canvasY);
+    const canvasPosition = normalizeNoteCanvasPosition({ ...note.canvasPosition, ...position });
+    const { canvasX, canvasY } = canvasPosition;
     return {
       ...note,
       placement: { kind: 'canvas', canvasX, canvasY },
-      canvasPosition: { canvasX, canvasY },
+      canvasPosition,
       ...(updatedAt ? { updatedAt } : {})
     };
   }

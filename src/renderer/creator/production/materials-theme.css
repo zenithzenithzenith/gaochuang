@@ -261,10 +261,11 @@
   gap: 8px;
 }
 
-/* 便签网格：两列，无倾斜 */
+/* 便签网格：两列，无倾斜，各卡按内容紧凑排版不强制同高 */
 .creator-native-dock .ct-material-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 10px;
 }
 
@@ -341,11 +342,35 @@
 }
 
 .creator-native-dock .ct-material-card .ct-note-media {
-  height: 60px;
+  height: 92px;
   margin: 0;
   border: 1px solid var(--gc-card-border);
   border-radius: 10px;
   background: color-mix(in oklab, var(--note-accent) 10%, var(--gc-well-bg));
+}
+
+.creator-native-dock .ct-material-card .ct-note-media.has-thumbnail {
+  display: block;
+  height: auto;
+  min-height: 92px;
+  max-height: 220px;
+  padding: 0;
+  background: var(--gc-well-bg);
+}
+
+.creator-native-dock .ct-material-card .ct-note-media.has-thumbnail .ct-note-thumbnail {
+  position: static;
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 220px;
+  object-fit: contain;
+}
+
+.creator-native-dock .ct-material-card .ct-note-media.has-thumbnail .ct-note-media-badge {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
 }
 
 .creator-native-dock .ct-material-card .ct-note-media.is-video {
@@ -367,10 +392,27 @@
   overflow-wrap: anywhere;
 }
 
-.creator-native-dock .ct-material-card .ct-note-body {
+.creator-native-dock .ct-material-card .ct-note-body > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
   color: var(--text-secondary);
   font-size: 11px;
-  -webkit-line-clamp: 2;
+  line-height: 1.48;
+}
+
+.creator-native-dock .ct-material-card.kind-text .ct-note-body {
+  padding: 6px 8px;
+  border: 1px solid color-mix(in oklab, var(--note-accent) 14%, var(--gc-card-border));
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--note-accent) 6%, var(--gc-well-bg));
+}
+
+.creator-native-dock .ct-material-card.kind-text .ct-note-body > span {
+  -webkit-line-clamp: 5;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .creator-native-dock .ct-material-card .ct-note-link {
@@ -419,6 +461,49 @@
   color: var(--text-primary);
 }
 
+/* 图片完整地址查看/复制面板 */
+.creator-native-dock .ct-material-address-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 8px;
+  background: var(--gc-well-bg);
+}
+
+.creator-native-dock .ct-material-address-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 54px;
+  overflow-y: auto;
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  word-break: break-all;
+  user-select: all;
+}
+
+.creator-native-dock .ct-material-address-copy {
+  flex: 0 0 auto;
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--gc-card-border);
+  border-radius: 6px;
+  background: var(--gc-pill-bg);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.creator-native-dock .ct-material-address-copy:hover {
+  background: var(--gc-pill-bg-hover);
+  border-color: var(--gc-card-border-strong);
+}
+
 /* 卡片操作 */
 .creator-native-dock .ct-material-actions {
   display: flex;
@@ -427,6 +512,16 @@
   margin-top: 2px;
   padding-top: 6px;
   border-top: 1px solid var(--gc-card-border);
+}
+
+.creator-native-dock .ct-material-actions .ct-material-address-btn.is-active {
+  background: color-mix(in oklab, var(--note-accent) 14%, transparent);
+  color: var(--note-accent);
+}
+
+.creator-native-dock .ct-material-actions .ct-material-address-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .creator-native-dock .ct-materials .ct-text-btn {

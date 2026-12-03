@@ -11,6 +11,7 @@ import {
   unbindNoteFromPlatform
 } from '../dist-electron/shared/creator-contract.js';
 import {
+  applyNoteCanvasUpdates,
   createDefaultProjectV2,
   migrateProjectDocument,
   prepareProjectForSave,
@@ -107,6 +108,42 @@ test('material note kinds normalize snippet->text and platform binding never mov
   assert.equal(backToTray.canvasPosition, null);
   assert.deepEqual(backToTray.placement, { kind: 'tray' });
   assert.deepEqual(backToTray.boundPlatformIds, ['csdn']);
+});
+
+test('canvas layout updates survive disk reload and keep note content and platform bindings', () => {
+  const workspace = makeTempDir();
+  try {
+    const disk = new ProjectDiskStore(workspace);
+    const project = disk.loadProject();
+    const base = {
+      id: 'note-on-canvas',
+      kind: 'text',
+      title: '画布便签',
+      content: '原始正文',
+      sourcePath: null,
+      createdAt: '2026-12-03 10:00:00',
+      updatedAt: '2026-12-03 10:00:00',
+      placement: { kind: 'tray' },
+      canvasPosition: null,
+      boundPlatformIds: ['csdn']
+    };
+    project.notes = [setNoteCanvasPosition(base, { canvasX: 85, canvasY: 90 }), { ...base, id: 'tray-note' }];
+    const layout = { canvasX: 120, canvasY: 116, width: 312, height: 230, contentZoom: 1.25 };
+    const updated = applyNoteCanvasUpdates(project, [
+      { noteId: 'note-on-canvas', position: layout },
+      { noteId: 'tray-note', position: layout }
+    ]);
+    assert.equal(disk.saveProject(updated).ok, true);
+    const [placed, tray] = disk.loadProject().notes;
+    assert.deepEqual(placed.canvasPosition, layout);
+    assert.deepEqual(placed.boundPlatformIds, ['csdn']);
+    assert.equal(placed.content, '原始正文');
+    assert.equal(tray.canvasPosition, null);
+    const movedAgain = setNoteCanvasPosition(placed, { canvasX: 200, canvasY: 100 });
+    assert.deepEqual(movedAgain.canvasPosition, { ...layout, canvasX: 200, canvasY: 100 });
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
 });
 
 test('migrateProjectDocument handles real v1 fixtures (FIX-01..10), idempotency, and synthetic schemaVersion:0', () => {

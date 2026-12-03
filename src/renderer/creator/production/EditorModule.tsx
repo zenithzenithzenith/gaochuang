@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { CreatorIcon } from '../Icon';
+import { MaterialPreviewCard } from './MaterialPreviewCard';
 import type {
   CreatorPlatformResult,
   CreatorPlatformStatus,
@@ -397,33 +398,14 @@ const PlatformEditCard = ({
               </div>
               <div className="ct-bound-note-list">
                 {notes.length === 0 && <span className="ct-inline-muted">暂无素材</span>}
-                {notes.map((note) => {
-                  const bound = note.boundPlatformIds.includes(platform.platform);
-                  return (
-                    <button
-                      key={note.id}
-                      type="button"
-                      className={`ct-bound-note ${bound ? 'is-bound' : ''}`}
-                      aria-pressed={bound}
-                      onClick={() => onToggleNoteBinding(note.id)}
-                    >
-                      <CreatorIcon
-                        name={
-                          note.kind === 'link'
-                            ? 'link'
-                            : note.kind === 'image'
-                              ? 'image'
-                              : note.kind === 'video'
-                                ? 'video'
-                                : 'text'
-                        }
-                        size={12}
-                      />
-                      <span>{note.title}</span>
-                      <CreatorIcon name={bound ? 'check' : 'plus'} size={11} />
-                    </button>
-                  );
-                })}
+                {notes.map((note) => (
+                  <MaterialPreviewCard
+                    key={note.id}
+                    note={note}
+                    selected={note.boundPlatformIds.includes(platform.platform)}
+                    onToggle={() => onToggleNoteBinding(note.id)}
+                  />
+                ))}
               </div>
             </aside>
           </div>

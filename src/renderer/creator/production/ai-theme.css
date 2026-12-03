@@ -258,11 +258,12 @@
   color: var(--gc-accent-ink);
 }
 
-/* 素材胶囊 */
+/* 关联素材预览卡片列表 */
 .ct-composer-dock.is-open .ct-material-picker {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
 }
 
 .ct-composer-dock.is-open .ct-material-pick {

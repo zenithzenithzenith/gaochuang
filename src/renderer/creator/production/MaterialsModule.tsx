@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { CreatorIcon } from '../Icon';
 import type {
@@ -62,6 +62,37 @@ function placementLabel(note: WorkbenchNote): string {
   return `绑定在 ${note.placement.platformId}`;
 }
 
+function isLikelyAddress(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return (
+    /^(https?:\/\/|file:\/\/|data:)/i.test(trimmed) ||
+    /^[A-Za-z]:[\\/]/.test(trimmed) ||
+    /^(\/|~\/|\.\.?\/)/.test(trimmed) ||
+    /^[^\s]+\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i.test(trimmed)
+  );
+}
+
+function resolveImageAddress(note: WorkbenchNote): string {
+  if (note.sourcePath?.trim()) return note.sourcePath.trim();
+  if (note.href?.trim()) return note.href.trim();
+  if (note.kind === 'image' && isLikelyAddress(note.content)) {
+    return note.content.trim();
+  }
+  return '';
+}
+
+function shouldShowNoteBody(note: WorkbenchNote, imageAddress: string): boolean {
+  const trimmed = note.content.trim();
+  if (!trimmed) return false;
+  if (note.kind === 'image') {
+    if (trimmed === imageAddress || isLikelyAddress(trimmed)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export const MaterialsModule = ({
   notes,
   platforms,
@@ -81,7 +112,38 @@ export const MaterialsModule = ({
   const [form, setForm] = useState<NoteFormState | null>(null);
   const [formError, setFormError] = useState('');
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [openAddressId, setOpenAddressId] = useState<string | null>(null);
+  const [copiedAddressId, setCopiedAddressId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const pointerDrag = useRef<{ id: number; x: number; y: number; started: boolean } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const copyAddress = async (noteId: string, address: string) => {
+    try {
+      if (window.gaoChuangApi) {
+        if (!await window.gaoChuangApi.copyText(address)) return;
+      } else {
+        await navigator.clipboard.writeText(address);
+      }
+    } catch {
+      return;
+    }
+    setCopiedAddressId(noteId);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedAddressId((current) => (current === noteId ? null : current));
+      copyTimerRef.current = null;
+    }, 1600);
+  };
 
   const filtered = useMemo(
     () => (filter === 'all' ? notes : notes.filter((note) => note.kind === filter)),
@@ -327,6 +389,9 @@ export const MaterialsModule = ({
         <div className="ct-material-grid">
           {filtered.map((note) => {
             const bound = note.boundPlatformIds.length > 0;
+            const imageAddress = note.kind === 'image' ? resolveImageAddress(note) : '';
+            const showBody = shouldShowNoteBody(note, imageAddress);
+            const addressOpen = openAddressId === note.id;
             return (
               <article
                 key={note.id}
@@ -367,6 +432,7 @@ export const MaterialsModule = ({
                 }}
                 onPointerCancel={() => { pointerDrag.current = null; }}
                 onKeyDown={(event) => {
+                  if ((event.target as HTMLElement).closest('button, input, textarea, select, a')) return;
                   if (event.key !== 'Enter' && event.key !== ' ') return;
                   if (event.nativeEvent.isComposing) return;
                   if (!selectedPlatformId) return;
@@ -387,11 +453,27 @@ export const MaterialsModule = ({
                 </span>
 
                 {note.kind === 'image' && (
-                  <span className="ct-note-media" aria-hidden="true">
-                    {note.thumbnail && <img className="ct-note-thumbnail" src={note.thumbnail} alt="" draggable={false} />}
-                    <span className="ct-note-media-glow" />
-                    <span className="ct-note-media-badge">IMG</span>
-                    <span className="ct-note-media-label">素材图片</span>
+                  <span
+                    className={`ct-note-media ${note.thumbnail ? 'has-thumbnail' : ''}`}
+                    aria-hidden="true"
+                  >
+                    {note.thumbnail ? (
+                      <>
+                        <img
+                          className="ct-note-thumbnail"
+                          src={note.thumbnail}
+                          alt=""
+                          draggable={false}
+                        />
+                        <span className="ct-note-media-badge">IMG</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="ct-note-media-glow" />
+                        <span className="ct-note-media-badge">IMG</span>
+                        <span className="ct-note-media-label">素材图片</span>
+                      </>
+                    )}
                   </span>
                 )}
                 {note.kind === 'video' && (
@@ -408,7 +490,7 @@ export const MaterialsModule = ({
                 )}
 
                 <span className="ct-note-title">{note.title}</span>
-                {note.content && <span className="ct-note-body">{note.content}</span>}
+                {showBody && <div className="ct-note-body"><span>{note.content}</span></div>}
                 {note.kind === 'link' && note.href && (
                   <span className="ct-note-link" title={note.href}>
                     <CreatorIcon name="link" size={13} />
@@ -438,7 +520,36 @@ export const MaterialsModule = ({
                   {platforms.length === 0 && <span className="ct-inline-muted">暂无平台可绑定</span>}
                 </div>
 
+                {note.kind === 'image' && addressOpen && imageAddress && (
+                  <div className="ct-material-address-panel" role="region" aria-label="图片完整地址">
+                    <code className="ct-material-address-text" title={imageAddress}>
+                      {imageAddress}
+                    </code>
+                    <button
+                      type="button"
+                      className="ct-material-address-copy"
+                      onClick={() => void copyAddress(note.id, imageAddress)}
+                    >
+                      {copiedAddressId === note.id ? '已复制' : '复制'}
+                    </button>
+                  </div>
+                )}
+
                 <div className="ct-material-actions">
+                  {note.kind === 'image' && (
+                    <button
+                      type="button"
+                      className={`ct-text-btn ct-material-address-btn ${addressOpen ? 'is-active' : ''}`}
+                      disabled={!imageAddress}
+                      aria-expanded={imageAddress ? addressOpen : undefined}
+                      title={imageAddress ? '查看或复制图片地址' : '暂无图片地址'}
+                      onClick={() =>
+                        setOpenAddressId((current) => (current === note.id ? null : note.id))
+                      }
+                    >
+                      地址
+                    </button>
+                  )}
                   <button type="button" className="ct-text-btn" onClick={() => openEditForm(note)}>
                     编辑
                   </button>

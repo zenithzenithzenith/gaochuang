@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { PLATFORM_DISPLAY_NAMES, type CreatorRunSnapshot, type CreatorRuntimeState, type MaterialNote, type WorkspacePlatformCard } from '../shared/creator-contract';
 import { syncReleaseMaterialToNotes } from '../shared/project-migration';
 import type { CreatorPanelStatePayload } from '../shared/creator-prototype';
-import type { AppMenuCommand, PlatformId, ProjectDocument } from '../shared/types';
+import type { AppMenuCommand, ImageAsset, PlatformId, ProjectDocument } from '../shared/types';
 import { CreatorBottomDock } from './creator/production';
 import { toWorkbenchNote } from './creator/note-view';
 
@@ -17,6 +17,7 @@ export const CreatorPanelApp: React.FC = () => {
     openPlatforms: []
   });
   const [notes, setNotes] = useState<MaterialNote[]>([]);
+  const [images, setImages] = useState<ImageAsset[]>([]);
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>([]);
   const [selectedNoteIds, setSelectedNoteIds] = useState<string[]>([]);
   const [promptText, setPromptText] = useState('');
@@ -59,6 +60,7 @@ export const CreatorPanelApp: React.FC = () => {
       setPanelState(initialPanel);
       syncOpenPlatformSelection(initialPanel.openPlatforms);
       setNotes(loadedProject.notes || []);
+      setImages(loadedProject.material.images);
       setActiveRun(runtime.activeRun);
       setReadOnlyFutureVersion(runtime.readOnlyFutureVersion);
     }
@@ -77,6 +79,7 @@ export const CreatorPanelApp: React.FC = () => {
     const offProject = window.gaoChuangApi.onProjectUpdated((proj: ProjectDocument) => {
       const nextNotes = proj.notes || [];
       setNotes(nextNotes);
+      setImages(proj.material.images);
       const validIds = new Set(nextNotes.map((n) => n.id));
       setSelectedNoteIds((prev) => prev.filter((id) => validIds.has(id)));
     });
@@ -191,6 +194,7 @@ export const CreatorPanelApp: React.FC = () => {
       return;
     }
     setNotes(saved.project.notes);
+    setImages(saved.project.material.images);
     const ids = new Set(imported.images.map((image) => image.id));
     setSelectedNoteIds((previous) => [...new Set([
       ...previous,
@@ -214,7 +218,7 @@ export const CreatorPanelApp: React.FC = () => {
         compact={panelState.bounds.compact}
         openPlatforms={panelState.openPlatforms}
         selectedPlatformIds={selectedPlatforms}
-        availableNotes={notes.map((note) => toWorkbenchNote(note))}
+        availableNotes={notes.map((note) => toWorkbenchNote(note, images))}
         selectedMaterialIds={selectedNoteIds}
         instruction={promptText}
         attachments={notes.filter((note) => selectedNoteIds.includes(note.id)).map((note) => ({

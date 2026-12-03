@@ -1,0 +1,306 @@
+/* 约 108×88 DIP 关联素材卡片（编辑栏 & AI 底部复用） */
+
+.ct-material-mini {
+  --mini-accent: var(--gc-accent, var(--accent-csdn, #2563eb));
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  width: 108px;
+  height: 88px;
+  padding: 0;
+  border: 1px solid var(--gc-card-border, var(--border-hairline));
+  border-radius: 12px;
+  background: var(--gc-card-bg, var(--bg-surface));
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    transform 150ms cubic-bezier(0.2, 0.8, 0.3, 1),
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    background-color 150ms ease;
+}
+
+.ct-material-mini.tone-amber { --mini-accent: #b45309; }
+.ct-material-mini.tone-blue { --mini-accent: #1d4ed8; }
+.ct-material-mini.tone-mint { --mini-accent: #047857; }
+.ct-material-mini.tone-rose { --mini-accent: #be123c; }
+.ct-material-mini.tone-violet { --mini-accent: #6d28d9; }
+
+[data-theme="dark"] .ct-material-mini.tone-amber { --mini-accent: #fbbf24; }
+[data-theme="dark"] .ct-material-mini.tone-blue { --mini-accent: #60a5fa; }
+[data-theme="dark"] .ct-material-mini.tone-mint { --mini-accent: #34d399; }
+[data-theme="dark"] .ct-material-mini.tone-rose { --mini-accent: #fb7185; }
+[data-theme="dark"] .ct-material-mini.tone-violet { --mini-accent: #a78bfa; }
+
+.ct-material-mini:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--gc-card-border-strong, var(--border-strong));
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="dark"] .ct-material-mini:hover:not(:disabled) {
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.32);
+}
+
+.ct-material-mini:focus-visible {
+  outline: 2px solid var(--gc-accent, var(--ct-focus, #2563eb));
+  outline-offset: 2px;
+}
+
+.ct-material-mini.is-selected {
+  border-color: var(--gc-accent-border, var(--ct-focus, #2563eb));
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--gc-accent, var(--ct-focus, #2563eb)) 45%, transparent),
+    0 4px 12px color-mix(in oklab, var(--gc-accent, var(--ct-focus, #2563eb)) 18%, transparent);
+}
+
+/* 选择角标 */
+.ct-material-mini-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: rgba(15, 23, 42, 0.42);
+  color: rgba(255, 255, 255, 0.88);
+  opacity: 0.72;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease, transform 140ms ease;
+}
+
+.ct-material-mini:hover .ct-material-mini-check,
+.ct-material-mini:focus-visible .ct-material-mini-check {
+  opacity: 1;
+}
+
+.ct-material-mini.is-selected .ct-material-mini-check {
+  opacity: 1;
+  border-color: var(--gc-accent, var(--ct-focus, #2563eb));
+  background: var(--gc-accent, var(--ct-focus, #2563eb));
+  color: var(--gc-accent-ink, #ffffff);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+
+/* 图片 / 视频缩略图 */
+.ct-material-mini-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ct-material-mini-scrim {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 2;
+  padding: 14px 7px 6px;
+  background: linear-gradient(180deg, transparent 0%, rgba(15, 23, 42, 0.76) 100%);
+  color: #ffffff;
+}
+
+.ct-material-mini-scrim .ct-material-mini-title {
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  -webkit-line-clamp: 1;
+}
+
+.ct-material-mini-play {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
+  pointer-events: none;
+}
+
+.ct-material-mini-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.56);
+  color: #ffffff;
+  font-size: 8.5px;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+  line-height: 1.35;
+}
+
+/* 文字迷你本子卡片（封页、纸张线、圆角，正文隐藏） */
+.ct-material-mini-notebook {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding-left: 7px;
+  background: var(--gc-card-bg, var(--bg-surface));
+}
+
+.ct-material-mini-spine {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 7px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--mini-accent) 72%, var(--gc-card-bg, #ffffff)),
+    color-mix(in oklab, var(--mini-accent) 48%, var(--gc-card-bg, #ffffff))
+  );
+  border-right: 1px solid color-mix(in oklab, var(--mini-accent) 28%, transparent);
+}
+
+.ct-material-mini-cover {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 26px 0 8px;
+  border-bottom: 1px solid color-mix(in oklab, var(--mini-accent) 20%, var(--gc-card-border, var(--border-hairline)));
+  background: color-mix(in oklab, var(--mini-accent) 12%, var(--gc-well-bg, var(--bg-subtle)));
+  color: var(--mini-accent);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.ct-material-mini-paper {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: flex-start;
+  padding: 7px 8px 6px;
+  background-color: var(--gc-card-bg, var(--bg-surface));
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 13px,
+    color-mix(in oklab, var(--mini-accent) 14%, var(--gc-card-border, var(--border-hairline))) 13px,
+    color-mix(in oklab, var(--mini-accent) 14%, var(--gc-card-border, var(--border-hairline))) 14px
+  );
+  background-position: 0 6px;
+}
+
+[data-theme="dark"] .ct-material-mini-paper {
+  background-color: var(--gc-card-bg, var(--bg-surface));
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 13px,
+    rgba(255, 255, 255, 0.08) 13px,
+    rgba(255, 255, 255, 0.08) 14px
+  );
+}
+
+.ct-material-mini-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 10.5px;
+  font-weight: 620;
+  line-height: 1.33;
+  word-break: break-word;
+}
+
+/* 类别占位（URL / 视频 / 无缩略图图片） */
+.ct-material-mini-placeholder {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 100%;
+  height: 100%;
+  padding: 24px 8px 7px;
+  background:
+    radial-gradient(circle at 20% 20%, color-mix(in oklab, var(--mini-accent) 16%, transparent), transparent 55%),
+    var(--gc-well-bg, var(--bg-subtle));
+}
+
+.ct-material-mini-placeholder.is-link {
+  background:
+    radial-gradient(circle at 80% 18%, color-mix(in oklab, var(--mini-accent) 18%, transparent), transparent 55%),
+    var(--gc-well-bg, var(--bg-subtle));
+}
+
+.ct-material-mini-placeholder.is-video {
+  background:
+    radial-gradient(circle at 72% 24%, color-mix(in oklab, var(--mini-accent) 22%, transparent), transparent 56%),
+    var(--gc-well-bg, var(--bg-subtle));
+}
+
+.ct-material-mini-placeholder-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-bottom: 2px;
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--mini-accent) 14%, var(--gc-card-bg, var(--bg-surface)));
+  color: var(--mini-accent);
+}
+
+.ct-material-mini-placeholder .ct-material-mini-title {
+  -webkit-line-clamp: 1;
+  font-size: 10.5px;
+}
+
+.ct-material-mini-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 9px;
+  font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-material-mini,
+  .ct-material-mini-check {
+    transition: none;
+  }
+
+  .ct-material-mini:hover:not(:disabled) {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .ct-material-mini {
+    border: 1px solid ButtonBorder;
+    box-shadow: none;
+  }
+
+  .ct-material-mini.is-selected {
+    border: 2px solid Highlight;
+    outline: 1px solid Highlight;
+  }
+
+  .ct-material-mini-check {
+    border: 1px solid ButtonBorder;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .ct-material-mini.is-selected .ct-material-mini-check {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+}

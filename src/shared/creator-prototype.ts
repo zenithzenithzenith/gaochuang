@@ -235,8 +235,8 @@ export function computeCreatorPanelGeometry(
   const topClearance = compact ? 44 : 64;
   const maxAllowedH = Math.max(220, availH - CREATOR_BOTTOM_MARGIN - topClearance);
   const preferredH = compact
-    ? Math.min(324, Math.round(availH * 0.56))
-    : Math.min(372, Math.round(availH * 0.48));
+    ? Math.min(388, Math.round(availH * 0.64))
+    : Math.min(410, Math.round(availH * 0.54));
   const height = Math.round(clamp(preferredH, Math.min(256, maxAllowedH), maxAllowedH));
 
   const x = Math.max(sideMargin, Math.round((safeW - width) / 2));

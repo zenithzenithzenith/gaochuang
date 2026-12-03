@@ -273,7 +273,8 @@
 .ct-bound-note-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
 }
 
 .ct-bound-note {
@@ -498,6 +499,7 @@
 .ct-material-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  align-items: start;
   gap: 12px;
 }
 
@@ -573,10 +575,63 @@
 .ct-material-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
-  margin-top: auto;
+  margin-top: 2px;
   padding-top: 4px;
   border-top: 1px dashed color-mix(in srgb, var(--note-border) 72%, transparent);
+}
+
+.ct-material-card .ct-note-media.has-thumbnail {
+  display: block;
+  height: auto;
+  min-height: 92px;
+  max-height: 220px;
+  padding: 0;
+}
+
+.ct-material-card .ct-note-media.has-thumbnail .ct-note-thumbnail {
+  position: static;
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 220px;
+  object-fit: contain;
+}
+
+.ct-material-address-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+
+.ct-material-address-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 54px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  word-break: break-all;
+  user-select: all;
+}
+
+.ct-material-address-copy {
+  flex: 0 0 auto;
+  min-height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .ct-material-actions .ct-text-btn {

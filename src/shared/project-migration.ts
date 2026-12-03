@@ -10,11 +10,13 @@ import {
   bindNoteToPlatform,
   isPlatformId,
   normalizeMaterialNoteKind,
+  normalizeNoteCanvasPosition,
   setNoteCanvasPosition,
   unbindNoteFromPlatform,
   type MaterialNote,
   type MigrationResult,
   type NoteCanvasPosition,
+  type NoteCanvasUpdate,
   type ProjectDocumentV2
 } from './creator-contract';
 
@@ -361,10 +363,11 @@ function sanitizeNote(raw: unknown, index: number, fallbackTs: string): Material
     typeof raw.canvasPosition.canvasY === 'number' &&
     Number.isFinite(raw.canvasPosition.canvasY)
   ) {
-    canvasPosition = {
-      canvasX: Math.round(raw.canvasPosition.canvasX),
-      canvasY: Math.round(raw.canvasPosition.canvasY)
-    };
+    canvasPosition = normalizeNoteCanvasPosition({
+      ...raw.canvasPosition,
+      canvasX: raw.canvasPosition.canvasX,
+      canvasY: raw.canvasPosition.canvasY
+    });
   } else if (isPlainRecord(raw.placement)) {
     if (
       raw.placement.kind === 'canvas' &&
@@ -811,6 +814,22 @@ export function applyNoteCanvasDrop(
     return setNoteCanvasPosition(note, position, updatedAt);
   });
   return changed ? { ...project, notes: nextNotes } : project;
+}
+
+export function applyNoteCanvasUpdates(
+  project: ProjectDocumentV2,
+  updates: readonly NoteCanvasUpdate[],
+  updatedAt = formatLocalTimestamp()
+): ProjectDocumentV2 {
+  const positions = new Map(updates
+    .filter((update) => typeof update?.noteId === 'string' &&
+      Number.isFinite(update.position?.canvasX) && Number.isFinite(update.position?.canvasY))
+    .map(({ noteId, position }) => [noteId, position]));
+  const notes = project.notes.map((note) => {
+    const position = positions.get(note.id);
+    return note.canvasPosition && position ? setNoteCanvasPosition(note, position, updatedAt) : note;
+  });
+  return notes.some((note, index) => note !== project.notes[index]) ? { ...project, notes } : project;
 }
 
 export function applyNotePlatformBind(

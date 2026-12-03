@@ -7,6 +7,7 @@ import type {
   CreatorRuntimeState,
   MaterialNote,
   NoteCanvasPosition,
+  NoteCanvasUpdate,
   ProjectDocumentV2
 } from './creator-contract';
 import type {
@@ -296,6 +297,7 @@ export interface GaoChuangApi {
     noteId: string,
     position: NoteCanvasPosition | null
   ) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
+  updateCanvasNotes: (updates: NoteCanvasUpdate[]) => Promise<{ ok: boolean; error?: string }>;
   bindNotePlatform: (
     noteId: string,
     platformId: PlatformId

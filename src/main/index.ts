@@ -38,6 +38,7 @@ import type {
   ModelSettingsAction,
   ModelSettingsActionResult,
   NoteCanvasPosition,
+  NoteCanvasUpdate,
   PerfMetricEvent,
   PlatformDraft,
   PlatformId,
@@ -54,6 +55,7 @@ import {
 } from '../shared/creator-contract';
 import {
   applyNoteCanvasDrop,
+  applyNoteCanvasUpdates,
   applyNotePlatformBind,
   applyNotePlatformUnbind,
   deleteMaterialNote,
@@ -1875,6 +1877,20 @@ function registerIpcHandlers(modelHost: ModelHost): void {
       return { ok: saved.ok, project: currentProject, error: saved.error };
     }
   );
+
+  ipcMain.handle('notes:update-canvas-layouts', (event, updates: NoteCanvasUpdate[]) => {
+    if (event.sender !== uiView?.webContents || !Array.isArray(updates)) {
+      return { ok: false, error: '无效的画布布局更新。' };
+    }
+    const cur = ensureProjectLoaded();
+    const nextProject = applyNoteCanvasUpdates(cur, updates);
+    if (cur === nextProject) return { ok: true };
+    const saved = store.saveProject(nextProject);
+    if (!saved.ok) return { ok: false, error: saved.error };
+    currentProject = saved.project;
+    broadcastToUiViews('project:updated', currentProject);
+    return { ok: true };
+  });
 
   ipcMain.handle(
     'notes:bind-platform',

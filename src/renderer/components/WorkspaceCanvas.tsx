@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  NOTE_CANVAS_LIMITS,
   PLATFORM_DISPLAY_NAMES,
   type MaterialNote,
-  type MaterialNoteKind
+  type MaterialNoteKind,
+  type NoteCanvasPosition
 } from '../../shared/creator-contract';
 import {
   accentForNoteKind,
@@ -12,6 +14,7 @@ import {
 import type {
   CardBoundsPayload,
   CardDblClickAction,
+  ImageAsset,
   PlatformId,
   PlatformPageStatus,
   ShieldPointerEvent
@@ -74,15 +77,20 @@ interface ActiveInteraction {
   origPanY: number;
   origZoom: number;
   groupOrigins?: Partial<Record<PlatformId, { left: number; top: number }>>;
+  noteOrigins?: Record<string, NoteCanvasPosition>;
+  noteDrafts?: Record<string, NoteCanvasPosition>;
+  noteId?: string;
 }
 
 interface WorkspaceCanvasProps {
   pages: 'dual' | 'xhs' | 'csdn';
   pageStatuses: Record<PlatformId, PlatformPageStatus>;
   notes: MaterialNote[];
+  images: ImageAsset[];
   resetCameraTick: number;
   onSelectActivePlatform: (platform: PlatformId) => void;
   onRemoveNoteFromCanvas: (noteId: string) => void;
+  onNoteLayoutError: (message: string) => void;
 }
 
 const LOGO_TILE_SIZE = 54;
@@ -96,6 +104,7 @@ const MIN_CAMERA_ZOOM = 0.4;
 const MAX_CAMERA_ZOOM = 2.0;
 const Q_BOUNCE_EXPAND_MS = 450;
 const Q_BOUNCE_COLLAPSE_MS = 430;
+const RESIZE_DIRECTIONS: ResizeDir[] = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'];
 
 const RESIZE_CURSORS: Record<ResizeDir, string> = {
   n: 'ns-resize',
@@ -119,6 +128,20 @@ function rectsIntersect(a: ScreenRect, b: ScreenRect): boolean {
     a.top < b.top + b.height &&
     a.top + a.height > b.top
   );
+}
+
+function getNoteSize(position: NoteCanvasPosition) {
+  return { width: position.width ?? 248, height: position.height ?? 194 };
+}
+
+function getNoteRect(position: NoteCanvasPosition, camera: CameraState): ScreenRect {
+  const { width, height } = getNoteSize(position);
+  return {
+    left: Math.round(camera.panX + position.canvasX * camera.zoom),
+    top: Math.round(camera.panY + position.canvasY * camera.zoom),
+    width: Math.round(width * camera.zoom),
+    height: Math.round(height * camera.zoom)
+  };
 }
 
 function createInitialCards(pages: 'dual' | 'xhs' | 'csdn'): CardLayout[] {
@@ -190,9 +213,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   pages,
   pageStatuses,
   notes,
+  images,
   resetCameraTick,
   onSelectActivePlatform,
-  onRemoveNoteFromCanvas
+  onRemoveNoteFromCanvas,
+  onNoteLayoutError
 }) => {
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const bodySlotRefs = useRef<Record<PlatformId, HTMLDivElement | null>>({ xhs: null, csdn: null });
@@ -207,7 +232,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [ctrlMode, setCtrlMode] = useState(false);
   const [shiftZoomMode, setShiftZoomMode] = useState(false);
   const [shiftHoveredPlatform, setShiftHoveredPlatform] = useState<PlatformId | null>(null);
+  const [shiftHoveredNoteId, setShiftHoveredNoteId] = useState<string | null>(null);
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>([]);
+  const [selectedNoteIds, setSelectedNoteIds] = useState<string[]>([]);
+  const [notePreviews, setNotePreviews] = useState<Record<string, NoteCanvasPosition>>({});
   const [marqueeRect, setMarqueeRect] = useState<ScreenRect | null>(null);
   const [isDraggingSelection, setIsDraggingSelection] = useState(false);
   const [qBouncing, setQBouncing] = useState<Record<PlatformId, boolean>>({ xhs: false, csdn: false });
@@ -228,8 +256,58 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   shiftZoomModeRef.current = shiftZoomMode;
   const selectedPlatformsRef = useRef(selectedPlatforms);
   selectedPlatformsRef.current = selectedPlatforms;
+  const selectedNoteIdsRef = useRef(selectedNoteIds);
+  selectedNoteIdsRef.current = selectedNoteIds;
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  const notePreviewsRef = useRef(notePreviews);
+  const noteLayoutErrorRef = useRef(onNoteLayoutError);
+  noteLayoutErrorRef.current = onNoteLayoutError;
+  const noteZoomTimersRef = useRef(new Map<string, number>());
   const qBouncingRef = useRef(qBouncing);
   qBouncingRef.current = qBouncing;
+
+  const updateNotePreviews = useCallback((updates: Record<string, NoteCanvasPosition>) => {
+    const next = { ...notePreviewsRef.current, ...updates };
+    notePreviewsRef.current = next;
+    setNotePreviews(next);
+  }, []);
+
+  const clearNotePreviews = useCallback((updates: Record<string, NoteCanvasPosition> | undefined) => {
+    if (!updates) return;
+    const next = { ...notePreviewsRef.current };
+    for (const id of Object.keys(updates)) {
+      if (next[id] === updates[id]) delete next[id];
+    }
+    notePreviewsRef.current = next;
+    setNotePreviews(next);
+  }, []);
+
+  const saveNoteLayouts = useCallback((noteIds: string[]) => {
+    const committed: Record<string, NoteCanvasPosition> = {};
+    for (const id of noteIds) {
+      const timer = noteZoomTimersRef.current.get(id);
+      if (timer !== undefined) window.clearTimeout(timer);
+      noteZoomTimersRef.current.delete(id);
+      const preview = notePreviewsRef.current[id];
+      if (preview) committed[id] = preview;
+    }
+    const updates = Object.entries(committed).map(([noteId, position]) => ({ noteId, position }));
+    if (!updates.length) return;
+    void window.gaoChuangApi.updateCanvasNotes(updates).then((result) => {
+      if (!result.ok) noteLayoutErrorRef.current(result.error || '便签布局保存失败。');
+    }).catch(() => {
+      noteLayoutErrorRef.current('便签布局保存失败。');
+    }).finally(() => clearNotePreviews(committed));
+  }, [clearNotePreviews]);
+
+  useEffect(() => {
+    const timers = noteZoomTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (resetCameraTick > 0) {
@@ -521,6 +599,93 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     [getCardScreenRect]
   );
 
+  const findNoteAt = useCallback((clientX: number, clientY: number) => {
+    const board = findTopBoardAt(clientX, clientY);
+    if (board && !board.card.collapsed) return null;
+    const target = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('.canvas-sticky-note');
+    if (!target?.dataset.noteId) return null;
+    return notesRef.current.find((note) => note.id === target.dataset.noteId && note.canvasPosition) ?? null;
+  }, [findTopBoardAt]);
+
+  const startGroupDrag = useCallback((
+    clientX: number,
+    clientY: number,
+    platformIds: PlatformId[],
+    noteIds: string[]
+  ) => {
+    const cam = cameraRef.current;
+    const groupOrigins: ActiveInteraction['groupOrigins'] = {};
+    const noteOrigins: Record<string, NoteCanvasPosition> = {};
+    for (const card of cardsRef.current) {
+      if (platformIds.includes(card.platform)) groupOrigins[card.platform] = { left: card.left, top: card.top };
+    }
+    for (const note of notesRef.current) {
+      if (!noteIds.includes(note.id) || !note.canvasPosition) continue;
+      noteOrigins[note.id] = notePreviewsRef.current[note.id] ?? note.canvasPosition;
+    }
+    saveNoteLayouts(noteIds.filter((id) => noteZoomTimersRef.current.has(id)));
+    interactionRef.current = {
+      kind: 'group-drag',
+      startClientX: clientX,
+      startClientY: clientY,
+      movedEnough: false,
+      origLeft: 0,
+      origTop: 0,
+      origWidth: 0,
+      origHeight: 0,
+      origPanX: cam.panX,
+      origPanY: cam.panY,
+      origZoom: cam.zoom,
+      groupOrigins,
+      noteOrigins
+    };
+  }, [saveNoteLayouts]);
+
+  const startNoteResize = useCallback((
+    clientX: number,
+    clientY: number,
+    note: MaterialNote,
+    dir: ResizeDir
+  ) => {
+    if (!note.canvasPosition) return;
+    const position = notePreviewsRef.current[note.id] ?? note.canvasPosition;
+    const { width, height } = getNoteSize(position);
+    const cam = cameraRef.current;
+    if (noteZoomTimersRef.current.has(note.id)) saveNoteLayouts([note.id]);
+    setSelectedNoteIds([note.id]);
+    setSelectedPlatforms([]);
+    interactionRef.current = {
+      kind: 'resize',
+      noteId: note.id,
+      dir,
+      startClientX: clientX,
+      startClientY: clientY,
+      movedEnough: false,
+      origLeft: position.canvasX,
+      origTop: position.canvasY,
+      origWidth: width,
+      origHeight: height,
+      origPanX: cam.panX,
+      origPanY: cam.panY,
+      origZoom: cam.zoom,
+      noteOrigins: { [note.id]: position }
+    };
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (rect) {
+      const y = Math.max(TITLEBAR_CLIP_Y, rect.top);
+      window.gaoChuangApi.setInteractionShield(true, RESIZE_CURSORS[dir], {
+        x: rect.left, y, width: rect.width, height: Math.max(1, rect.bottom - y)
+      });
+    }
+  }, [saveNoteLayouts]);
+
+  const updateShiftHover = useCallback((clientX: number, clientY: number) => {
+    const note = findNoteAt(clientX, clientY);
+    const hit = note ? null : findTopBoardAt(clientX, clientY);
+    setShiftHoveredNoteId(note?.id ?? null);
+    setShiftHoveredPlatform(hit && !hit.card.collapsed ? hit.card.platform : null);
+  }, [findNoteAt, findTopBoardAt]);
+
   // Zoom overall canvas camera anchored smoothly at cursor position (Ctrl + Wheel)
   const applyCameraWheel = useCallback((clientX: number, clientY: number, deltaX: number, deltaY: number) => {
     const el = canvasRef.current;
@@ -547,6 +712,25 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   // Shift long-press + Wheel over an expanded work page: zoom ONLY that page's internal layout centered at cursor
   const applyHoveredCardWheelZoom = useCallback(
     (clientX: number, clientY: number, deltaX: number, deltaY: number) => {
+      if (interactionRef.current) return;
+      const primaryDelta = Math.abs(deltaY) >= Math.abs(deltaX) ? deltaY : deltaX;
+      const note = findNoteAt(clientX, clientY);
+      if (note?.canvasPosition) {
+        setShiftHoveredNoteId(note.id);
+        setShiftHoveredPlatform(null);
+        if (Math.abs(primaryDelta) < 0.5) return;
+        const position = notePreviewsRef.current[note.id] ?? note.canvasPosition;
+        const contentZoom = position.contentZoom ?? 1;
+        const { minZoom, maxZoom } = NOTE_CANVAS_LIMITS;
+        const zoom = Math.round(clamp(contentZoom * Math.exp(-primaryDelta * 0.0016), minZoom, maxZoom) * 100) / 100;
+        if (zoom === contentZoom) return;
+        updateNotePreviews({ [note.id]: { ...position, contentZoom: zoom } });
+        const previousTimer = noteZoomTimersRef.current.get(note.id);
+        if (previousTimer !== undefined) window.clearTimeout(previousTimer);
+        noteZoomTimersRef.current.set(note.id, window.setTimeout(() => saveNoteLayouts([note.id]), 160));
+        return;
+      }
+      setShiftHoveredNoteId(null);
       const hit = findTopBoardAt(clientX, clientY);
       if (!hit || hit.card.collapsed) {
         setShiftHoveredPlatform(null);
@@ -554,7 +738,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       }
 
       setShiftHoveredPlatform(hit.card.platform);
-      const primaryDelta = Math.abs(deltaY) >= Math.abs(deltaX) ? deltaY : deltaX;
       if (Math.abs(primaryDelta) < 0.5) return;
 
       const zoomFactor = Math.exp(-primaryDelta * 0.0016);
@@ -572,7 +755,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         prev.map((c) => (c.platform === hit.card.platform ? { ...c, userZoom: nextUserZoom } : c))
       );
     },
-    [findTopBoardAt]
+    [findNoteAt, findTopBoardAt, saveNoteLayouts, updateNotePreviews]
   );
 
   const applyInteractionPoint = useCallback(
@@ -608,6 +791,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           .filter((card) => rectsIntersect(box, getCardScreenRect(card)))
           .map((card) => card.platform);
         setSelectedPlatforms(hitPlatforms);
+        setSelectedNoteIds(notesRef.current.filter((note) => {
+          const position = note.canvasPosition && (notePreviewsRef.current[note.id] ?? note.canvasPosition);
+          return position && rectsIntersect(box, getNoteRect(position, cameraRef.current));
+        }).map((note) => note.id));
         return;
       }
 
@@ -635,6 +822,37 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             };
           })
         );
+        const notes = Object.entries(inter.noteOrigins ?? {});
+        if (notes.length) {
+          const minNoteTop = Math.min(...notes.map(([, position]) => position.canvasY));
+          const noteDeltaY = Math.max(wdy, Math.min(0, minWorldTop - minNoteTop));
+          inter.noteDrafts = Object.fromEntries(notes.map(([id, origin]) => [id, {
+            ...origin,
+            canvasX: Math.round(origin.canvasX + wdx),
+            canvasY: Math.round(origin.canvasY + noteDeltaY)
+          }]));
+          updateNotePreviews(inter.noteDrafts);
+        }
+        return;
+      }
+
+      if (inter.kind === 'resize' && inter.noteId && inter.dir) {
+        const dir = inter.dir;
+        const origin = inter.noteOrigins?.[inter.noteId];
+        if (!origin) return;
+        const { minWidth, minHeight, maxSize } = NOTE_CANVAS_LIMITS;
+        const width = clamp(inter.origWidth + (dir.includes('w') ? -wdx : dir.includes('e') ? wdx : 0), minWidth, maxSize);
+        const height = clamp(inter.origHeight + (dir.includes('n') ? -wdy : dir.includes('s') ? wdy : 0), minHeight, maxSize);
+        inter.noteDrafts = {
+          [inter.noteId]: {
+            ...origin,
+            canvasX: Math.round(inter.origLeft + (dir.includes('w') ? inter.origWidth - width : 0)),
+            canvasY: Math.round(inter.origTop + (dir.includes('n') ? inter.origHeight - height : 0)),
+            width: Math.round(width),
+            height: Math.round(height)
+          }
+        };
+        updateNotePreviews(inter.noteDrafts);
         return;
       }
 
@@ -681,13 +899,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         );
       }
     },
-    [getCardScreenRect]
+    [getCardScreenRect, updateNotePreviews]
   );
 
   const endInteraction = useCallback(() => {
     const cur = interactionRef.current;
     if (!cur) return;
     interactionRef.current = null;
+    if (cur.noteDrafts) saveNoteLayouts(Object.keys(cur.noteDrafts));
 
     if (cur.kind === 'marquee') {
       setMarqueeRect(null);
@@ -704,7 +923,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     if (cur.kind !== 'pan') {
       window.gaoChuangApi.setInteractionShield(false);
     }
-  }, []);
+  }, [saveNoteLayouts]);
 
   // Subscribe to Ctrl camera mode, Shift long-press page zoom, platform double-click actions, Esc, & shield pointer events
   useEffect(() => {
@@ -719,14 +938,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       setShiftZoomMode(active);
       if (!active) {
         setShiftHoveredPlatform(null);
+        setShiftHoveredNoteId(null);
       }
     });
 
     const offEscape = window.gaoChuangApi.onCanvasEscape(() => {
       setSelectedPlatforms([]);
+      setSelectedNoteIds([]);
       setMarqueeRect(null);
       setIsDraggingSelection(false);
-      if (interactionRef.current?.kind === 'marquee' || interactionRef.current?.kind === 'group-drag') {
+      const interaction = interactionRef.current;
+      if (interaction && interaction.kind !== 'pan') {
+        clearNotePreviews(interaction.noteDrafts);
         interactionRef.current = null;
         window.gaoChuangApi.setInteractionShield(false);
       }
@@ -742,13 +965,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       } else {
         bringToFront(action.platform);
         setSelectedPlatforms([action.platform]);
+        setSelectedNoteIds([]);
       }
     });
 
     const onMouseMove = (e: MouseEvent) => {
       if (shiftZoomModeRef.current && !interactionRef.current) {
-        const hit = findTopBoardAt(e.clientX, e.clientY);
-        setShiftHoveredPlatform(hit && !hit.card.collapsed ? hit.card.platform : null);
+        updateShiftHover(e.clientX, e.clientY);
         return;
       }
       if (!interactionRef.current) return;
@@ -776,10 +999,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       }
 
       if (ev.type === 'dblclick') {
+        if (findNoteAt(ev.contentX, ev.contentY)) return;
         const hit = findTopBoardAt(ev.contentX, ev.contentY);
         if (!hit) return;
         if (hit.card.collapsed) {
           setSelectedPlatforms([]);
+          setSelectedNoteIds([]);
           expandBoard(hit.card.platform);
           return;
         }
@@ -789,6 +1014,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         }
         // Double-click body of an already-selected board -> exit move mode straight back to content editing
         setSelectedPlatforms([]);
+        setSelectedNoteIds([]);
         window.gaoChuangApi.focusPlatformCard(hit.card.platform);
         return;
       }
@@ -815,30 +1041,28 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         }
 
         if (selectedPlatformsRef.current.length > 0) {
+          const note = findNoteAt(ev.contentX, ev.contentY);
+          if (note) {
+            const target = document.elementFromPoint(ev.contentX, ev.contentY);
+            const dir = target?.closest<HTMLElement>('[data-note-resize]')?.dataset.noteResize as ResizeDir | undefined;
+            if (dir) {
+              startNoteResize(ev.contentX, ev.contentY, note, dir);
+            } else if (target?.closest('.canvas-sticky-close')) {
+              target.closest<HTMLButtonElement>('.canvas-sticky-close')?.click();
+            } else {
+              const alreadySelected = selectedNoteIdsRef.current.includes(note.id);
+              const platformIds = alreadySelected ? selectedPlatformsRef.current : [];
+              const noteIds = alreadySelected ? selectedNoteIdsRef.current : [note.id];
+              setSelectedPlatforms(platformIds);
+              setSelectedNoteIds(noteIds);
+              startGroupDrag(ev.contentX, ev.contentY, platformIds, noteIds);
+            }
+            return;
+          }
           const hit = findTopBoardAt(ev.contentX, ev.contentY);
           if (hit && selectedPlatformsRef.current.includes(hit.card.platform)) {
             bringToFront(hit.card.platform);
-            const cam = cameraRef.current;
-            const origins: Partial<Record<PlatformId, { left: number; top: number }>> = {};
-            for (const p of selectedPlatformsRef.current) {
-              const card = cardsRef.current.find((c) => c.platform === p);
-              if (card) origins[p] = { left: card.left, top: card.top };
-            }
-            interactionRef.current = {
-              kind: 'group-drag',
-              platform: hit.card.platform,
-              startClientX: ev.contentX,
-              startClientY: ev.contentY,
-              movedEnough: false,
-              origLeft: hit.card.left,
-              origTop: hit.card.top,
-              origWidth: hit.card.width,
-              origHeight: hit.card.height,
-              origPanX: cam.panX,
-              origPanY: cam.panY,
-              origZoom: cam.zoom,
-              groupOrigins: origins
-            };
+            startGroupDrag(ev.contentX, ev.contentY, selectedPlatformsRef.current, selectedNoteIdsRef.current);
             return;
           }
 
@@ -852,6 +1076,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             height: Math.max(1, canvasRect.height - TITLEBAR_CLIP_Y)
           } : undefined);
           setSelectedPlatforms([]);
+          setSelectedNoteIds([]);
           const cam = cameraRef.current;
           interactionRef.current = {
             kind: 'marquee',
@@ -877,8 +1102,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       if (ev.type === 'move') {
         if (shiftZoomModeRef.current && !interactionRef.current) {
-          const hit = findTopBoardAt(ev.contentX, ev.contentY);
-          setShiftHoveredPlatform(hit && !hit.card.collapsed ? hit.card.platform : null);
+          updateShiftHover(ev.contentX, ev.contentY);
           return;
         }
         if (interactionRef.current) {
@@ -915,10 +1139,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     applyHoveredCardWheelZoom,
     applyInteractionPoint,
     bringToFront,
+    clearNotePreviews,
     collapseBoard,
     endInteraction,
     expandBoard,
-    findTopBoardAt
+    findNoteAt,
+    findTopBoardAt,
+    startGroupDrag,
+    startNoteResize,
+    updateShiftHover
   ]);
 
   const startCardResize = (e: React.MouseEvent, card: CardLayout, dir: ResizeDir) => {
@@ -985,6 +1214,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
     e.preventDefault();
     setSelectedPlatforms([]);
+    setSelectedNoteIds([]);
     const canvasRect = canvasRef.current.getBoundingClientRect();
     interactionRef.current = {
       kind: 'marquee',
@@ -1007,19 +1237,20 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     });
   };
 
-  const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    const isCtrl = e.ctrlKey || ctrlModeRef.current;
-    const isShift = e.shiftKey || shiftZoomModeRef.current;
-    if (isCtrl) {
-      e.preventDefault();
-      applyCameraWheel(e.clientX, e.clientY, e.deltaX, e.deltaY);
-      return;
-    }
-    if (isShift) {
-      e.preventDefault();
-      applyHoveredCardWheelZoom(e.clientX, e.clientY, e.deltaX, e.deltaY);
-    }
-  };
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || ctrlModeRef.current) {
+        e.preventDefault();
+        applyCameraWheel(e.clientX, e.clientY, e.deltaX, e.deltaY);
+      } else if (e.shiftKey || shiftZoomModeRef.current) {
+        e.preventDefault();
+        applyHoveredCardWheelZoom(e.clientX, e.clientY, e.deltaX, e.deltaY);
+      }
+    };
+    canvas?.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas?.removeEventListener('wheel', onWheel);
+  }, [applyCameraWheel, applyHoveredCardWheelZoom]);
 
   const handleCanvasMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const el = canvasRef.current;
@@ -1054,7 +1285,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           } as React.CSSProperties
         }
         onMouseDown={handleCanvasMouseDown}
-        onWheel={handleCanvasWheel}
         onMouseMove={handleCanvasMouseMove}
         onMouseLeave={handleCanvasMouseLeave}
       >
@@ -1117,7 +1347,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     <span className="card-corner-hint" />
                   </div>
 
-                  {(['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'] as ResizeDir[]).map((dir) => (
+                  {RESIZE_DIRECTIONS.map((dir) => (
                     <div
                       key={dir}
                       className={`resize-handle ${dir}`}
@@ -1130,53 +1360,85 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           );
         })}
 
-        {notes
-          .filter((note): note is MaterialNote & { canvasPosition: { canvasX: number; canvasY: number } } =>
-            Boolean(note.canvasPosition)
-          )
-          .map((note) => {
-            const sx = Math.round(camera.panX + note.canvasPosition.canvasX * camera.zoom);
-            const sy = Math.round(camera.panY + note.canvasPosition.canvasY * camera.zoom);
+        {notes.map((note) => {
+            if (!note.canvasPosition) return null;
+            const position = notePreviews[note.id] ?? note.canvasPosition;
+            const rect = getNoteRect(position, camera);
             const accent = accentForNoteKind(note.kind);
-            const excerpt =
-              note.kind === 'link' && note.url
-                ? note.content || note.url
-                : note.content || note.sourcePath || '';
+            const selected = selectedNoteIds.includes(note.id);
+            const image = note.kind === 'image'
+              ? images.find(({ id }) => id === note.imageAssetId)
+              : undefined;
+            const excerpt = note.content || (note.kind === 'link' ? note.url : '');
+            const zoom = position.contentZoom ?? 1;
             return (
               <article
                 key={note.id}
                 data-note-id={note.id}
-                className={`canvas-sticky-note accent-${accent}`}
-                style={{ left: sx, top: sy }}
-                onMouseDown={(e) => e.stopPropagation()}
+                className={`canvas-sticky-note accent-${accent}${selected ? ' is-selected' : ''}`}
+                style={rect}
+                onMouseDown={(e) => {
+                  if (e.button !== 0 || e.ctrlKey || ctrlModeRef.current || e.shiftKey || shiftZoomModeRef.current) return;
+                  e.stopPropagation();
+                  if ((e.target as HTMLElement).closest('button')) return;
+                  e.preventDefault();
+                  const nextNotes = selected ? selectedNoteIds : [note.id];
+                  const nextPlatforms = selected ? selectedPlatforms : [];
+                  setSelectedNoteIds(nextNotes);
+                  setSelectedPlatforms(nextPlatforms);
+                  startGroupDrag(e.clientX, e.clientY, nextPlatforms, nextNotes);
+                }}
               >
                 <div className="canvas-sticky-head">
-                  <strong>{note.title}</strong>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <strong title={note.title}>{note.title}</strong>
+                  <div className="canvas-sticky-actions">
                     <span className="sticky-note-tag">{formatNoteKindLabel(note.kind)}</span>
                     <button
                       type="button"
                       className="canvas-sticky-close"
                       title="移回左侧素材托盘（保留便签内容与平台绑定）"
                       aria-label={`移回托盘：${note.title}`}
-                      onClick={() => onRemoveNoteFromCanvas(note.id)}
+                      onClick={() => {
+                        setSelectedNoteIds((previous) => previous.filter((id) => id !== note.id));
+                        onRemoveNoteFromCanvas(note.id);
+                      }}
                     >
                       ×
                     </button>
                   </div>
                 </div>
-                {excerpt && <p className="canvas-sticky-excerpt">{excerpt}</p>}
-                <div className="canvas-sticky-coords">
-                  <span>
-                    画布 ({note.canvasPosition.canvasX}, {note.canvasPosition.canvasY})
-                  </span>
-                  {note.boundPlatformIds.length > 0 && (
-                    <span>
-                      {' · 绑定: '}
-                      {note.boundPlatformIds.map((pid) => PLATFORM_DISPLAY_NAMES[pid]).join('/')}
-                    </span>
+                <div className="canvas-sticky-body" style={{ fontSize: 13 * zoom * camera.zoom }}>
+                  {image?.previewDataUrl ? (
+                    <img
+                      src={image.previewDataUrl}
+                      alt={note.title}
+                      draggable={false}
+                      style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}
+                    />
+                  ) : (
+                    <p className="canvas-sticky-excerpt">
+                      {excerpt || (note.kind === 'image' ? '暂无图片预览' : '')}
+                    </p>
                   )}
                 </div>
+                {note.boundPlatformIds.length > 0 && (
+                  <div className="canvas-sticky-bindings">
+                    {note.boundPlatformIds.map((pid) => PLATFORM_DISPLAY_NAMES[pid]).join(' · ')}
+                  </div>
+                )}
+                {selected && RESIZE_DIRECTIONS.map((dir) => (
+                  <div
+                    key={dir}
+                    className={`resize-handle ${dir}`}
+                    data-note-resize={dir}
+                    onMouseDown={(e) => {
+                      if (e.button !== 0 || e.ctrlKey || ctrlModeRef.current || e.shiftKey || shiftZoomModeRef.current) return;
+                      e.stopPropagation();
+                      e.preventDefault();
+                      startNoteResize(e.clientX, e.clientY, note, dir);
+                    }}
+                  />
+                ))}
               </article>
             );
           })}
@@ -1193,9 +1455,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           />
         )}
 
-        {selectedPlatforms.length > 0 && !marqueeRect && (
+        {selectedPlatforms.length + selectedNoteIds.length > 0 && !marqueeRect && (
           <div className="selection-hud-pill">
-            已选中 {selectedPlatforms.length} 个工作区 · 拖拽移动 · 点空白处 / 双击退出
+            已选中 {[selectedPlatforms.length > 0 && `${selectedPlatforms.length} 个工作区`,
+              selectedNoteIds.length > 0 && `${selectedNoteIds.length} 张便签`].filter(Boolean).join('、')} · 拖拽移动
           </div>
         )}
 
@@ -1204,17 +1467,22 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             type="button"
             className="camera-hud-pill"
             onClick={() => setCamera({ panX: 0, panY: 0, zoom: 1 })}
-            title="Ctrl+滚轮缩放画布 / Shift+滚轮缩放悬停工作页排版；点击复位 100%"
+            title="Ctrl+滚轮缩放画布 / Shift+滚轮缩放悬停工作页或便签内容；点击复位 100%"
           >
             {shiftZoomMode
               ? (() => {
+                  const targetNote = notes.find((note) => note.id === shiftHoveredNoteId);
+                  if (targetNote?.canvasPosition) {
+                    const position = notePreviews[targetNote.id] ?? targetNote.canvasPosition;
+                    return `Shift 内容缩放 · ${targetNote.title} ${Math.round((position.contentZoom ?? 1) * 100)}%`;
+                  }
                   const targetCard = shiftHoveredPlatform
                     ? cards.find((c) => c.platform === shiftHoveredPlatform)
                     : null;
                   if (targetCard) {
                     return `Shift 排版缩放 · ${targetCard.displayName} ${Math.round(targetCard.userZoom * 100)}%`;
                   }
-                  return 'Shift 排版缩放 · 悬停工作页滚轮';
+                  return 'Shift 内容缩放 · 悬停工作页或便签';
                 })()
               : `${ctrlMode ? '画布视角 · ' : ''}${Math.round(camera.zoom * 100)}%${cameraModified ? ' · 复位' : ''}`}
           </button>
