@@ -5,6 +5,7 @@ import type {
   CreatorPlatformResult,
   CreatorPlatformStatus,
   DraftReopenRequest,
+  EditorPlatformActions,
   EditorPlatformBusy,
   EditorModuleProps,
   WorkbenchNote,
@@ -83,6 +84,9 @@ interface PlatformEditCardProps {
   onCancelReopenDraft?: () => void;
   onRetryPlatform?: () => void;
   onCancelPlatform?: () => void;
+  onOpenMaterials?: () => void;
+  actions?: EditorPlatformActions;
+  notice?: string | null;
 }
 
 const PlatformEditCard = ({
@@ -106,7 +110,10 @@ const PlatformEditCard = ({
   onConfirmReopenDraft,
   onCancelReopenDraft,
   onRetryPlatform,
-  onCancelPlatform
+  onCancelPlatform,
+  onOpenMaterials,
+  actions,
+  notice
 }: PlatformEditCardProps) => {
   const [topicInput, setTopicInput] = useState('');
   const titleLength = Array.from(draft.title).length;
@@ -196,6 +203,13 @@ const PlatformEditCard = ({
             <span className="ct-run-source">{sourceLabel(draft)}</span>
             <span className="ct-run-page">{formatUpdatedAt(draft.updatedAt)}</span>
           </div>
+
+          {notice && (
+            <div className="ct-dock-notice" role="status">
+              <CreatorIcon name="check" size={12} />
+              <span>{notice}</span>
+            </div>
+          )}
 
           {result && (
             <div className={`ct-run-strip ${runTone(result.status)}`} role="status">
@@ -374,6 +388,12 @@ const PlatformEditCard = ({
               <div className="ct-notes-head">
                 <h4>关联素材</h4>
                 <span className="ct-count-badge">{boundNotes.length} / {notes.length}</span>
+                {onOpenMaterials && (
+                  <button type="button" className="ct-quicklink-btn" onClick={onOpenMaterials}>
+                    <CreatorIcon name="image" size={12} />
+                    <span>打开素材</span>
+                  </button>
+                )}
               </div>
               <div className="ct-bound-note-list">
                 {notes.length === 0 && <span className="ct-inline-muted">暂无素材</span>}
@@ -407,6 +427,67 @@ const PlatformEditCard = ({
               </div>
             </aside>
           </div>
+
+          {actions && (
+            <section className="ct-platform-actions" aria-label={`${platform.displayName}平台操作`}>
+              <div className="ct-native-toolbar-meta">
+                {actions.verifyState && (
+                  <span className={`ct-verify-pill ${actions.verifyState === 'ok' ? 'is-ok' : 'is-warn'}`}>
+                    {actions.verifyState === 'ok' ? '已核对通过' : '待重开核对'}
+                  </span>
+                )}
+                <button className="ct-toolbar-ghost-btn" type="button" onClick={actions.onCopyBody}>
+                  复制正文
+                </button>
+                <button className="ct-toolbar-ghost-btn" type="button" onClick={actions.onOpenReview}>
+                  核对与版本
+                </button>
+              </div>
+              <div className="ct-native-action-grid">
+                <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onSaveWorkspaceDraft}>
+                  保存平台草稿
+                </button>
+                <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenDraftBox}>
+                  打开草稿箱
+                </button>
+                <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onVerifyReopened}>
+                  核对重开页
+                </button>
+                <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenEditorPage}>
+                  打开新编辑页
+                </button>
+              </div>
+              <form
+                className="ct-rewrite-bar"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const formEl = event.currentTarget;
+                  const form = new FormData(formEl);
+                  const instruction = String(form.get('instruction') ?? '').trim();
+                  const paragraph = String(form.get('paragraph') ?? '');
+                  if (instruction) {
+                    actions.onRewrite(instruction, paragraph ? Number(paragraph) - 1 : null);
+                    formEl.reset();
+                  }
+                }}
+              >
+                <input className="ct-rewrite-input" name="instruction" aria-label="改写指令" placeholder="输入定向改写指令…" required />
+                <span className="ct-rewrite-divider" aria-hidden="true" />
+                <input
+                  className="ct-rewrite-para"
+                  name="paragraph"
+                  type="number"
+                  min={1}
+                  aria-label="段落序号（选填）"
+                  title="段落序号（选填，留空改写全文）"
+                  placeholder="段落"
+                />
+                <button className="ct-rewrite-submit" type="submit" disabled={actions.disabled}>
+                  改写
+                </button>
+              </form>
+            </section>
+          )}
 
           <footer className="ct-edit-foot">
             <div className="ct-inline-actions">
@@ -483,7 +564,9 @@ export const EditorModule = ({
   onRetryPlatform,
   onCancelPlatform,
   onOpenMaterials,
-  onOpenReview
+  platformActions = {},
+  notice,
+  noticePlatform
 }: EditorModuleProps) => {
   const runId = activeRun?.requestId ?? null;
   const [expansion, setExpansion] = useState<{
@@ -501,30 +584,12 @@ export const EditorModule = ({
   const candidateCount = platforms.filter((platform) => pendingCandidates[platform.platform]).length;
   const reopenCount = platforms.filter((platform) => reopenRequests[platform.platform]).length;
 
-  const hasTopBar = Boolean(
-    onOpenMaterials || onOpenReview || runningCount > 0 || candidateCount > 0 || reopenCount > 0
-  );
+  const hasTopBar = runningCount > 0 || candidateCount > 0 || reopenCount > 0;
 
   return (
     <div className="ct-editor">
       {hasTopBar && (
         <div className="ct-editor-topbar">
-          <div className="ct-editor-quicklinks">
-            {onOpenMaterials && (
-              <button type="button" className="ct-quicklink-btn" onClick={onOpenMaterials}>
-                <CreatorIcon name="image" size={13} />
-                <span>打开素材</span>
-                <CreatorIcon name="arrow" size={12} />
-              </button>
-            )}
-            {onOpenReview && (
-              <button type="button" className="ct-quicklink-btn" onClick={onOpenReview}>
-                <CreatorIcon name="versions" size={13} />
-                <span>核对与版本</span>
-                <CreatorIcon name="arrow" size={12} />
-              </button>
-            )}
-          </div>
           {(runningCount > 0 || candidateCount > 0 || reopenCount > 0) && (
             <div className="ct-editor-live-badges">
               {runningCount > 0 && (
@@ -589,6 +654,9 @@ export const EditorModule = ({
               }
               onRetryPlatform={onRetryPlatform ? () => onRetryPlatform(platform.platform) : undefined}
               onCancelPlatform={onCancelPlatform ? () => onCancelPlatform(platform.platform) : undefined}
+              onOpenMaterials={onOpenMaterials}
+              actions={platformActions[platform.platform]}
+              notice={noticePlatform === platform.platform ? notice : null}
             />
           ))}
         </div>

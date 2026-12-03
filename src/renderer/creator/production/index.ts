@@ -26,6 +26,7 @@ export type {
   CreatorRunSnapshot,
   DraftReopenRequest,
   EditorModuleProps,
+  EditorPlatformActions,
   EditorPlatformBusy,
   KeyStorage,
   MaterialsModuleProps,

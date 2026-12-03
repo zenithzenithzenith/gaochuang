@@ -17,7 +17,7 @@ import type {
   ProjectDocument,
 } from '../shared/types';
 import { FloatingToolDock, type ToolId } from './components/FloatingToolDock';
-import { CreatorDockPanel, type ConnectionTarget, type ModelPendingAction, type NoteDraftInput, type WorkbenchSectionId } from './creator/production';
+import { CreatorDockPanel, type ConnectionTarget, type EditorPlatformActions, type ModelPendingAction, type NoteDraftInput, type WorkbenchSectionId } from './creator/production';
 import { toWorkbenchNote } from './creator/note-view';
 import type { ModelSettingsView } from '../shared/model-types';
 import type { ModelSettingsAction } from '../shared/types';
@@ -574,6 +574,7 @@ export const DockApp: React.FC = () => {
   const handleSavePlatformDraft = async (platform: PlatformId) => {
     const cur = projectRef.current;
     if (!cur || busyAction) return;
+    setActivePlatform(platform);
     setBusyAction(`save-${platform}`);
     try {
       const res = await window.gaoChuangApi.savePlatformDraft(
@@ -609,6 +610,7 @@ export const DockApp: React.FC = () => {
   };
 
   const handleOpenPlatformDraftBox = (platform: PlatformId) => {
+    setActivePlatform(platform);
     const url =
       platform === 'xhs'
         ? 'https://creator.xiaohongshu.com/new/note-manager'
@@ -626,6 +628,7 @@ export const DockApp: React.FC = () => {
   const handleVerifyReopened = async (platform: PlatformId) => {
     const cur = projectRef.current;
     if (!cur || busyAction) return;
+    setActivePlatform(platform);
     setBusyAction(`verify-${platform}`);
     try {
       const res = await window.gaoChuangApi.verifyReopenedDraft(
@@ -702,12 +705,49 @@ export const DockApp: React.FC = () => {
       setModelPending(null);
     }
   };
+  // AI 创作只打开底部输入器，侧栏保持原有分区，不再展示独立的 AI 摘要。
   const chooseTool = (tool: ToolId) => {
+    if (tool === 'ai') {
+      toggleComposer(true);
+      return;
+    }
     setActiveTool(tool);
-    if (tool === 'ai') toggleComposer(true);
   };
   const actionPlatform = platforms.find((item) => item.platform === activePlatform)?.platform ?? platforms[0]?.platform;
   const activeRun = creatorRuntime.activeRun;
+  // 平台草稿 / 核对 / 改写动作下沉到各平台卡片，仍调用原有处理函数。
+  const platformActions = Object.fromEntries(platforms.map((item) => {
+    const id = item.platform;
+    const verifyState: EditorPlatformActions['verifyState'] = id === 'csdn' && project.status.csdnDraftSavedAt
+      ? (project.status.csdnVerifyMethod === 'reopen-check' ? 'ok' : 'warn')
+      : null;
+    const actions: EditorPlatformActions = {
+      disabled: Boolean(busyAction),
+      verifyState,
+      onSaveWorkspaceDraft: () => void handleSavePlatformDraft(id),
+      onOpenDraftBox: () => handleOpenPlatformDraftBox(id),
+      onVerifyReopened: () => void handleVerifyReopened(id),
+      onOpenEditorPage: () => {
+        window.gaoChuangApi.navigateCard(
+          id,
+          id === 'csdn'
+            ? 'https://editor.csdn.net/md/'
+            : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
+        );
+      },
+      onCopyBody: () => {
+        setActivePlatform(id);
+        void window.gaoChuangApi.copyText(project.drafts[id].body).then((ok) =>
+          setLastFeedback({ ok, message: ok ? '正文已复制。' : '复制正文失败。' }));
+      },
+      onOpenReview: () => {
+        setActivePlatform(id);
+        selectSection('review');
+      },
+      onRewrite: (instruction, paragraphIndex) => void handleRewriteParagraph(id, paragraphIndex, instruction)
+    };
+    return [id, actions];
+  })) as Partial<Record<PlatformId, EditorPlatformActions>>;
 
   return (
     <FloatingToolDock dockState={dockState} activeTool={activeTool} onChangeDockState={updateDockState} onSelectTool={chooseTool}>
@@ -731,7 +771,7 @@ export const DockApp: React.FC = () => {
       <CreatorDockPanel
         activeSection={section}
         onSectionChange={selectSection}
-        notice={lastFeedback?.message}
+        notice={section === 'editor' ? undefined : lastFeedback?.message}
         editor={{
           platforms, drafts: project.drafts, notes, activeRun,
           pendingCandidates: Object.fromEntries(Object.entries(creatorRuntime.pendingCandidatesByPlatform)
@@ -748,7 +788,9 @@ export const DockApp: React.FC = () => {
           onRetryPlatform: (id) => void handleRetryPlatform(id),
           onCancelPlatform: (id) => void handleCancelPlatform(id),
           onOpenMaterials: () => selectSection('materials'),
-          onOpenReview: () => selectSection('review')
+          platformActions,
+          notice: lastFeedback?.message,
+          noticePlatform: lastFeedback && 'platform' in lastFeedback ? lastFeedback.platform : actionPlatform ?? null
         }}
         materials={{
           notes, platforms, selectedPlatformId: actionPlatform ?? null,
@@ -803,129 +845,6 @@ export const DockApp: React.FC = () => {
         }}
       />
       </div>
-      {section === 'editor' && actionPlatform && (
-        <section className="ct-native-toolbar" aria-label="平台草稿与定向改写">
-          <div className="ct-native-toolbar-head">
-            <div className="ct-platform-segment" role="group" aria-label="草稿目标平台">
-              {platforms.map((item) => {
-                const isSelected = item.platform === actionPlatform;
-                return (
-                  <button
-                    key={item.platform}
-                    type="button"
-                    className={`ct-platform-seg-btn platform-${item.platform} ${isSelected ? 'is-active' : ''}`}
-                    aria-pressed={isSelected}
-                    onClick={() => setActivePlatform(item.platform)}
-                  >
-                    <span className={`ct-dot platform-${item.platform}`} aria-hidden="true" />
-                    <span>{item.displayName}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="ct-native-toolbar-meta">
-              {actionPlatform === 'csdn' && project.status.csdnDraftSavedAt && (
-                <span
-                  className={`ct-verify-pill ${
-                    project.status.csdnVerifyMethod === 'reopen-check' ? 'is-ok' : 'is-warn'
-                  }`}
-                >
-                  {project.status.csdnVerifyMethod === 'reopen-check' ? '已核对通过' : '待重开核对'}
-                </span>
-              )}
-              <button
-                className="ct-toolbar-ghost-btn"
-                type="button"
-                onClick={async () => {
-                  const ok = await window.gaoChuangApi.copyText(project.drafts[actionPlatform].body);
-                  setLastFeedback({ ok, message: ok ? '正文已复制。' : '复制正文失败。' });
-                }}
-              >
-                复制正文
-              </button>
-            </div>
-          </div>
-
-          <div className="ct-native-action-grid">
-            <button
-              className="ct-toolbar-btn"
-              type="button"
-              disabled={Boolean(busyAction)}
-              onClick={() => void handleSavePlatformDraft(actionPlatform)}
-            >
-              保存平台草稿
-            </button>
-            <button
-              className="ct-toolbar-btn"
-              type="button"
-              disabled={Boolean(busyAction)}
-              onClick={() => handleOpenPlatformDraftBox(actionPlatform)}
-            >
-              打开草稿箱
-            </button>
-            <button
-              className="ct-toolbar-btn"
-              type="button"
-              disabled={Boolean(busyAction)}
-              onClick={() => void handleVerifyReopened(actionPlatform)}
-            >
-              核对重开页
-            </button>
-            <button
-              className="ct-toolbar-btn"
-              type="button"
-              disabled={Boolean(busyAction)}
-              onClick={() => {
-                window.gaoChuangApi.navigateCard(
-                  actionPlatform,
-                  actionPlatform === 'csdn'
-                    ? 'https://editor.csdn.net/md/'
-                    : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
-                );
-              }}
-            >
-              打开新编辑页
-            </button>
-          </div>
-
-          <form
-            className="ct-rewrite-bar"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const formEl = event.currentTarget;
-              const form = new FormData(formEl);
-              const instruction = String(form.get('instruction') ?? '').trim();
-              const paragraph = String(form.get('paragraph') ?? '');
-              if (instruction) {
-                void handleRewriteParagraph(actionPlatform, paragraph ? Number(paragraph) - 1 : null, instruction);
-                formEl.reset();
-              }
-            }}
-          >
-            <input
-              className="ct-rewrite-input"
-              name="instruction"
-              aria-label="改写指令"
-              placeholder="输入定向改写指令…"
-              required
-            />
-            <span className="ct-rewrite-divider" aria-hidden="true" />
-            <input
-              className="ct-rewrite-para"
-              name="paragraph"
-              type="number"
-              min={1}
-              aria-label="段落序号（选填）"
-              title="段落序号（选填，留空改写全文）"
-              placeholder="段落"
-            />
-            <button className="ct-rewrite-submit" type="submit" disabled={Boolean(busyAction)}>
-              改写
-            </button>
-          </form>
-        </section>
-      )}
     </FloatingToolDock>
   );
 };

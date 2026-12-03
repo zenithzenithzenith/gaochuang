@@ -1010,8 +1010,7 @@ export const CreatorWorkbenchDemo = () => {
             onCancelReopenDraft: handleCancelReopenDraft,
             onRetryPlatform: handleRetryPlatform,
             onCancelPlatform: handleCancelRun,
-            onOpenMaterials: () => setActiveSection('materials'),
-            onOpenReview: () => setActiveSection('review')
+            onOpenMaterials: () => setActiveSection('materials')
           }}
           materials={{
             notes,

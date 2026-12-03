@@ -159,6 +159,20 @@ export interface DraftReopenRequest {
   reason?: string;
 }
 
+/** 平台卡片内的操作：只转发宿主已有处理函数，不包含业务逻辑。 */
+export interface EditorPlatformActions {
+  disabled?: boolean;
+  /** CSDN 核对状态；其它平台不展示。 */
+  verifyState?: 'ok' | 'warn' | null;
+  onSaveWorkspaceDraft: () => void;
+  onOpenDraftBox: () => void;
+  onVerifyReopened: () => void;
+  onOpenEditorPage: () => void;
+  onCopyBody: () => void;
+  onOpenReview: () => void;
+  onRewrite: (instruction: string, paragraphIndex: number | null) => void;
+}
+
 export interface EditorModuleProps {
   platforms: WorkspacePlatformCard[];
   drafts: Partial<Record<PlatformId, PlatformDraft>>;
@@ -187,7 +201,11 @@ export interface EditorModuleProps {
   onRetryPlatform?: (platformId: PlatformId) => void;
   onCancelPlatform?: (platformId: PlatformId) => void;
   onOpenMaterials?: () => void;
-  onOpenReview?: () => void;
+  /** 平台卡片内的草稿/核对/改写操作，按平台提供。 */
+  platformActions?: Partial<Record<PlatformId, EditorPlatformActions>>;
+  /** 宿主的通用反馈，只显示在当前关注的平台卡片内。 */
+  notice?: string | null;
+  noticePlatform?: PlatformId | null;
 }
 
 /* ======================= 素材 ======================= */

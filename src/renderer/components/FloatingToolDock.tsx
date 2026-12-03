@@ -14,7 +14,6 @@ interface ToolDef {
 export const DOCK_TOOLS: ToolDef[] = [
   { id: 'note', label: '编辑', group: 1 },
   { id: 'images', label: '素材', group: 1 },
-  { id: 'facts', label: '核对与版本', group: 2 },
   { id: 'settings', label: '模型配置', group: 3 },
   { id: 'ai', label: 'AI 创作', group: 3, isAi: true }
 ];
@@ -27,21 +26,26 @@ interface FloatingToolDockProps {
   children: React.ReactNode;
 }
 
-function renderToolIcon(id: ToolId) {
+function renderToolIcon(id: ToolId, location: 'pill' | 'expanded') {
   switch (id) {
     case 'note':
+      // 文档类软件图标：蓝色页面 + 白色行线，贴近 Google Docs 的识别方式
       return (
-        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <rect x="4" y="2.75" width="12" height="14.5" rx="2.2" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M7.2 7.2H12.8M7.2 10.2H12.8M7.2 13.2H10.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M5 2.5H11.6L15.5 6.4V16.2C15.5 16.8 15 17.3 14.4 17.3H5.6C5 17.3 4.5 16.8 4.5 16.2V3.6C4.5 3 5 2.5 5 2.5Z" fill="#4285F4" />
+          <path d="M11.6 2.5V6.4H15.5" fill="#A8C7FA" />
+          <path d="M7 9.6H13M7 12.1H13M7 14.6H11" stroke="#FFFFFF" strokeWidth="1.3" strokeLinecap="round" />
         </svg>
       );
     case 'images':
+      // 照片类软件图标：四色花瓣，贴近 Google Photos 的多色风车
       return (
-        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <rect x="3" y="3.5" width="14" height="13" rx="2.2" stroke="currentColor" strokeWidth="1.5" />
-          <circle cx="7.4" cy="7.8" r="1.3" fill="currentColor" />
-          <path d="M4.2 14.5L8.2 10.6L11.2 13.4L13.5 11.3L16 14.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true">
+          <ellipse cx="10" cy="6.6" rx="3.3" ry="4.4" fill="#EA4335" />
+          <ellipse cx="13.4" cy="10" rx="4.4" ry="3.3" fill="#FBBC04" />
+          <ellipse cx="10" cy="13.4" rx="3.3" ry="4.4" fill="#34A853" />
+          <ellipse cx="6.6" cy="10" rx="4.4" ry="3.3" fill="#4285F4" />
+          <circle cx="10" cy="10" r="1.6" fill="#FFFFFF" />
         </svg>
       );
     case 'xhs':
@@ -58,32 +62,36 @@ function renderToolIcon(id: ToolId) {
           <path d="M7.2 8.2L5.4 10L7.2 11.8M12.8 8.2L14.6 10L12.8 11.8M10.7 7.4L9.3 12.6" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
-    case 'facts':
-      return (
-        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M10 2.8L15.8 5.1V9.7C15.8 13.3 13.4 16.1 10 17.2C6.6 16.1 4.2 13.3 4.2 9.7V5.1L10 2.8Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-          <path d="M7.6 10.1L9.3 11.8L12.7 8.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
     case 'settings':
+      // 系统设置类图标：灰色圆角底 + 白色滑杆，贴近 Apple 系统设置
       return (
-        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M4 6.2H16M4 13.8H16" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          <circle cx="7.5" cy="6.2" r="2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.5" />
-          <circle cx="12.5" cy="13.8" r="2" fill="var(--bg-surface)" stroke="currentColor" strokeWidth="1.5" />
+        <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true">
+          <defs>
+            <linearGradient id={`dock-settings-grad-${location}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#A9A9AE" />
+              <stop offset="1" stopColor="#6E6E73" />
+            </linearGradient>
+          </defs>
+          <rect x="2.5" y="2.5" width="15" height="15" rx="4" fill={`url(#dock-settings-grad-${location})`} />
+          <path d="M6 7H14M6 13H14" stroke="#FFFFFF" strokeWidth="1.4" strokeLinecap="round" />
+          <circle cx="8.6" cy="7" r="1.6" fill="#FFFFFF" />
+          <circle cx="11.4" cy="13" r="1.6" fill="#FFFFFF" />
         </svg>
       );
     case 'ai':
+      // Gemini 风格渐变星形
       return (
-        <svg className="dock-ai-sparkle" width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <svg className="dock-ai-sparkle" width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+          <defs>
+            <linearGradient id={`dock-gemini-grad-${location}`} x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stopColor="#4285F4" />
+              <stop offset="0.55" stopColor="#9B72CB" />
+              <stop offset="1" stopColor="#D96570" />
+            </linearGradient>
+          </defs>
           <path
-            d="M8.5 2.5L10.1 6.9L14.5 8.5L10.1 10.1L8.5 14.5L6.9 10.1L2.5 8.5L6.9 6.9L8.5 2.5Z"
-            fill="currentColor"
-          />
-          <path
-            d="M15.2 11.4L16 13.6L18.2 14.4L16 15.2L15.2 17.4L14.4 15.2L12.2 14.4L14.4 13.6L15.2 11.4Z"
-            fill="currentColor"
-            fillOpacity="0.88"
+            d="M10 1.8C10.5 6.3 13.7 9.5 18.2 10C13.7 10.5 10.5 13.7 10 18.2C9.5 13.7 6.3 10.5 1.8 10C6.3 9.5 9.5 6.3 10 1.8Z"
+            fill={`url(#dock-gemini-grad-${location})`}
           />
         </svg>
       );
@@ -252,7 +260,8 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   const handleToolClick = (toolId: ToolId) => {
     clearHideTimer();
     onSelectTool(toolId);
-    onChangeDockState('expanded');
+    // AI 创作只打开底部输入器并收起侧栏，避免两个弹窗同时出现
+    onChangeDockState(toolId === 'ai' ? 'pill' : 'expanded');
   };
 
   const handleCollapseClick = () => {
@@ -330,7 +339,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                     tabIndex={visualState === 'pill' ? 0 : -1}
                     onClick={() => handleToolClick(tool.id)}
                   >
-                    {renderToolIcon(tool.id)}
+                    {renderToolIcon(tool.id, 'pill')}
                   </button>
                 </React.Fragment>
               );
@@ -356,7 +365,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                     aria-pressed={activeTool === tool.id}
                     onClick={() => handleToolClick(tool.id)}
                   >
-                    {renderToolIcon(tool.id)}
+                    {renderToolIcon(tool.id, 'expanded')}
                   </button>
                 ))}
               </nav>

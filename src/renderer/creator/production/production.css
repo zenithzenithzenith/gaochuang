@@ -1768,6 +1768,24 @@
   color: var(--text-secondary);
 }
 
+.creator-native-dock .ct-platform-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--gc-card-border);
+}
+
+.creator-native-dock .ct-platform-actions .ct-native-toolbar-meta {
+  justify-content: flex-end;
+  margin-left: 0;
+}
+
+.creator-native-dock .ct-notes-head .ct-quicklink-btn {
+  margin-left: auto;
+}
+
 .creator-native-dock .ct-edit-foot {
   margin-top: 14px;
   padding-top: 12px;
