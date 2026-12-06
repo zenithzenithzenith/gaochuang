@@ -1,0 +1,16 @@
+{
+  "name": "@gaochuang/wechat-draft-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "独立的微信公众号草稿桥接服务：Markdown → 安全图文 HTML，正文图与封面素材上传，草稿新增/更新/回读。",
+  "type": "module",
+  "main": "src/index.mjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {}
+}
