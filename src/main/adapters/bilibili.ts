@@ -491,7 +491,8 @@ export async function fillBilibiliDraft(
       platform: 'bilibili',
       status: 'invalid_draft',
       message: validation.errors[0] || 'B 站稿件校验未通过，本地稿件已保留。',
-      details: { errors: validation.errors, selectorEvidence: BILIBILI_SELECTOR_EVIDENCE }
+      details: { errors: validation.errors, selectorEvidence: BILIBILI_SELECTOR_EVIDENCE },
+      manualSteps: bilibiliManualSteps('本地稿件校验失败')
     };
   }
   if (!fs.existsSync(media.videoPath)) {
