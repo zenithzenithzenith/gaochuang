@@ -131,7 +131,9 @@ export const CreatorWorkbenchDemo = () => {
     csdn: cloneDraft(DEMO_DRAFTS.csdn),
     douyin: cloneDraft(DEMO_DRAFTS.douyin),
     youtube: cloneDraft(DEMO_DRAFTS.youtube),
-    kuaishou: cloneDraft(DEMO_DRAFTS.kuaishou)
+    kuaishou: cloneDraft(DEMO_DRAFTS.kuaishou),
+    bilibili: cloneDraft(DEMO_DRAFTS.bilibili),
+    'wechat-mp': cloneDraft(DEMO_DRAFTS['wechat-mp'])
   });
   const [notes, setNotes] = useState<WorkbenchNote[]>(() => DEMO_NOTES.map(cloneNote));
   const [revisions, setRevisions] = useState<DraftRevision[]>(() => createDemoRevisions());

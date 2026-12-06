@@ -107,9 +107,20 @@ function readLlmDraft(platform: PlatformId, payload: Record<string, unknown>, ba
     rawTitle = rawTitle.replace(/[<>]/g, '');
     body = body.replace(/[<>]/g, '');
   }
-  const titleMax = platform === 'xhs' ? 20 : platform === 'douyin' ? 30 : platform === 'youtube' ? 100 : null;
+  const titleMax =
+    platform === 'xhs' ? 20
+      : platform === 'douyin' ? 30
+      : platform === 'youtube' ? 100
+      : platform === 'bilibili' ? 80
+      : platform === 'wechat-mp' ? 64
+      : null;
   const title = titleMax ? Array.from(rawTitle).slice(0, titleMax).join('').trim() : rawTitle;
-  const maxTopics = platform === 'kuaishou' ? 3 : platform === 'xhs' ? 6 : platform === 'douyin' ? 10 : 8;
+  const maxTopics =
+    platform === 'kuaishou' ? 3
+      : platform === 'xhs' ? 6
+      : platform === 'douyin' ? 10
+      : platform === 'bilibili' ? 10
+      : 8;
   const topics = Array.isArray(payload.topics)
     ? payload.topics
         .filter((t): t is string => typeof t === 'string')
@@ -144,7 +155,11 @@ function buildUserPrompt(input: CreatorModelPlatformInput, withImages: boolean):
             ? { title: 'string (<=30 chars, single line)', body: 'string (video description)', topics: ['string (3-5)'] }
             : input.platformId === 'youtube'
               ? { title: 'string (1-100 chars, no < or >)', body: 'string (video description, <=5000 UTF-8 bytes, no < or >)', topics: ['string (5-8 tags)'] }
-              : { title: 'string (concise video title)', body: 'string (concise video description, combined with title & <=3 tags <=1000 chars)', topics: ['string (1-3)'] };
+              : input.platformId === 'bilibili'
+                ? { title: 'string (<=80 chars, single line)', body: 'string (video intro/简介, plain text)', topics: ['string (3-10 tags)'] }
+                : input.platformId === 'wechat-mp'
+                  ? { title: 'string (<=64 chars, article title)', body: 'string (article body as HTML, images referenced inline)', topics: ['string (3-8 摘要/关键词)'] }
+                  : { title: 'string (concise video title)', body: 'string (concise video description, combined with title & <=3 tags <=1000 chars)', topics: ['string (1-3)'] };
 
   return JSON.stringify(
     {
@@ -257,6 +272,8 @@ async function generateLocal(
       input.instruction,
       input.currentDraft ?? undefined
     );
+  } else if (input.platformId === 'wechat-mp') {
+    draft = generateLocalDraftForPlatform('wechat-mp', material, input.instruction);
   } else {
     const result = await generatePlatformDrafts(
       { material, instruction: input.instruction, target: input.platformId, currentDrafts },

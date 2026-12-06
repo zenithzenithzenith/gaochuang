@@ -89,6 +89,32 @@ export const DEMO_DRAFTS: Record<PlatformId, PlatformDraft> = {
     updatedAt: '2026-12-02T10:06:00.000Z',
     generatedBy: 'manual',
     modelLabel: '尚未生成'
+  },
+  bilibili: {
+    platform: 'bilibili',
+    title: '本地视频同步到 B 站稿件（演示）',
+    body: 'B 站端只把标题、简介与标签填入投稿页，分区、原创声明与发布动作全部留给作者本人确认。',
+    topics: ['科技数码', '效率工具', '独立开发'],
+    imageIds: [],
+    videoAssetId: null,
+    coverAssetId: null,
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
+  },
+  'wechat-mp': {
+    platform: 'wechat-mp',
+    title: '稿窗图文同步到公众号草稿箱（演示）',
+    body:
+      '<p>稿窗把正文、配图与封面整理成一篇公众号图文，仅写入官方<strong>草稿箱</strong>并读回核对。</p>' +
+      '<p>发布动作始终留在 mp.weixin.qq.com，由作者本人确认，绝不代发。</p>',
+    topics: ['内容创作', '桌面应用'],
+    imageIds: [],
+    videoAssetId: null,
+    coverAssetId: null,
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
   }
 };
 

@@ -8,22 +8,33 @@ import type {
   PlatformPageStatus,
   ReleaseMaterial
 } from './types';
-import type { TextPlatformId, VideoPlatformId } from './video-adapters';
+import type { TextPlatformId, NativeArticlePlatformId, VideoPlatformId } from './video-adapters';
 
-export type { PlatformId, TextPlatformId, VideoPlatformId };
+export type { PlatformId, TextPlatformId, VideoPlatformId, NativeArticlePlatformId };
 
 /* ============== 1. 工作区已打开平台卡片 ============== */
 
 export const TEXT_PLATFORM_IDS: readonly TextPlatformId[] = ['xhs', 'csdn'] as const;
-export const VIDEO_PLATFORM_IDS: readonly VideoPlatformId[] = ['douyin', 'youtube', 'kuaishou'] as const;
-export const KNOWN_PLATFORM_IDS: readonly PlatformId[] = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou'] as const;
+export const VIDEO_PLATFORM_IDS: readonly VideoPlatformId[] = ['douyin', 'youtube', 'kuaishou', 'bilibili'] as const;
+export const NATIVE_ARTICLE_PLATFORM_IDS: readonly NativeArticlePlatformId[] = ['wechat-mp'] as const;
+export const KNOWN_PLATFORM_IDS: readonly PlatformId[] = [
+  'xhs',
+  'csdn',
+  'douyin',
+  'youtube',
+  'kuaishou',
+  'bilibili',
+  'wechat-mp'
+] as const;
 
 export const PLATFORM_DISPLAY_NAMES: Record<PlatformId, string> = {
   xhs: '小红书',
   csdn: 'CSDN',
   douyin: '抖音',
   youtube: 'YouTube',
-  kuaishou: '快手'
+  kuaishou: '快手',
+  bilibili: '哔哩哔哩',
+  'wechat-mp': '公众号'
 };
 
 export const PLATFORM_CONTENT_KIND: Record<PlatformId, 'article' | 'video'> = {
@@ -31,7 +42,9 @@ export const PLATFORM_CONTENT_KIND: Record<PlatformId, 'article' | 'video'> = {
   csdn: 'article',
   douyin: 'video',
   youtube: 'video',
-  kuaishou: 'video'
+  kuaishou: 'video',
+  bilibili: 'video',
+  'wechat-mp': 'article'
 };
 
 export const PLATFORM_CARD_MODE: Record<PlatformId, 'webview' | 'native-card'> = {
@@ -39,7 +52,9 @@ export const PLATFORM_CARD_MODE: Record<PlatformId, 'webview' | 'native-card'> =
   csdn: 'webview',
   douyin: 'webview',
   kuaishou: 'webview',
-  youtube: 'native-card'
+  bilibili: 'webview',
+  youtube: 'native-card',
+  'wechat-mp': 'native-card'
 };
 
 export function isPlatformId(value: unknown): value is PlatformId {
@@ -48,16 +63,22 @@ export function isPlatformId(value: unknown): value is PlatformId {
     value === 'csdn' ||
     value === 'douyin' ||
     value === 'youtube' ||
-    value === 'kuaishou'
+    value === 'kuaishou' ||
+    value === 'bilibili' ||
+    value === 'wechat-mp'
   );
 }
 
 export function isVideoPlatformId(value: unknown): value is VideoPlatformId {
-  return value === 'douyin' || value === 'youtube' || value === 'kuaishou';
+  return value === 'douyin' || value === 'youtube' || value === 'kuaishou' || value === 'bilibili';
 }
 
 export function isTextPlatformId(value: unknown): value is TextPlatformId {
   return value === 'xhs' || value === 'csdn';
+}
+
+export function isNativeArticlePlatformId(value: unknown): value is NativeArticlePlatformId {
+  return value === 'wechat-mp';
 }
 
 export interface WorkspacePlatformCard {
@@ -370,8 +391,8 @@ export interface ProjectDocumentV2 {
   status: DeliveryStageStatus;
 }
 
-export interface ProjectDocumentV3 {
-  version: 3;
+export interface ProjectDocumentV4 {
+  version: 4;
   projectName: string;
   /** 保留兼容字段，用于既有事实核对与图片池持久化（落盘仍剥离 previewDataUrl） */
   material: ReleaseMaterial;
@@ -379,20 +400,23 @@ export interface ProjectDocumentV3 {
   notes: MaterialNote[];
   /** 工作区已打开平台卡片列表（折叠或移出视野不算移除） */
   openPlatforms: PlatformId[];
-  /** 按平台槽位保存编辑栏草稿（含小红书、CSDN、抖音、YouTube、快手五平台独立稿件） */
+  /** 按平台槽位保存编辑栏草稿（小红书、CSDN、抖音、YouTube、快手、哔哩哔哩、公众号七平台独立稿件） */
   drafts: Record<PlatformId, PlatformDraft>;
   revisions: DraftRevision[];
   status: DeliveryStageStatus;
 }
 
+/** 兼容旧名：v4 起当前文档即 ProjectDocumentV4；ProjectDocumentV3 指向同一结构，历史调用无需改写。 */
+export type ProjectDocumentV3 = ProjectDocumentV4;
+
 export interface MigrationResult {
   ok: boolean;
-  document: ProjectDocumentV3;
+  document: ProjectDocumentV4;
   migratedFromVersion: number | null;
   warnings: string[];
   /** 原始文件损坏或根节点非法时写入 .corrupt.<ts>.bak 后的路径 */
   backupCreatedPath?: string;
-  /** 遇到 version > 3 时为 true：主进程拒绝覆写磁盘，进入只读保护态 */
+  /** 遇到 version > CURRENT_PROJECT_VERSION 时为 true：主进程拒绝覆写磁盘，进入只读保护态 */
   readOnlyFutureVersion: boolean;
 }
 

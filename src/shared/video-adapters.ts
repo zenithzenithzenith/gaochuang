@@ -1,8 +1,10 @@
 import type { PlatformDraft } from './types';
 
 export type TextPlatformId = 'xhs' | 'csdn';
-export type VideoPlatformId = 'douyin' | 'youtube' | 'kuaishou';
-export type WebVideoPlatformId = 'douyin' | 'kuaishou';
+export type VideoPlatformId = 'douyin' | 'youtube' | 'kuaishou' | 'bilibili';
+export type WebVideoPlatformId = 'douyin' | 'kuaishou' | 'bilibili';
+/** 公众号作为原生图文通道，独立于内嵌 WebView，走 API + 原生预览卡。 */
+export type NativeArticlePlatformId = 'wechat-mp';
 
 export const DOUYIN_UPLOAD_URL = 'https://creator.douyin.com/creator-micro/content/upload';
 export const DOUYIN_HOME_URL = 'https://creator.douyin.com/creator-micro/home';
@@ -12,12 +14,22 @@ export const KUAISHOU_UPLOAD_URL = 'https://cp.kuaishou.com/article/publish/vide
 export const KUAISHOU_HOME_URL = 'https://cp.kuaishou.com/article/manage/video';
 export const KUAISHOU_DRAFTBOX_URL = 'https://cp.kuaishou.com/article/manage/video?status=2&from=publish';
 
+export const BILIBILI_UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame';
+export const BILIBILI_HOME_URL = 'https://member.bilibili.com/';
+export const BILIBILI_DRAFTBOX_URL = 'https://member.bilibili.com/platform/upload-manager/video';
+
 export const YOUTUBE_STUDIO_URL = 'https://studio.youtube.com/';
+export const WECHAT_MP_HOME_URL = 'https://mp.weixin.qq.com/';
 
 export const OFFICIAL_CREATOR_URLS: Record<VideoPlatformId, string> = {
   douyin: DOUYIN_UPLOAD_URL,
   kuaishou: KUAISHOU_UPLOAD_URL,
-  youtube: YOUTUBE_STUDIO_URL
+  youtube: YOUTUBE_STUDIO_URL,
+  bilibili: BILIBILI_UPLOAD_URL
+};
+
+export const NATIVE_ARTICLE_URLS: Record<NativeArticlePlatformId, string> = {
+  'wechat-mp': WECHAT_MP_HOME_URL
 };
 
 /* ============== 1. 视频平台媒体与校验 ============== */
@@ -55,6 +67,23 @@ export const YOUTUBE_LIMITS = {
   maxDescriptionBytes: 5000,
   maxTagsChars: 500,
   maxThumbnailBytes: 2 * 1024 * 1024
+} as const;
+
+/** 本地保守上限，非 B 站官方页面实测规则；仅拦截明显越界，官方规则以 B 站后台为准。 */
+export const BILIBILI_LIMITS = {
+  maxTitleChars: 80,
+  maxBodyChars: 2000,
+  maxTags: 10,
+  maxTagChars: 20
+} as const;
+
+/** 公众号草稿本地保守上限，未接入真实权限前 permissionEvidence 常亮 unverified。 */
+export const WECHAT_MP_LIMITS = {
+  maxTitleChars: 64,
+  maxAuthorChars: 32,
+  maxDigestChars: 120,
+  maxContentBytes: 20000,
+  maxBodyImages: 10
 } as const;
 
 export function sanitizeVideoTags(rawTags: readonly string[], maxCount: number): string[] {
@@ -216,6 +245,41 @@ export function validateYouTubeDraft(
   if (media && !media.coverPath) {
     warnings.push('未选择自定义封面，上传后将使用 YouTube 自动生成缩略图。');
   }
+
+  return { valid: errors.length === 0, errors, warnings };
+}
+
+export function validateBilibiliDraft(
+  draft: Pick<PlatformDraft, 'title' | 'body' | 'topics'>,
+  media?: Partial<VideoDraftMedia>
+): VideoDraftValidationResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const title = (draft.title ?? '').trim();
+  const body = (draft.body ?? '').trim();
+  const tags = Array.isArray(draft.topics) ? draft.topics : [];
+
+  if (!title) {
+    errors.push('B 站视频标题不能为空');
+  } else if (/[\r\n]/.test(title)) {
+    errors.push('B 站视频标题应为单行，不能包含换行符');
+  } else if (Array.from(title).length > BILIBILI_LIMITS.maxTitleChars) {
+    errors.push(`B 站标题超过本地保守上限 ${BILIBILI_LIMITS.maxTitleChars} 字（当前 ${Array.from(title).length} 字）`);
+  }
+
+  if (Array.from(body).length > BILIBILI_LIMITS.maxBodyChars) {
+    errors.push(`B 站简介超过本地保守上限 ${BILIBILI_LIMITS.maxBodyChars} 字（当前 ${Array.from(body).length} 字）`);
+  }
+
+  errors.push(...validateCommonTags(tags, BILIBILI_LIMITS.maxTags, BILIBILI_LIMITS.maxTagChars, 'B 站'));
+
+  if (media && !media.videoPath) {
+    errors.push('请先为 B 站稿件绑定本地视频文件');
+  }
+  if (media && !media.coverPath) {
+    warnings.push('未选择自定义封面，将由 B 站使用自动截取帧。');
+  }
+  warnings.push('分区、原创/转载声明与最终投稿需作者在官方页面人工确认（选择器证据：模拟，待实测）。');
 
   return { valid: errors.length === 0, errors, warnings };
 }

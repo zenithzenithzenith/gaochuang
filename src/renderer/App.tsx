@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BILIBILI_UPLOAD_URL,
   DOUYIN_UPLOAD_URL,
   KUAISHOU_UPLOAD_URL,
   PLATFORM_DISPLAY_NAMES,
+  WECHAT_MP_HOME_URL,
   YOUTUBE_STUDIO_URL,
   type AppMenuCommand,
   type BootstrapInfo,
@@ -10,6 +12,7 @@ import {
   type PlatformPageStatus,
   type ProjectDocument,
   type TitleMenuId,
+  type WechatMpAuthStatusView,
   type YouTubeAuthStatus
 } from '../shared/types';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
@@ -31,6 +34,7 @@ export const App: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
   const [project, setProject] = useState<ProjectDocument | null>(null);
   const [youtubeAuth, setYoutubeAuth] = useState<YouTubeAuthStatus | null>(null);
+  const [wechatMpAuth, setWechatMpAuth] = useState<WechatMpAuthStatusView | null>(null);
   const [activeMenuIdx, setActiveMenuIdx] = useState(0);
   const [resetCameraTick, setResetCameraTick] = useState(0);
   const [pageStatuses, setPageStatuses] = useState<Record<PlatformId, PlatformPageStatus>>({
@@ -62,6 +66,18 @@ export const App: React.FC = () => {
       platform: 'kuaishou',
       url: KUAISHOU_UPLOAD_URL,
       state: 'loading',
+      zoomFactor: 1
+    },
+    bilibili: {
+      platform: 'bilibili',
+      url: BILIBILI_UPLOAD_URL,
+      state: 'loading',
+      zoomFactor: 1
+    },
+    'wechat-mp': {
+      platform: 'wechat-mp',
+      url: WECHAT_MP_HOME_URL,
+      state: 'login_required',
       zoomFactor: 1
     }
   });
@@ -171,16 +187,18 @@ export const App: React.FC = () => {
     let active = true;
 
     async function init() {
-      const [info, proj, ytAuth] = await Promise.all([
+      const [info, proj, ytAuth, wxAuth] = await Promise.all([
         window.gaoChuangApi.getBootstrapInfo(),
         window.gaoChuangApi.loadProject(),
-        window.gaoChuangApi.getYouTubeAuthStatus()
+        window.gaoChuangApi.getYouTubeAuthStatus(),
+        window.gaoChuangApi.getWechatMpAuthStatus()
       ]);
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
       setBootstrap(info);
       setProject(proj);
       setYoutubeAuth(ytAuth);
+      setWechatMpAuth(wxAuth);
       requestAnimationFrame(() => {
         window.gaoChuangApi.notifyUiFirstFrame();
       });
@@ -199,6 +217,17 @@ export const App: React.FC = () => {
         youtube: {
           ...prev.youtube,
           state: st.authorized ? 'editor_ready' : 'login_required'
+        }
+      }));
+    });
+
+    const offWechatMpAuth = window.gaoChuangApi.onWechatMpAuthChanged((st) => {
+      setWechatMpAuth(st);
+      setPageStatuses((prev) => ({
+        ...prev,
+        'wechat-mp': {
+          ...prev['wechat-mp'],
+          state: st.authorized ? 'editor_ready' : st.configured ? 'login_required' : 'login_required'
         }
       }));
     });
@@ -229,6 +258,8 @@ export const App: React.FC = () => {
         window.gaoChuangApi.reloadCard('douyin');
       } else if (cmd === 'reload-kuaishou') {
         window.gaoChuangApi.reloadCard('kuaishou');
+      } else if (cmd === 'reload-bilibili') {
+        window.gaoChuangApi.reloadCard('bilibili');
       } else if (cmd.startsWith('toggle-platform-')) {
         const pid = cmd.replace('toggle-platform-', '') as PlatformId;
         void window.gaoChuangApi.loadProject().then((cur) => {
@@ -281,6 +312,7 @@ export const App: React.FC = () => {
       offNoteCancel();
       offProject();
       offYoutubeAuth();
+      offWechatMpAuth();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -365,6 +397,7 @@ export const App: React.FC = () => {
           pages={bootstrap.pages}
           project={project}
           youtubeAuth={youtubeAuth}
+          wechatMpAuth={wechatMpAuth}
           pageStatuses={pageStatuses}
           notes={project?.notes ?? []}
           images={project?.material.images ?? []}

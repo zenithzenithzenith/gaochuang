@@ -422,6 +422,96 @@ function buildLocalKuaishouDraft(
   };
 }
 
+function buildLocalBilibiliDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const rawTitle = parsed.versions[0]
+    ? `${cleanTitle.replace(parsed.versions[0], '').trim()}（${parsed.versions[0]}）全流程实测`
+    : `${cleanTitle} 深度体验与实操`;
+  const title = normalizeSingleLineTitle(rawTitle, '新功能全流程实测', 80);
+
+  const lines: string[] = [];
+  lines.push(
+    parsed.versions.length > 0
+      ? `本期视频完整拆解 ${parsed.title}（${parsed.versions.join(' / ')}）的实操流程与避坑要点。`
+      : `本期视频带你走完 ${parsed.title} 的完整流程，并总结可直接复用的操作细节。`
+  );
+  if (parsed.highlights.length > 0) {
+    lines.push('核心看点：\n' + parsed.highlights.slice(0, 4).map((h) => `• ${h}`).join('\n'));
+  }
+  if (parsed.commands.length > 0) {
+    lines.push(`常用命令：${parsed.commands.slice(0, 3).join(' / ')}`);
+  }
+  if (parsed.constraints.length > 0) {
+    lines.push(`适用条件：${parsed.constraints.slice(0, 2).join('；')}`);
+  }
+  if (instruction?.trim()) {
+    lines.push(`本集重点：${instruction.trim()}`);
+  }
+  lines.push('（分区、原创/转载声明与最终投稿请在 B 站官方页面由作者本人确认。）');
+
+  return {
+    platform: 'bilibili',
+    title,
+    body: lines.join('\n\n'),
+    topics: buildVideoTopics(parsed, material.content, 10),
+    imageIds: [],
+    videoAssetId: prevDraft?.videoAssetId ?? null,
+    coverAssetId: prevDraft?.coverAssetId ?? null,
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
+function buildLocalWechatMpDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string
+): PlatformDraft {
+  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const title = normalizeSingleLineTitle(cleanTitle || '功能更新详解', '实用工具上手指南', 64);
+
+  const sections: string[] = [];
+  if (instruction?.trim()) {
+    sections.push(`<p><strong>${instruction.trim()}</strong></p>`);
+  }
+  sections.push(
+    `<p>${parsed.versions.length > 0 ? `${parsed.title}（${parsed.versions.join(' / ')}）` : parsed.title} 的完整使用体验与操作要点，本文一步步拆解。</p>`
+  );
+  if (parsed.highlights.length > 0) {
+    sections.push('<h2>核心亮点</h2>' + parsed.highlights.map((h) => `<p>• ${h}</p>`).join(''));
+  }
+  if (parsed.commands.length > 0) {
+    sections.push('<h2>常用命令</h2><pre><code>' + parsed.commands.join('\n') + '</code></pre>');
+  }
+  sections.push('<h2>配图与核对</h2>' + (parsed.imageNames.length > 0
+    ? parsed.imageNames.map((name, idx) => `<p>图 ${idx + 1}：${name}（建议插入对应段落下方）</p>`).join('')
+    : '<p>可在公众号后台编辑器中补充截图后再预览核对。</p>'));
+  sections.push(
+    parsed.constraints.length > 0
+      ? '<h2>注意事项</h2>' + parsed.constraints.map((c) => `<p>• ${c}</p>`).join('')
+      : '<p>建议先在草稿箱预览、手机扫码核对排版后再决定发布。</p>'
+  );
+  sections.push('<p style="color:#888">（本文由稿窗生成，仅写入公众号草稿箱，最终群发/发布请作者本人在官方后台确认。）</p>');
+
+  return {
+    platform: 'wechat-mp',
+    title,
+    body: sections.join('\n'),
+    topics: buildCsdnTopics(material.content),
+    imageIds: material.images.map((img) => img.id),
+    coverAssetId: undefined,
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
 export function generateLocalDraftForPlatform(
   platform: PlatformId,
   material: ReleaseMaterial,
@@ -440,6 +530,10 @@ export function generateLocalDraftForPlatform(
       return buildLocalYouTubeDraft(material, parsed, instruction, prevDraft);
     case 'kuaishou':
       return buildLocalKuaishouDraft(material, parsed, instruction, prevDraft);
+    case 'bilibili':
+      return buildLocalBilibiliDraft(material, parsed, instruction, prevDraft);
+    case 'wechat-mp':
+      return buildLocalWechatMpDraft(material, parsed, instruction);
   }
 }
 

@@ -169,7 +169,7 @@ export class ProjectDiskStore {
   private ensureLegacyOriginalBackup(): { path: string; fromVersion: number } | undefined {
     if (!this.pendingLegacyRawBackup) return undefined;
     const fromVersion = this.pendingLegacyRawBackup.fromVersion;
-    const suffix = fromVersion === 0 ? 'v0' : fromVersion === 2 ? 'v2' : 'v1';
+    const suffix = fromVersion === 0 ? 'v0' : fromVersion === 2 ? 'v2' : fromVersion === 3 ? 'v3' : 'v1';
     const backupPath = path.join(this.baseDir, `project-workspace.${suffix}.bak`);
     try {
       // Never overwrite an already-preserved original backup
@@ -251,7 +251,12 @@ export class ProjectDiskStore {
       backupCreatedPath = this.createCorruptBackup(rawText);
     }
 
-    if (mig.migratedFromVersion === 2 || mig.migratedFromVersion === 1 || mig.migratedFromVersion === 0) {
+    if (
+      mig.migratedFromVersion === 3 ||
+      mig.migratedFromVersion === 2 ||
+      mig.migratedFromVersion === 1 ||
+      mig.migratedFromVersion === 0
+    ) {
       this.pendingLegacyRawBackup = {
         rawText,
         fromVersion: mig.migratedFromVersion

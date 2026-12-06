@@ -33,6 +33,11 @@ import type {
   ThemeMode,
   TitleMenuId,
   VideoPlatformId,
+  WechatMpAuthStatusView,
+  WechatMpConfigInput,
+  WechatMpGetDraftResponse,
+  WechatMpSaveDraftRequest,
+  WechatMpSaveDraftResponse,
   YouTubeAuthStatus,
   YouTubeOAuthConfigInput
 } from '../shared/types';
@@ -125,6 +130,17 @@ const api: GaoChuangApi = {
   uploadYouTubePrivate: (confirmed: boolean) => ipcRenderer.invoke('youtube:upload-private', { confirmed }),
   retryYouTubeThumbnail: () => ipcRenderer.invoke('youtube:retry-thumbnail'),
   openExternalUrl: (url: string) => ipcRenderer.invoke('util:open-external', url),
+
+  getWechatMpAuthStatus: (): Promise<WechatMpAuthStatusView> => ipcRenderer.invoke('wechat-mp:get-auth-status'),
+  saveWechatMpConfig: (input: WechatMpConfigInput): Promise<{ ok: boolean; status: WechatMpAuthStatusView; error?: string }> =>
+    ipcRenderer.invoke('wechat-mp:save-config', input),
+  disconnectWechatMp: (): Promise<{ ok: boolean; status: WechatMpAuthStatusView }> =>
+    ipcRenderer.invoke('wechat-mp:disconnect'),
+  wechatMpSaveDraft: (req: WechatMpSaveDraftRequest): Promise<WechatMpSaveDraftResponse> =>
+    ipcRenderer.invoke('wechat-mp:save-draft', req),
+  wechatMpGetDraft: (mediaId: string): Promise<WechatMpGetDraftResponse> =>
+    ipcRenderer.invoke('wechat-mp:get-draft', mediaId),
+  openWechatMpOfficialPage: (): Promise<boolean> => ipcRenderer.invoke('wechat-mp:open-official-page'),
 
   popupAppMenu: (menuId: TitleMenuId, x: number, y: number, isRecording?: boolean) =>
     ipcRenderer.send('app:popup-menu', { menuId, x, y, isRecording }),
@@ -241,6 +257,11 @@ const api: GaoChuangApi = {
     const handler = (_e: Electron.IpcRendererEvent, status: YouTubeAuthStatus) => cb(status);
     ipcRenderer.on('youtube:auth-changed', handler);
     return () => ipcRenderer.removeListener('youtube:auth-changed', handler);
+  },
+  onWechatMpAuthChanged: (cb: (status: WechatMpAuthStatusView) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, status: WechatMpAuthStatusView) => cb(status);
+    ipcRenderer.on('wechat-mp:auth-changed', handler);
+    return () => ipcRenderer.removeListener('wechat-mp:auth-changed', handler);
   },
   onPlatformCardToggleRequested: (cb: (payload: { platform: PlatformId; open: boolean }) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, payload: { platform: PlatformId; open: boolean }) => cb(payload);

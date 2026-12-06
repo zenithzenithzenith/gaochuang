@@ -1,0 +1,236 @@
+{
+  "version": 3,
+  "projectName": "稿窗 v3 三平台视频存档样本（用于 v3→v4 迁移）",
+  "material": {
+    "title": "稿窗 v3.0 三平台视频发布说明",
+    "sourcePath": "D:\\fixtures\\v3-release-note.md",
+    "content": "# 稿窗 v3.0\n\n小红书、CSDN 图文与抖音、YouTube、快手三平台视频文案独立编辑。\n升级到 v4 后这五个平台稿件必须逐字节保留。",
+    "importedAt": "2026-12-05 09:00:00",
+    "images": [
+      {
+        "id": "img_v3_cover",
+        "name": "v3-cover.png",
+        "path": "D:\\fixtures\\v3-cover.png",
+        "sizeBytes": 1536
+      }
+    ]
+  },
+  "notes": [
+    {
+      "id": "note_v3_release",
+      "kind": "text",
+      "title": "稿窗 v3.0 发布说明",
+      "content": "五平台稿件与视频素材绑定说明。",
+      "sourcePath": "D:\\fixtures\\v3-release-note.md",
+      "createdAt": "2026-12-05 09:00:00",
+      "updatedAt": "2026-12-05 09:00:00",
+      "placement": { "kind": "canvas" },
+      "canvasPosition": { "canvasX": 700, "canvasY": 300, "width": 280 },
+      "boundPlatformIds": ["xhs", "csdn", "douyin"]
+    },
+    {
+      "id": "note_v3_video",
+      "kind": "video",
+      "title": "v3-demo.mp4",
+      "content": "演示视频：三平台独立分稿与私密上传。",
+      "sourcePath": "D:\\fixtures\\v3-demo.mp4",
+      "createdAt": "2026-12-05 09:05:00",
+      "updatedAt": "2026-12-05 09:05:00",
+      "placement": { "kind": "tray" },
+      "canvasPosition": null,
+      "boundPlatformIds": ["douyin", "youtube", "kuaishou"]
+    }
+  ],
+  "openPlatforms": ["xhs", "csdn", "douyin", "youtube", "kuaishou"],
+  "drafts": {
+    "xhs": {
+      "platform": "xhs",
+      "title": "稿窗 v3 小红书图文",
+      "body": "这是 v3 存档里已定稿的小红书文案，升级到 v4 后应逐字保留。",
+      "topics": ["效率工具", "桌面应用"],
+      "imageIds": ["img_v3_cover"],
+      "updatedAt": "2026-12-05T09:10:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "csdn": {
+      "platform": "csdn",
+      "title": "稿窗 v3 CSDN 技术复盘",
+      "body": "## 架构\n\n这是 v3 存档里的 CSDN Markdown 原稿，升级到 v4 后必须保持不变。",
+      "topics": ["Electron", "TypeScript"],
+      "imageIds": ["img_v3_cover"],
+      "updatedAt": "2026-12-05T09:12:00.000Z",
+      "generatedBy": "llm",
+      "modelLabel": "fake/deepseek-chat"
+    },
+    "douyin": {
+      "platform": "douyin",
+      "title": "稿窗 v3 抖音文案",
+      "body": "抖音简介：升级到 v4 后必须逐字节保留。",
+      "topics": ["视频创作", "效率工具"],
+      "imageIds": [],
+      "videoAssetId": "note_v3_video",
+      "coverAssetId": "img_v3_cover",
+      "updatedAt": "2026-12-05T09:14:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "youtube": {
+      "platform": "youtube",
+      "title": "GaoChuang v3 YouTube Description",
+      "body": "YouTube description preserved byte-for-byte after v3 to v4 upgrade.",
+      "topics": ["Electron", "Workflow"],
+      "imageIds": [],
+      "videoAssetId": "note_v3_video",
+      "coverAssetId": null,
+      "updatedAt": "2026-12-05T09:16:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "kuaishou": {
+      "platform": "kuaishou",
+      "title": "稿窗 v3 快手文案",
+      "body": "快手简介：升级到 v4 后必须逐字节保留。",
+      "topics": ["视频剪辑", "创作效率"],
+      "imageIds": [],
+      "videoAssetId": "note_v3_video",
+      "coverAssetId": "img_v3_cover",
+      "updatedAt": "2026-12-05T09:18:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    }
+  },
+  "revisions": [
+    {
+      "id": "rev_v3_init",
+      "createdAt": "2026-12-05 09:20:00",
+      "reason": "v3 历史定稿快照",
+      "platform": "all",
+      "xhs": {
+        "platform": "xhs",
+        "title": "稿窗 v3 小红书图文",
+        "body": "这是 v3 存档里已定稿的小红书文案，升级到 v4 后应逐字保留。",
+        "topics": ["效率工具", "桌面应用"],
+        "imageIds": ["img_v3_cover"],
+        "updatedAt": "2026-12-05T09:10:00.000Z",
+        "generatedBy": "manual",
+        "modelLabel": "手工编辑"
+      },
+      "csdn": {
+        "platform": "csdn",
+        "title": "稿窗 v3 CSDN 技术复盘",
+        "body": "## 架构\n\n这是 v3 存档里的 CSDN Markdown 原稿，升级到 v4 后必须保持不变。",
+        "topics": ["Electron", "TypeScript"],
+        "imageIds": ["img_v3_cover"],
+        "updatedAt": "2026-12-05T09:12:00.000Z",
+        "generatedBy": "llm",
+        "modelLabel": "fake/deepseek-chat"
+      },
+      "drafts": {
+        "xhs": {
+          "platform": "xhs",
+          "title": "稿窗 v3 小红书图文",
+          "body": "这是 v3 存档里已定稿的小红书文案，升级到 v4 后应逐字保留。",
+          "topics": ["效率工具", "桌面应用"],
+          "imageIds": ["img_v3_cover"],
+          "updatedAt": "2026-12-05T09:10:00.000Z",
+          "generatedBy": "manual",
+          "modelLabel": "手工编辑"
+        },
+        "csdn": {
+          "platform": "csdn",
+          "title": "稿窗 v3 CSDN 技术复盘",
+          "body": "## 架构\n\n这是 v3 存档里的 CSDN Markdown 原稿，升级到 v4 后必须保持不变。",
+          "topics": ["Electron", "TypeScript"],
+          "imageIds": ["img_v3_cover"],
+          "updatedAt": "2026-12-05T09:12:00.000Z",
+          "generatedBy": "llm",
+          "modelLabel": "fake/deepseek-chat"
+        },
+        "douyin": {
+          "platform": "douyin",
+          "title": "稿窗 v3 抖音文案",
+          "body": "抖音简介：升级到 v4 后必须逐字节保留。",
+          "topics": ["视频创作", "效率工具"],
+          "imageIds": [],
+          "videoAssetId": "note_v3_video",
+          "coverAssetId": "img_v3_cover",
+          "updatedAt": "2026-12-05T09:14:00.000Z",
+          "generatedBy": "manual",
+          "modelLabel": "手工编辑"
+        },
+        "youtube": {
+          "platform": "youtube",
+          "title": "GaoChuang v3 YouTube Description",
+          "body": "YouTube description preserved byte-for-byte after v3 to v4 upgrade.",
+          "topics": ["Electron", "Workflow"],
+          "imageIds": [],
+          "videoAssetId": "note_v3_video",
+          "coverAssetId": null,
+          "updatedAt": "2026-12-05T09:16:00.000Z",
+          "generatedBy": "manual",
+          "modelLabel": "手工编辑"
+        },
+        "kuaishou": {
+          "platform": "kuaishou",
+          "title": "稿窗 v3 快手文案",
+          "body": "快手简介：升级到 v4 后必须逐字节保留。",
+          "topics": ["视频剪辑", "创作效率"],
+          "imageIds": [],
+          "videoAssetId": "note_v3_video",
+          "coverAssetId": "img_v3_cover",
+          "updatedAt": "2026-12-05T09:18:00.000Z",
+          "generatedBy": "manual",
+          "modelLabel": "手工编辑"
+        }
+      }
+    }
+  ],
+  "status": {
+    "localSavedAt": "2026-12-05 09:20:00",
+    "localFilePath": "D:\\old-v3-dir\\project-workspace.json",
+    "xhsFilledAt": "2026-12-05 09:21:00",
+    "xhsFillSummary": "已填入小红书",
+    "xhsDraftVerifiedAt": "2026-12-05 09:22:00",
+    "xhsDraftId": "xhs_v3_receipt_77",
+    "xhsVerifyMethod": "indexeddb-receipt",
+    "xhsBannerObserved": false,
+    "xhsBannerText": "",
+    "csdnFilledAt": "2026-12-05 09:23:00",
+    "csdnFillSummary": "已填入 CSDN",
+    "csdnDraftSavedAt": "2026-12-05 09:24:00",
+    "csdnDraftVerifiedAt": "2026-12-05 09:25:00",
+    "csdnDraftUrl": "https://editor.csdn.net/md/?articleId=112233",
+    "csdnVerifyMethod": "reopen-check",
+    "douyin": {
+      "stage": "filled_awaiting_confirm",
+      "filledAt": "2026-12-05 09:26:00",
+      "fillSummary": "已填入抖音，待人工确认",
+      "filledFields": ["title", "body"],
+      "draftSupported": true,
+      "draftSaveRequestedAt": null,
+      "draftTextVerifiedAt": null,
+      "lastError": null
+    },
+    "youtube": {
+      "stage": "uploaded_private",
+      "videoId": "yt_v3_receipt_555",
+      "privacyStatus": "private",
+      "privacyVerified": true,
+      "thumbnailApplied": true,
+      "studioUrl": "https://studio.youtube.com/",
+      "lastSummary": "已私密上传",
+      "lastError": null
+    },
+    "kuaishou": {
+      "stage": "draft_save_requested",
+      "filledAt": "2026-12-05 09:27:00",
+      "fillSummary": "已请求保存快手草稿",
+      "filledFields": ["title", "body"],
+      "draftSupported": true,
+      "draftSaveRequestedAt": "2026-12-05 09:28:00",
+      "draftTextVerifiedAt": null,
+      "lastError": null
+    }
+  }
+}

@@ -50,19 +50,26 @@ import type {
   TitleMenuId,
   VideoDraftMedia,
   VideoPlatformId,
+  WechatMpAuthStatusView,
+  WechatMpConfigInput,
+  WechatMpDeliveryStatus,
+  WechatMpSaveDraftRequest,
   WorkspacePlatformCard,
   YouTubeOAuthConfigInput
 } from '../shared/types';
 import {
   createDefaultWebVideoStatus,
+  createDefaultWechatMpStatus,
   createDefaultYouTubeStatus,
+  draftToWechatMpArticle,
   isPlatformId,
   isVideoPlatformId,
   KNOWN_PLATFORM_IDS,
   normalizeMaterialNoteKind,
   OFFICIAL_CREATOR_URLS,
   PLATFORM_CARD_MODE,
-  PLATFORM_DISPLAY_NAMES
+  PLATFORM_DISPLAY_NAMES,
+  WECHAT_MP_HOME_URL
 } from '../shared/types';
 import {
   applyNoteCanvasDrop,
@@ -88,6 +95,7 @@ import {
   type WorkspaceGeometrySnapshot
 } from '../shared/creator-prototype';
 import { createModelHost, type ModelHost } from './services/model-host';
+import { createSafeStorageCipher } from './services/model-store';
 import { readPublicLink } from './services/link-reader';
 import {
   createLocalStructuredExecutor,
@@ -129,8 +137,20 @@ import {
   snapshotKuaishouDom,
   verifyKuaishouReopenedDraft
 } from './adapters/kuaishou';
+import {
+  BILIBILI_UPLOAD_URL,
+  fillBilibiliDraft,
+  inspectBilibiliPage,
+  saveBilibiliDraft,
+  snapshotBilibiliDom,
+  verifyBilibiliReopenedDraft
+} from './adapters/bilibili';
 import { exportVideoPublishBundle } from './adapters/video-export';
 import { YouTubeDesktopService } from './services/youtube-service';
+import {
+  createWechatDraftClient,
+  type WechatDraftClient
+} from './services/wechat-mp-service';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -203,7 +223,7 @@ fs.mkdirSync(options.workspaceStoreDir, { recursive: true });
 fs.mkdirSync(options.recordingsDir, { recursive: true });
 app.setPath('userData', options.userDataDir);
 
-type WebViewPlatformId = 'xhs' | 'csdn' | 'douyin' | 'kuaishou';
+type WebViewPlatformId = 'xhs' | 'csdn' | 'douyin' | 'kuaishou' | 'bilibili';
 
 function isWebViewPlatform(platform: PlatformId): platform is WebViewPlatformId {
   return PLATFORM_CARD_MODE[platform] === 'webview';
@@ -213,14 +233,16 @@ const PLATFORM_PARTITIONS: Record<WebViewPlatformId, string> = {
   xhs: 'persist:gaochuang-prod',
   csdn: 'persist:gaochuang-prod',
   douyin: 'persist:gaochuang-douyin',
-  kuaishou: 'persist:gaochuang-kuaishou'
+  kuaishou: 'persist:gaochuang-kuaishou',
+  bilibili: 'persist:gaochuang-bilibili'
 };
 
 const PLATFORM_INITIAL_URLS: Record<WebViewPlatformId, string> = {
   xhs: XHS_IMAGE_URL,
   csdn: CSDN_EDITOR_URL,
   douyin: DOUYIN_UPLOAD_URL,
-  kuaishou: KUAISHOU_UPLOAD_URL
+  kuaishou: KUAISHOU_UPLOAD_URL,
+  bilibili: BILIBILI_UPLOAD_URL
 };
 
 function resolveVideoDraftMedia(project: ProjectDocument, draft: PlatformDraft): VideoDraftMedia {
@@ -1893,7 +1915,11 @@ function destroyPlatformView(platform: PlatformId): void {
   }
 }
 
-function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDesktopService): void {
+function registerIpcHandlers(
+  modelHost: ModelHost,
+  youtubeService: YouTubeDesktopService,
+  wechatClient: WechatDraftClient
+): void {
   ipcMain.handle('app:get-bootstrap-info', (): BootstrapInfo => {
     const contentBounds = mainWindow ? mainWindow.getContentBounds() : { x: 0, y: 0, width: 1500, height: 920 };
     return {
@@ -2623,7 +2649,9 @@ function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDeskto
           ? await inspectCsdnPage(runtime.view.webContents)
           : payload.platform === 'douyin'
             ? await inspectDouyinPage(runtime.view.webContents)
-            : await inspectKuaishouPage(runtime.view.webContents);
+            : payload.platform === 'kuaishou'
+              ? await inspectKuaishouPage(runtime.view.webContents)
+              : await inspectBilibiliPage(runtime.view.webContents);
     await refreshPlatformStatusOnce(payload.platform);
     return res;
   });
@@ -2651,7 +2679,9 @@ function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDeskto
             ? await fillCsdnDraft(runtime.view.webContents, payload.draft, payload.images)
             : payload.platform === 'douyin'
               ? await fillDouyinDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
-              : await fillKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+              : payload.platform === 'kuaishou'
+                ? await fillKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+                : await fillBilibiliDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       if (res.ok && !runtime.inputEchoReported) {
         runtime.inputEchoReported = true;
         emitPerfEvent({
@@ -2687,7 +2717,9 @@ function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDeskto
             ? await saveCsdnDraft(runtime.view.webContents, payload.draft)
             : payload.platform === 'douyin'
               ? await saveDouyinDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
-              : await saveKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+              : payload.platform === 'kuaishou'
+                ? await saveKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+                : await saveBilibiliDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       await refreshPlatformStatusOnce(payload.platform);
       return res;
     }
@@ -2711,7 +2743,9 @@ function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDeskto
             ? await verifyCsdnReopenedDraft(runtime.view.webContents, payload.draft, payload.images)
             : payload.platform === 'douyin'
               ? await verifyDouyinReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
-              : await verifyKuaishouReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+              : payload.platform === 'kuaishou'
+                ? await verifyKuaishouReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+                : await verifyBilibiliReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       await refreshPlatformStatusOnce(payload.platform);
       return res;
     }
@@ -2724,9 +2758,9 @@ function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDeskto
     }
     if (payload.platform === 'xhs') return probeXhsInputEcho(runtime.view.webContents);
     if (payload.platform === 'csdn') return probeCsdnInputEcho(runtime.view.webContents);
-    return payload.platform === 'douyin'
-      ? inspectDouyinPage(runtime.view.webContents)
-      : inspectKuaishouPage(runtime.view.webContents);
+    if (payload.platform === 'douyin') return inspectDouyinPage(runtime.view.webContents);
+    if (payload.platform === 'kuaishou') return inspectKuaishouPage(runtime.view.webContents);
+    return inspectBilibiliPage(runtime.view.webContents);
   });
 
   ipcMain.handle('video:export-bundle', async (_event, payload: { platform: VideoPlatformId }) => {
@@ -2739,7 +2773,7 @@ function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDeskto
     const exportsDir = path.join(options.workspaceStoreDir, 'exports');
     const result = await exportVideoPublishBundle(payload.platform, draft, media, exportsDir);
     if (result.ok && result.bundleDir) {
-      if (payload.platform === 'douyin' || payload.platform === 'kuaishou') {
+      if (payload.platform === 'douyin' || payload.platform === 'kuaishou' || payload.platform === 'bilibili') {
         const prev = curProj.status[payload.platform] ?? createDefaultWebVideoStatus();
         const nextProject: ProjectDocument = {
           ...curProj,
@@ -2848,6 +2882,92 @@ function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDeskto
     });
   });
 
+  // WeChat MP (公众号) draft API + safe credential storage — NEVER any plaintext secret / access_token across IPC or disk.
+  ipcMain.handle('wechat-mp:get-auth-status', async (): Promise<WechatMpAuthStatusView> => {
+    return wechatClient.getConfigStatus();
+  });
+
+  ipcMain.handle(
+    'wechat-mp:save-config',
+    async (
+      _event,
+      input: WechatMpConfigInput
+    ): Promise<{ ok: boolean; status: WechatMpAuthStatusView; error?: string }> => {
+      try {
+        const status = await wechatClient.saveConfig(input);
+        broadcastToUiViews('wechat-mp:auth-changed', status);
+        return { ok: true, status };
+      } catch (err) {
+        const status = await wechatClient.getConfigStatus();
+        broadcastToUiViews('wechat-mp:auth-changed', status);
+        return { ok: false, status, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'wechat-mp:disconnect',
+    async (): Promise<{ ok: boolean; status: WechatMpAuthStatusView }> => {
+      const status = await wechatClient.disconnect();
+      broadcastToUiViews('wechat-mp:auth-changed', status);
+      return { ok: true, status };
+    }
+  );
+
+  ipcMain.handle('wechat-mp:save-draft', async (_event, req: WechatMpSaveDraftRequest) => {
+    const result = await wechatClient.saveDraft({ article: req.article });
+    const curProj = ensureProjectLoaded();
+    const prev = curProj.status.wechatMp ?? createDefaultWechatMpStatus();
+    const nextStatus: WechatMpDeliveryStatus = {
+      ...prev,
+      stage: result.stage,
+      mediaId: result.mediaId ?? prev.mediaId,
+      titleSnapshot: req.article?.title || prev.titleSnapshot,
+      lastSavedAt: result.mediaId ? new Date().toISOString() : prev.lastSavedAt,
+      lastError: result.stage === 'failed' || result.stage === 'permission_missing' ? result.message : prev.lastError,
+      lastSummary: result.message
+    };
+    const nextProj: ProjectDocument = {
+      ...curProj,
+      status: { ...curProj.status, wechatMp: nextStatus }
+    };
+    const saved = store.saveProject(nextProj);
+    currentProject = saved.ok ? saved.project : nextProj;
+    broadcastToUiViews('project:updated', currentProject);
+    const { raw: _raw, ...resp } = result;
+    return resp;
+  });
+
+  ipcMain.handle('wechat-mp:get-draft', async (_event, mediaId: string) => {
+    const result = await wechatClient.getDraft(mediaId);
+    const curProj = ensureProjectLoaded();
+    const prev = curProj.status.wechatMp ?? createDefaultWechatMpStatus();
+    const verified = result.stage === 'saved_verified';
+    const nextStatus: WechatMpDeliveryStatus = {
+      ...prev,
+      stage: result.stage,
+      mediaId: mediaId || prev.mediaId,
+      titleSnapshot: result.article?.title || prev.titleSnapshot,
+      lastVerifiedAt: verified ? new Date().toISOString() : prev.lastVerifiedAt,
+      lastError: result.stage === 'failed' || result.stage === 'permission_missing' ? result.message : prev.lastError,
+      lastSummary: result.message
+    };
+    const nextProj: ProjectDocument = {
+      ...curProj,
+      status: { ...curProj.status, wechatMp: nextStatus }
+    };
+    const saved = store.saveProject(nextProj);
+    currentProject = saved.ok ? saved.project : nextProj;
+    broadcastToUiViews('project:updated', currentProject);
+    const { raw: _raw, ...resp } = result;
+    return resp;
+  });
+
+  ipcMain.handle('wechat-mp:open-official-page', async () => {
+    await shell.openExternal(WECHAT_MP_HOME_URL);
+    return true;
+  });
+
   ipcMain.handle('util:open-external', async (_event, rawUrl: string) => {
     if (typeof rawUrl !== 'string') return false;
     try {
@@ -2916,10 +3036,13 @@ function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDeskto
           { label: '刷新 CSDN 页面', click: () => sendMenuCommand('reload-csdn') },
           { label: '刷新抖音页面', click: () => sendMenuCommand('reload-douyin') },
           { label: '刷新快手页面', click: () => sendMenuCommand('reload-kuaishou') },
+          { label: '刷新哔哩哔哩页面', click: () => sendMenuCommand('reload-bilibili') },
           { type: 'separator' },
           { label: '切换「抖音」视频卡片', click: () => sendMenuCommand('toggle-platform-douyin') },
           { label: '切换「YouTube」视频卡片', click: () => sendMenuCommand('toggle-platform-youtube') },
           { label: '切换「快手」视频卡片', click: () => sendMenuCommand('toggle-platform-kuaishou') },
+          { label: '切换「哔哩哔哩」视频卡片', click: () => sendMenuCommand('toggle-platform-bilibili') },
+          { label: '切换「公众号」图文卡片', click: () => sendMenuCommand('toggle-platform-wechat-mp') },
           { type: 'separator' },
           {
             label: '浅色主题',
@@ -3374,6 +3497,11 @@ app.whenReady().then(async () => {
     openExternal: (url) => shell.openExternal(url),
     onAuthChanged: (status) => broadcastToUiViews('youtube:auth-changed', status)
   });
+  const wechatClient = createWechatDraftClient({
+    storageDir: options.workspaceStoreDir,
+    cipher: safeStorage ? createSafeStorageCipher(safeStorage) : null,
+    fetchImpl: (url, init) => modelSession.fetch(url, init)
+  });
   creatorOrchestrator.setExecutor((input) =>
     modelHost.executePlatform({
       ...input,
@@ -3397,7 +3525,7 @@ app.whenReady().then(async () => {
       return { availableImageIds: input.availableImageIds, selectedImageIds, images };
     })
   );
-  registerIpcHandlers(modelHost, youtubeService);
+  registerIpcHandlers(modelHost, youtubeService, wechatClient);
   createMainWindow();
 });
 

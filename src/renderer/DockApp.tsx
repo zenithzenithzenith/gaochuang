@@ -11,6 +11,8 @@ import { syncReleaseMaterialToNotes } from '../shared/project-migration';
 import {
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus,
+  createDefaultWechatMpStatus,
+  BILIBILI_UPLOAD_URL,
   DOUYIN_DRAFTBOX_URL,
   DOUYIN_UPLOAD_URL,
   KUAISHOU_DRAFTBOX_URL,
@@ -48,7 +50,7 @@ const INITIAL_CREATOR_RUNTIME: CreatorRuntimeState = {
   activeRun: null,
   latestResultsByPlatform: {},
   pendingCandidatesByPlatform: {},
-  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0 },
+  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0, bilibili: 0, 'wechat-mp': 0 },
   readOnlyFutureVersion: false,
   migrationWarnings: []
 };
@@ -607,7 +609,7 @@ export const DockApp: React.FC = () => {
               csdnFillSummary: res.message
             }
           });
-        } else if (platform === 'douyin' || platform === 'kuaishou') {
+        } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili') {
           const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
           const draftSupported = Boolean(res.details?.draftSupported);
           const filledFields = Array.isArray(res.details?.filledFields)
@@ -631,7 +633,7 @@ export const DockApp: React.FC = () => {
             }
           });
         }
-      } else if (platform === 'douyin' || platform === 'kuaishou') {
+      } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili') {
         const latest = projectRef.current ?? cur;
         const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
         await persistProject({
@@ -688,7 +690,7 @@ export const DockApp: React.FC = () => {
               csdnSavedContent: res.details?.savedContent as ProjectDocument['status']['csdnSavedContent']
             }
           });
-        } else if (platform === 'douyin' || platform === 'kuaishou') {
+        } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili') {
           const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
           await persistProject({
             ...latest,
@@ -912,8 +914,9 @@ export const DockApp: React.FC = () => {
     const isVideo = isVideoPlatformId(id);
     const isYouTube = id === 'youtube';
     const liveStatus = pageStatuses[id];
-    const webVideoStatus = id === 'douyin' || id === 'kuaishou' ? project.status[id] ?? createDefaultWebVideoStatus() : null;
+    const webVideoStatus = id === 'douyin' || id === 'kuaishou' || id === 'bilibili' ? project.status[id] ?? createDefaultWebVideoStatus() : null;
     const ytStatus = isYouTube ? project.status.youtube ?? createDefaultYouTubeStatus() : null;
+    const wechatMpStatus = id === 'wechat-mp' ? project.status.wechatMp ?? createDefaultWechatMpStatus() : null;
 
     const verifyState: EditorPlatformActions['verifyState'] =
       id === 'csdn' && project.status.csdnDraftSavedAt
@@ -925,7 +928,19 @@ export const DockApp: React.FC = () => {
     let deliveryStageLabel: string | null = null;
     let deliveryStageTone: EditorPlatformActions['deliveryStageTone'] = 'muted';
     if (webVideoStatus) {
-      if (webVideoStatus.stage === 'draft_text_verified') {
+      if (id === 'bilibili') {
+        // 产品约束：B 站只校验到「已填入 · 待人工确认」，分区/原创/发布一律留给作者官方页。
+        if (webVideoStatus.stage === 'filled_awaiting_confirm' || webVideoStatus.stage === 'draft_save_requested' || webVideoStatus.stage === 'draft_text_verified') {
+          deliveryStageLabel = '已填入，待人工确认';
+          deliveryStageTone = 'ok';
+        } else if (webVideoStatus.stage === 'fallback_exported') {
+          deliveryStageLabel = '已导出发布包';
+          deliveryStageTone = 'ok';
+        } else if (webVideoStatus.stage === 'failed') {
+          deliveryStageLabel = '自动填入受阻 · 可导出包';
+          deliveryStageTone = 'warn';
+        }
+      } else if (webVideoStatus.stage === 'draft_text_verified') {
         deliveryStageLabel = '文案已核对 · 素材待确认';
         deliveryStageTone = 'warn';
       } else if (webVideoStatus.stage === 'draft_save_requested') {
@@ -958,10 +973,27 @@ export const DockApp: React.FC = () => {
         deliveryStageLabel = '上传中…';
         deliveryStageTone = 'warn';
       }
+    } else if (wechatMpStatus) {
+      if (wechatMpStatus.stage === 'saved_verified') {
+        deliveryStageLabel = '已存入草稿箱 · 已核对';
+        deliveryStageTone = 'ok';
+      } else if (wechatMpStatus.stage === 'saved_pending_verify' || wechatMpStatus.stage === 'save_requested') {
+        deliveryStageLabel = '已存草稿 · 待读回核对';
+        deliveryStageTone = 'warn';
+      } else if (wechatMpStatus.stage === 'permission_missing') {
+        deliveryStageLabel = '缺草稿权限 · 可本地导出';
+        deliveryStageTone = 'warn';
+      } else if (wechatMpStatus.stage === 'failed') {
+        deliveryStageLabel = '存入草稿失败';
+        deliveryStageTone = 'err';
+      } else if (wechatMpStatus.stage === 'configured') {
+        deliveryStageLabel = '已配置 · 待存草稿';
+        deliveryStageTone = 'muted';
+      }
     }
 
     const draftSupported =
-      id === 'douyin' || id === 'kuaishou'
+      id === 'douyin' || id === 'kuaishou' || id === 'bilibili'
         ? Boolean(liveStatus?.draftSupported ?? webVideoStatus?.draftSupported)
         : undefined;
 
@@ -981,6 +1013,10 @@ export const DockApp: React.FC = () => {
           window.gaoChuangApi.focusPlatformCard('youtube');
           return;
         }
+        if (id === 'wechat-mp') {
+          void window.gaoChuangApi.openWechatMpOfficialPage();
+          return;
+        }
         window.gaoChuangApi.navigateCard(
           id,
           id === 'csdn'
@@ -989,7 +1025,9 @@ export const DockApp: React.FC = () => {
               ? DOUYIN_UPLOAD_URL
               : id === 'kuaishou'
                 ? KUAISHOU_UPLOAD_URL
-                : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
+                : id === 'bilibili'
+                  ? BILIBILI_UPLOAD_URL
+                  : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
         );
       },
       onCopyBody: () => {

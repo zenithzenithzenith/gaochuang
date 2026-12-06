@@ -3,8 +3,10 @@ import type { CSSProperties } from 'react';
 import { isVideoPlatformId } from '../../../shared/creator-contract';
 import {
   composeKuaishouCaption,
+  BILIBILI_LIMITS,
   DOUYIN_LIMITS,
   KUAISHOU_LIMITS,
+  validateBilibiliDraft,
   validateDouyinDraft,
   validateKuaishouDraft,
   validateYouTubeDraft,
@@ -137,7 +139,7 @@ const PlatformEditCard = ({
   const [topicInput, setTopicInput] = useState('');
   const isVideoPlatform = isVideoPlatformId(platform.platform);
   const isYouTube = platform.platform === 'youtube';
-  const isWebVideo = platform.platform === 'douyin' || platform.platform === 'kuaishou';
+  const isWebVideo = platform.platform === 'douyin' || platform.platform === 'kuaishou' || platform.platform === 'bilibili';
   const selectedVideoNote = draft.videoAssetId
     ? videoNotes.find((n) => n.id === draft.videoAssetId) ?? null
     : null;
@@ -149,6 +151,7 @@ const PlatformEditCard = ({
   const titleOverLimit =
     (platform.platform === 'xhs' && titleLength > 20) ||
     (platform.platform === 'douyin' && titleLength > DOUYIN_LIMITS.maxTitleChars) ||
+    (platform.platform === 'bilibili' && titleLength > BILIBILI_LIMITS.maxTitleChars) ||
     (platform.platform === 'youtube' && titleLength > YOUTUBE_LIMITS.maxTitleChars);
 
   const videoMedia = {
@@ -162,9 +165,11 @@ const PlatformEditCard = ({
       ? validateDouyinDraft(draft, videoMedia)
       : platform.platform === 'kuaishou'
         ? validateKuaishouDraft(draft, videoMedia)
-        : platform.platform === 'youtube'
-          ? validateYouTubeDraft(draft, videoMedia)
-          : null;
+        : platform.platform === 'bilibili'
+          ? validateBilibiliDraft(draft, videoMedia)
+          : platform.platform === 'youtube'
+            ? validateYouTubeDraft(draft, videoMedia)
+            : null;
 
   const kuaishouCombinedChars =
     platform.platform === 'kuaishou'
@@ -191,7 +196,11 @@ const PlatformEditCard = ({
           ? '抖音作品标题'
           : platform.platform === 'kuaishou'
             ? '快手作品标题（填入时与简介合并）'
-            : 'YouTube 视频标题';
+            : platform.platform === 'bilibili'
+              ? 'B 站视频标题'
+              : platform.platform === 'wechat-mp'
+                ? '公众号图文标题'
+                : 'YouTube 视频标题';
 
   const titlePlaceholder =
     platform.platform === 'xhs'
@@ -200,9 +209,13 @@ const PlatformEditCard = ({
         ? `输入单行标题（≤ ${DOUYIN_LIMITS.maxTitleChars} 字）`
         : platform.platform === 'kuaishou'
           ? '输入快手标题（将与简介合并填入同一文案框）'
-          : platform.platform === 'youtube'
-            ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
-            : '输入文章标题';
+          : platform.platform === 'bilibili'
+            ? `输入 B 站标题（≤ ${BILIBILI_LIMITS.maxTitleChars} 字）`
+            : platform.platform === 'wechat-mp'
+              ? '输入公众号图文标题（≤ 64 字）'
+              : platform.platform === 'youtube'
+                ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
+                : '输入文章标题';
 
   const bodyFieldLabel =
     platform.platform === 'csdn'
@@ -211,18 +224,24 @@ const PlatformEditCard = ({
         ? '正文'
         : platform.platform === 'kuaishou'
           ? '作品简介（与标题合并 ≤ 1000 字）'
-          : platform.platform === 'youtube'
-            ? '视频简介（Description）'
-            : '作品简介';
+          : platform.platform === 'bilibili'
+            ? '视频简介'
+            : platform.platform === 'wechat-mp'
+              ? '图文正文（支持 HTML 段落）'
+              : platform.platform === 'youtube'
+                ? '视频简介（Description）'
+                : '作品简介';
 
   const titleLimitSuffix =
     platform.platform === 'xhs'
       ? ' / 20'
       : platform.platform === 'douyin'
         ? ` / ${DOUYIN_LIMITS.maxTitleChars}`
-        : platform.platform === 'youtube'
-          ? ` / ${YOUTUBE_LIMITS.maxTitleChars}`
-          : ' 字';
+        : platform.platform === 'bilibili'
+          ? ` / ${BILIBILI_LIMITS.maxTitleChars}`
+          : platform.platform === 'youtube'
+            ? ` / ${YOUTUBE_LIMITS.maxTitleChars}`
+            : ' 字';
 
   const patch = (partial: Partial<PlatformDraft>) => {
     onEditDraft({
