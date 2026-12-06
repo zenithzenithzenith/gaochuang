@@ -149,10 +149,10 @@ test('canvas layout updates survive disk reload and keep note content and platfo
 test('migrateProjectDocument handles real v1 fixtures (FIX-01..10), idempotency, and synthetic schemaVersion:0', () => {
   const filePath = 'D:\\tmp\\project-workspace.json';
 
-  // FIX-01: missing file -> default v3
+  // FIX-01: missing file -> default v4
   const empty = migrateProjectDocument(undefined, filePath);
   assert.equal(empty.ok, true);
-  assert.equal(empty.document.version, 3);
+  assert.equal(empty.document.version, 4);
   assert.equal(empty.document.status.localSavedAt, null);
   assert.deepEqual(empty.document.notes, []);
   assert.deepEqual(empty.document.openPlatforms, ['xhs', 'csdn']);
@@ -234,7 +234,7 @@ test('migrateProjectDocument handles real v1 fixtures (FIX-01..10), idempotency,
   assert.equal(mig1.ok, true);
   assert.equal(mig1.migratedFromVersion, 1);
   assert.equal(mig1.readOnlyFutureVersion, false);
-  assert.equal(mig1.document.version, 3);
+  assert.equal(mig1.document.version, 4);
   // Over-20-char multiline XHS title is NEVER truncated during migration (FIX-10)
   assert.equal(mig1.document.drafts.xhs.title, realV1.drafts.xhs.title);
   // Missing image files & residual previewDataUrl preserved in memory (FIX-05)
@@ -302,13 +302,13 @@ test('migrateProjectDocument handles real v1 fixtures (FIX-01..10), idempotency,
   });
   assert.equal(fixtureMig.ok, true);
   assert.equal(fixtureMig.migratedFromVersion, 0);
-  assert.equal(fixtureMig.document.version, 3);
+  assert.equal(fixtureMig.document.version, 4);
   assert.equal(fixtureMig.document.drafts.xhs.title, '雾海手记 v3.2.0 实测');
   assert.equal(fixtureMig.document.material.images[0].sizeBytes, 70);
   assert.ok(fixtureMig.document.material.images[0].path.endsWith('fixture-cover.png'));
 });
 
-test('ProjectDiskStore protects original v1 file (.v1.bak), backs up corrupt JSON, blocks version>2 overwrite, and persists notes/bindings', () => {
+test('ProjectDiskStore protects original v1 file (.v1.bak), backs up corrupt JSON, blocks version>4 overwrite, and persists notes/bindings', () => {
   // 1. Real v1 -> v2 atomic replacement + .v1.bak backup + notes/coords/binding persistence across reload
   const tmp1 = makeTempDir('gaochuang-v1-');
   try {
@@ -333,7 +333,7 @@ test('ProjectDiskStore protects original v1 file (.v1.bak), backs up corrupt JSO
     const store1 = new ProjectDiskStore(tmp1);
     const loaded = store1.loadProjectWithMeta();
     assert.equal(loaded.meta.migratedFromVersion, 1);
-    assert.equal(loaded.project.version, 3);
+    assert.equal(loaded.project.version, 4);
     assert.equal(loaded.project.notes.length, 1);
 
     // Place note on canvas AND bind to both platforms (separate storage)
@@ -355,7 +355,7 @@ test('ProjectDiskStore protects original v1 file (.v1.bak), backs up corrupt JSO
     const storeReload = new ProjectDiskStore(tmp1);
     const reloaded = storeReload.loadProjectWithMeta();
     assert.equal(reloaded.meta.migratedFromVersion, null);
-    assert.equal(reloaded.project.version, 3);
+    assert.equal(reloaded.project.version, 4);
     assert.deepEqual(reloaded.project.notes[0].canvasPosition, { canvasX: 888, canvasY: 444 });
     assert.deepEqual(reloaded.project.notes[0].boundPlatformIds, ['xhs', 'csdn']);
     assert.equal(reloaded.project.status.xhsDraftId, 'keep-me-1');
@@ -374,7 +374,7 @@ test('ProjectDiskStore protects original v1 file (.v1.bak), backs up corrupt JSO
     assert.equal(meta.ok, false);
     assert.ok(meta.backupCreatedPath && fs.existsSync(meta.backupCreatedPath));
     assert.equal(fs.readFileSync(meta.backupCreatedPath, 'utf8'), corruptRaw);
-    assert.equal(project.version, 3);
+    assert.equal(project.version, 4);
   } finally {
     fs.rmSync(tmp2, { recursive: true, force: true });
   }

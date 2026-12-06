@@ -33,7 +33,15 @@ function tempDir(t) {
 }
 
 function withoutVolatileStatus(status) {
-  const { localSavedAt: _savedAt, douyin: _dy, kuaishou: _ks, youtube: _yt, ...rest } = status;
+  const {
+    localSavedAt: _savedAt,
+    douyin: _dy,
+    kuaishou: _ks,
+    youtube: _yt,
+    bilibili: _bi,
+    wechatMp: _wx,
+    ...rest
+  } = status;
   return rest;
 }
 
@@ -70,7 +78,7 @@ test('real v1 archive: production LocalStore keeps both manuscripts, history, st
   const store = new LocalStore(base);
   const project = store.loadProject();
 
-  assert.equal(project.version, 3);
+  assert.equal(project.version, 4);
   assert.equal(store.getMigrationMeta().migratedFromVersion, 1);
   assert.equal(project.projectName, template.projectName);
   assert.deepEqual(project.drafts.xhs, materialized.raw.drafts.xhs, '小红书手稿应逐字段原样读回');
