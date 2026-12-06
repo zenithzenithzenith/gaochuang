@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-06T16:38:33.070Z",
+  "generatedAt": "2026-12-06T16:58:24.611Z",
   "branch": "ai/platform-capability-audit",
-  "head": "924a710aaea78d26537eca8fb498716a015058fe",
-  "packageHash": "6d0d8c23eea50e7cc1bee7530e24a4dbf49c3418de0bbabea617c27cbffda5f5",
+  "head": "aaa70826e5bfc08d868de7bfbb4a1a245884e99c",
+  "packageHash": "41ac8831f7ca3fe1aa44fc63723d098e2fd8c84d6b1590d6b0fd6077983ece5d",
   "simulation": {
     "command": "node --test tests/round2-regression.test.mjs tests/bilibili-adapter.test.mjs tests/wechat-draft-bridge.test.mjs tests/wechat-draft-bridge-config.test.mjs",
     "exitCode": 0,
@@ -18,16 +18,16 @@
       "tests/wechat-draft-bridge.test.mjs",
       "tests/wechat-draft-bridge-config.test.mjs"
     ],
-    "outputTail": "# Subtest: 客户端：服务端权限错误透传固定错误码，且不含敏感信息\nok 37 - 客户端：服务端权限错误透传固定错误码，且不含敏感信息\n  ---\n  duration_ms: 7.1072\n  type: 'test'\n  ...\n# 2026-12-06T16:38:44.331Z warn http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":401,\"ms\":0}\n# Subtest: 客户端：错误令牌返回 UNAUTHORIZED；连接拒绝返回 NETWORK_ERROR\nok 38 - 客户端：错误令牌返回 UNAUTHORIZED；连接拒绝返回 NETWORK_ERROR\n  ---\n  duration_ms: 3.9862\n  type: 'test'\n  ...\n# Subtest: 服务端：access_token 40001 时自动刷新一次后重试成功\nok 39 - 服务端：access_token 40001 时自动刷新一次后重试成功\n  ---\n  duration_ms: 6.8466\n  type: 'test'\n  ...\n1..39\n# tests 39\n# suites 0\n# pass 39\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10922.6648\n\n"
+    "outputTail": "# Subtest: 客户端：服务端权限错误透传固定错误码，且不含敏感信息\nok 37 - 客户端：服务端权限错误透传固定错误码，且不含敏感信息\n  ---\n  duration_ms: 7.433\n  type: 'test'\n  ...\n# 2026-12-06T16:58:35.955Z warn http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":401,\"ms\":0}\n# Subtest: 客户端：错误令牌返回 UNAUTHORIZED；连接拒绝返回 NETWORK_ERROR\nok 38 - 客户端：错误令牌返回 UNAUTHORIZED；连接拒绝返回 NETWORK_ERROR\n  ---\n  duration_ms: 3.8263\n  type: 'test'\n  ...\n# Subtest: 服务端：access_token 40001 时自动刷新一次后重试成功\nok 39 - 服务端：access_token 40001 时自动刷新一次后重试成功\n  ---\n  duration_ms: 20.5386\n  type: 'test'\n  ...\n1..39\n# tests 39\n# suites 0\n# pass 39\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10992.1619\n\n"
   },
   "windows": {
     "exe": "C:\\Users\\Zenith\\.codex\\worktrees\\gaochuang-doubao\\gaochuang\\release\\win-unpacked\\GaoChuang.exe",
-    "dataDir": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-nSTLch\\userdata",
-    "workspaceProject": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-nSTLch\\workspace\\project-workspace.json",
-    "fakeWechatPort": 3010,
-    "bridgePort": 3012,
-    "bridgeUrl": "http://127.0.0.1:3012",
-    "remoteDebuggingPort": 39294,
+    "dataDir": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-6kwbzj\\userdata",
+    "workspaceProject": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-6kwbzj\\workspace\\project-workspace.json",
+    "fakeWechatPort": 11797,
+    "bridgePort": 11798,
+    "bridgeUrl": "http://127.0.0.1:11798",
+    "remoteDebuggingPort": 39211,
     "started": true,
     "uiFirstFrame": true,
     "sevenPlatforms": {
@@ -92,6 +92,22 @@
         "persistedMediaId": "draft_media_1",
         "persistedCoverMediaId": "cover_media_4"
       },
+      "sameImage": {
+        "stage": "已核对",
+        "bodyUploadsDelta": 1,
+        "coverUploadsDelta": 1,
+        "imageTags": 1,
+        "mediaId": "draft_media_1",
+        "coverMediaId": "cover_media_6",
+        "draftCount": 1
+      },
+      "concurrentEdit": {
+        "stage": "已核对",
+        "csdnTitleOnDisk": "并行编辑保留的 CSDN 标题",
+        "csdnTitleInUi": "并行编辑保留的 CSDN 标题",
+        "wechatMediaId": "draft_media_1",
+        "pendingVerification": false
+      },
       "readbackMismatch": {
         "stage": "已存草稿 · 待核对",
         "hint": "待核对：已知草稿 ID draft_media_1，最近一次回读未通过或超时。请先到公众号草稿箱核对，确认前不要重复新建。",
@@ -100,11 +116,16 @@
         "pendingVerification": true,
         "lastError": "草稿已保存，但回读的标题、正文、封面素材 ID与提交内容不一致，请到公众号草稿箱人工核对。",
         "fakeDraftCount": 1
+      },
+      "placeholder": {
+        "bodyUploadsDelta": 1,
+        "coverUploadsDelta": 1,
+        "imageTags": 1
       }
     },
     "fatalStderr": [],
     "status": "passed",
-    "startedAt": "2026-12-06T16:38:44.903Z"
+    "startedAt": "2026-12-06T16:58:36.395Z"
   },
   "realAccount": {
     "status": "not-run",

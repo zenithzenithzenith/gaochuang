@@ -17,3 +17,35 @@
 ## 交付
 
 运行 `npm run build`、`npm test` 和 `npm run pack:dir`。用隔离的 `--data-dir` 跑打包版的两条新增回归，并复验首次带图保存、同一草稿 ID 更新与回读不一致时的待核对状态。在当前分支本地提交，回复提交哈希、测试通过数、两条实窗结果和测试包路径。正式部署和远端推送留给下一次交付。
+
+## 修复结果（2026-12-07）
+
+### 1. 存稿回执合并当前项目
+
+`persistWechatStatus` 不再用请求开始时的整份项目快照写盘，而是：
+
+1. 重新读取 `currentProject`（没有则从磁盘加载）；
+2. 用 `material.importedAt`、`material.title`、`status.localFilePath` 判断是否仍是同一项目；
+3. 同一项目只合并 `status.wechatMp`，保留等待期间保存的 CSDN 标题、正文、便签等所有其他字段；
+4. 项目已切换时返回 `false`，不把回执写入当前打开的另一项目。
+
+成功、失败、待核对三个分支都走同一合并函数。
+
+### 2. 同一张图同时作封面与正文图
+
+`buildWechatDraftBridgeInput` 的 `addAsset` 拆成两件事：
+
+- 素材字节按图片 id 去重，同一张图只读一次、只放进 `bridgeImages` 一次；
+- 正文占位符按“正文引用”独立补齐，并用 `appendedBodyIds` 防重复。
+
+因此同一张图既作封面又作正文图时，桥接仍会分别执行一次正文图上传和一次封面素材上传；正文已有 `![...](image:id)` 时不再追加第二张。
+
+### 验收
+
+- `npm test`：152 / 152 通过。
+- `node tests/round2-acceptance.mjs`：simulation 39 / 39；Windows 打包实窗通过。
+- 同一张图：正文图上传 +1、封面上传 +1、正文 `<img>` 数量 = 1，草稿 ID `draft_media_1` 与封面素材 ID 分开。
+- 已有正文占位符：正文 `<img>` 数量 = 1，未重复补图。
+- 并行编辑：卡住 `draft/get` 后保存 CSDN 新标题「并行编辑保留的 CSDN 标题」，放行回读后磁盘和 renderer 收到的项目状态都保留新标题，公众号草稿 ID 仍为 `draft_media_1`。
+- 测试包：`release/win-unpacked/GaoChuang.exe`
+- SHA-256：`41ac8831f7ca3fe1aa44fc63723d098e2fd8c84d6b1590d6b0fd6077983ece5d`

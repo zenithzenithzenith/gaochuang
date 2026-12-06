@@ -81,7 +81,7 @@ node release\win-unpacked\resources\wechat-draft-bridge\src\index.mjs
 
 测试包：
 
-- SHA-256：`6d0d8c23eea50e7cc1bee7530e24a4dbf49c3418de0bbabea617c27cbffda5f5`
+- SHA-256：`41ac8831f7ca3fe1aa44fc63723d098e2fd8c84d6b1590d6b0fd6077983ece5d`
 - 桥接服务：`release\win-unpacked\resources\wechat-draft-bridge\src\index.mjs`
 - 该目录是未签名 unpacked 包，不是正式发布 EXE。
 

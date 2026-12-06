@@ -424,6 +424,19 @@ const CONFIRM_WECHAT = `(() => {
   return { ok: true };
 })()`;
 
+const SETUP_CSDN_PROJECT_LISTENER = `(() => {
+  window.__round2CsdnTitles = [];
+  window.__round2OffProjectUpdated = window.gaoChuangApi.onProjectUpdated((project) => {
+    window.__round2CsdnTitles.push(project?.drafts?.csdn?.title ?? null);
+  });
+  return true;
+})()`;
+
+const READ_LAST_CSDN_TITLE = `(() => {
+  const titles = window.__round2CsdnTitles || [];
+  return titles.length ? titles[titles.length - 1] : null;
+})()`;
+
 async function runWindows() {
   if (!fs.existsSync(PACKAGED_EXE)) {
     throw new Error(`packaged exe missing: ${PACKAGED_EXE} (run npm run pack:dir first)`);
@@ -487,6 +500,8 @@ async function runWindows() {
       configured: false,
       firstSave: null,
       update: null,
+      sameImage: null,
+      concurrentEdit: null,
       readbackMismatch: null
     },
     fatalStderr: [],
@@ -596,6 +611,145 @@ async function runWindows() {
       if (afterUpdate.status.wechatMp.coverMediaId === afterUpdate.status.wechatMp.mediaId) {
         throw new Error('cover media id equals draft id after update');
       }
+
+      // 同一张图既当封面又当正文图：正文没有占位符时自动补一张，且正文图/封面各上传一次。
+      const countRequests = (suffix) => fake.state.requests.filter((r) => r.path.endsWith(suffix)).length;
+      const beforeSameBody = countRequests('/media/uploadimg');
+      const beforeSameCover = countRequests('/material/add_material');
+      const beforeSameUpdates = countRequests('/draft/update');
+      const sameImageProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      sameImageProject.drafts['wechat-mp'].title = '同图封面正文测试';
+      sameImageProject.drafts['wechat-mp'].body = '<p>同一张图作为封面和正文图，正文不写占位符。</p>';
+      sameImageProject.drafts['wechat-mp'].imageIds = ['img_round2_body'];
+      sameImageProject.drafts['wechat-mp'].coverAssetId = 'img_round2_body';
+      const sameImageSaved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(sameImageProject)})`);
+      if (!sameImageSaved?.ok) throw new Error(`same-image project save failed: ${JSON.stringify(sameImageSaved)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxTitle?.includes('同图封面正文测试'), 10000, 'same-image project save reflected');
+
+      const sameImageClick = await cdp.evaluate(SAVE_WECHAT);
+      if (!sameImageClick?.ok) throw new Error(`same-image save click failed: ${JSON.stringify(sameImageClick)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'same-image confirm dialog');
+      const sameImageConfirm = await cdp.evaluate(CONFIRM_WECHAT);
+      if (!sameImageConfirm?.ok) throw new Error(`same-image confirm failed: ${JSON.stringify(sameImageConfirm)}`);
+      await poll(async () => countRequests('/draft/update') > beforeSameUpdates, 15000, 'same-image draft/update request');
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 20000, 'same-image readback verified');
+      const sameImageProbe = await cdp.evaluate(UI_PROBE);
+      const sameImageDisk = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      const sameImageDraft = fake.state.drafts.get(firstDraftId);
+      const sameImageTags = (String(sameImageDraft?.content ?? '').match(/<img\b/g) || []).length;
+      result.wechat.sameImage = {
+        stage: sameImageProbe.wxStage,
+        bodyUploadsDelta: countRequests('/media/uploadimg') - beforeSameBody,
+        coverUploadsDelta: countRequests('/material/add_material') - beforeSameCover,
+        imageTags: sameImageTags,
+        mediaId: sameImageDisk.status.wechatMp.mediaId,
+        coverMediaId: sameImageDisk.status.wechatMp.coverMediaId,
+        draftCount: fake.state.drafts.size
+      };
+      if (result.wechat.sameImage.bodyUploadsDelta !== 1) throw new Error('same image did not upload body image exactly once');
+      if (result.wechat.sameImage.coverUploadsDelta !== 1) throw new Error('same image did not upload cover exactly once');
+      if (sameImageTags !== 1) throw new Error(`same image body should contain exactly one image, got ${sameImageTags}`);
+      if (sameImageDisk.status.wechatMp.coverMediaId === sameImageDisk.status.wechatMp.mediaId) {
+        throw new Error('same image cover media id equals draft id');
+      }
+
+      // 正文已有占位符时保留原位置，不重复补图。
+      const beforePlaceholderBody = countRequests('/media/uploadimg');
+      const beforePlaceholderCover = countRequests('/material/add_material');
+      const beforePlaceholderUpdates = countRequests('/draft/update');
+      const placeholderProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      placeholderProject.drafts['wechat-mp'].title = '占位符不重复测试';
+      placeholderProject.drafts['wechat-mp'].body = '<p>正文已有图片占位符。</p>![正文图](image:img_round2_body)';
+      placeholderProject.drafts['wechat-mp'].imageIds = ['img_round2_body'];
+      placeholderProject.drafts['wechat-mp'].coverAssetId = 'img_round2_body';
+      const placeholderSaved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(placeholderProject)})`);
+      if (!placeholderSaved?.ok) throw new Error(`placeholder project save failed: ${JSON.stringify(placeholderSaved)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxTitle?.includes('占位符不重复测试'), 10000, 'placeholder project save reflected');
+
+      const placeholderClick = await cdp.evaluate(SAVE_WECHAT);
+      if (!placeholderClick?.ok) throw new Error(`placeholder save click failed: ${JSON.stringify(placeholderClick)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'placeholder confirm dialog');
+      const placeholderConfirm = await cdp.evaluate(CONFIRM_WECHAT);
+      if (!placeholderConfirm?.ok) throw new Error(`placeholder confirm failed: ${JSON.stringify(placeholderConfirm)}`);
+      await poll(async () => countRequests('/draft/update') > beforePlaceholderUpdates, 15000, 'placeholder draft/update request');
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 20000, 'placeholder readback verified');
+      const placeholderDraft = fake.state.drafts.get(firstDraftId);
+      const placeholderTags = (String(placeholderDraft?.content ?? '').match(/<img\b/g) || []).length;
+      result.wechat.placeholder = {
+        bodyUploadsDelta: countRequests('/media/uploadimg') - beforePlaceholderBody,
+        coverUploadsDelta: countRequests('/material/add_material') - beforePlaceholderCover,
+        imageTags: placeholderTags
+      };
+      if (placeholderTags !== 1) throw new Error(`existing placeholder must not duplicate image, got ${placeholderTags}`);
+      if (result.wechat.placeholder.bodyUploadsDelta !== 1) throw new Error('placeholder body image upload count mismatch');
+      if (result.wechat.placeholder.coverUploadsDelta !== 1) throw new Error('placeholder cover upload count mismatch');
+
+      // 回读期间并行编辑：卡住 draft/get，保存 CSDN 新标题，再放行回读；CSDN 标题不得被旧快照覆盖。
+      await cdp.evaluate(SETUP_CSDN_PROJECT_LISTENER);
+      let releaseReadback;
+      let markReadbackStarted;
+      const readbackRelease = new Promise((resolve) => {
+        releaseReadback = resolve;
+      });
+      const readbackStarted = new Promise((resolve) => {
+        markReadbackStarted = resolve;
+      });
+      fake.options.readbackHold = { started: markReadbackStarted, release: readbackRelease };
+      const beforeConcurrentSavedAt = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8')).status.wechatMp.lastSavedAt;
+      const concurrentClick = await cdp.evaluate(SAVE_WECHAT);
+      if (!concurrentClick?.ok) throw new Error(`concurrent save click failed: ${JSON.stringify(concurrentClick)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'concurrent confirm dialog');
+      const concurrentConfirm = await cdp.evaluate(CONFIRM_WECHAT);
+      if (!concurrentConfirm?.ok) throw new Error(`concurrent confirm failed: ${JSON.stringify(concurrentConfirm)}`);
+      await Promise.race([
+        readbackStarted,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('draft/get was not held')), 15000))
+      ]);
+
+      const parallelTitle = '并行编辑保留的 CSDN 标题';
+      const parallelProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      parallelProject.drafts.csdn.title = parallelTitle;
+      parallelProject.drafts.csdn.body = '并行编辑后的 CSDN 正文，必须保留。';
+      const parallelSaved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(parallelProject)})`);
+      if (!parallelSaved?.ok) throw new Error(`parallel CSDN save failed: ${JSON.stringify(parallelSaved)}`);
+      await poll(
+        async () => JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8')).drafts.csdn.title === parallelTitle,
+        8000,
+        'parallel CSDN title on disk before releasing readback'
+      );
+
+      releaseReadback();
+      fake.options.readbackHold = null;
+      await poll(
+        async () =>
+          JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8')).status.wechatMp.lastSavedAt !==
+          beforeConcurrentSavedAt,
+        20000,
+        'concurrent readback persisted'
+      );
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 20000, 'concurrent readback completed');
+      const concurrentDisk = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      try {
+        await poll(async () => (await cdp.evaluate(READ_LAST_CSDN_TITLE)) === parallelTitle, 10000, 'parallel CSDN title in renderer state');
+      } catch (err) {
+        const dump = await cdp.evaluate(`(() => ({
+          seen: (window.__round2CsdnTitles || []).slice(-8),
+          body: document.body.innerText.slice(0, 1200)
+        }))()`);
+        throw new Error(`${err.message}; dump=${JSON.stringify(dump)}`);
+      }
+      const concurrentUiTitle = await cdp.evaluate(READ_LAST_CSDN_TITLE);
+      await cdp.evaluate(`(() => { window.__round2OffProjectUpdated?.(); return true; })()`);
+      result.wechat.concurrentEdit = {
+        stage: (await cdp.evaluate(UI_PROBE)).wxStage,
+        csdnTitleOnDisk: concurrentDisk.drafts.csdn.title,
+        csdnTitleInUi: concurrentUiTitle,
+        wechatMediaId: concurrentDisk.status.wechatMp.mediaId,
+        pendingVerification: concurrentDisk.status.wechatMp.pendingVerification
+      };
+      if (concurrentDisk.drafts.csdn.title !== parallelTitle) throw new Error('parallel CSDN title was overwritten on disk');
+      if (concurrentUiTitle !== parallelTitle) throw new Error('parallel CSDN title was overwritten in UI');
+      if (concurrentDisk.status.wechatMp.mediaId !== firstDraftId) throw new Error('concurrent receipt lost draft id');
 
       // 回读不一致：切到 readbackMismatch，点更新，必须保留同一草稿 ID 并显示待核对。
       fake.options.readbackMismatch = true;

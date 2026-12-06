@@ -22,6 +22,8 @@ async function readBody(req) {
  * @param {number} [options.uploadimgDelayMs] uploadimg 人为延迟，用于超时测试
  * @param {boolean} [options.readbackFail] draft/get 返回错误
  * @param {boolean} [options.readbackMismatch] draft/get 返回与提交不一致的标题/正文/封面
+ * @param {{ started?: () => void, release: Promise<void> }} [options.readbackHold]
+ *   命中 draft/get 时先通知 started，再等待 release；用于验证回读期间并行编辑不被覆盖
  * @param {number} [options.expiresIn]
  */
 export function startFakeWechatApi(options = {}) {
@@ -164,6 +166,10 @@ export function startFakeWechatApi(options = {}) {
     }
 
     if (url.pathname === '/cgi-bin/draft/get') {
+      if (options.readbackHold) {
+        options.readbackHold.started?.();
+        await options.readbackHold.release;
+      }
       if (options.readbackFail) {
         json(200, { errcode: -1, errmsg: 'system error' });
         return;

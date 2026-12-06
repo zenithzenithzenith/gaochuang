@@ -2951,27 +2951,32 @@ function registerIpcHandlers(
       : process.cwd();
     const bridgeImages = new Map<string, WechatDraftImage>();
     const appendToBody: string[] = [];
+    const appendedBodyIds = new Set<string>();
 
     const addAsset = (id: string, role: 'body' | 'cover') => {
-      if (bridgeImages.has(id)) return;
       const asset = byId.get(id);
       if (!asset) {
         throw new Error(`${role === 'cover' ? '封面' : '正文'}图片素材不存在：${id}`);
       }
-      const absPath = path.isAbsolute(asset.path) ? asset.path : path.resolve(baseDir, asset.path);
-      const mime = wechatImageMime(absPath);
-      if (!mime) throw new Error(`图片格式不受支持（仅 jpg/png/gif/bmp）：${asset.name}`);
-      let buffer: Buffer;
-      try {
-        buffer = fs.readFileSync(absPath);
-      } catch {
-        throw new Error(`无法读取图片文件：${asset.name}`);
+      // 素材字节按 id 去重，但“是否补齐正文占位符”必须独立判断：
+      // 同一张图既作封面又作正文图时，封面先登记字节，正文仍要补占位符。
+      if (!bridgeImages.has(id)) {
+        const absPath = path.isAbsolute(asset.path) ? asset.path : path.resolve(baseDir, asset.path);
+        const mime = wechatImageMime(absPath);
+        if (!mime) throw new Error(`图片格式不受支持（仅 jpg/png/gif/bmp）：${asset.name}`);
+        let buffer: Buffer;
+        try {
+          buffer = fs.readFileSync(absPath);
+        } catch {
+          throw new Error(`无法读取图片文件：${asset.name}`);
+        }
+        if (buffer.byteLength === 0) throw new Error(`图片文件为空：${asset.name}`);
+        bridgeImages.set(id, { id, mime, dataBase64: buffer.toString('base64') });
       }
-      if (buffer.byteLength === 0) throw new Error(`图片文件为空：${asset.name}`);
-      bridgeImages.set(id, { id, mime, dataBase64: buffer.toString('base64') });
-      if (role === 'body' && !inlineRefs.has(id)) {
+      if (role === 'body' && !inlineRefs.has(id) && !appendedBodyIds.has(id)) {
         const alt = String(asset.name ?? '正文图片').replace(/[[\]]/g, '').slice(0, 60);
         appendToBody.push(`![${alt}](image:${id})`);
+        appendedBodyIds.add(id);
       }
     };
 
@@ -2988,14 +2993,28 @@ function registerIpcHandlers(
     };
   }
 
-  function persistWechatStatus(project: ProjectDocument, status: WechatMpDeliveryStatus): void {
+  function persistWechatStatus(projectSnapshot: ProjectDocument, status: WechatMpDeliveryStatus): boolean {
+    // 异步存稿/回读期间作者可能继续编辑并保存。这里必须重新取当前项目再合并，
+    // 不能用请求开始时的整份快照写盘，否则会覆盖等待期间的新标题、正文或便签移动。
+    const latest = currentProject ?? store.loadProject();
+    const identity = (project: ProjectDocument): string =>
+      [
+        project.material.importedAt ?? '',
+        project.material.title ?? '',
+        project.status.localFilePath ?? ''
+      ].join('\u0000');
+    if (identity(latest) !== identity(projectSnapshot)) {
+      // 项目已切换：本次回执只属于发起请求的原项目，不能写进当前打开的另一项目。
+      return false;
+    }
     const nextProj: ProjectDocument = {
-      ...project,
-      status: { ...project.status, wechatMp: status }
+      ...latest,
+      status: { ...latest.status, wechatMp: status }
     };
     const saved = store.saveProject(nextProj);
     currentProject = saved.ok ? saved.project : nextProj;
     broadcastToUiViews('project:updated', currentProject);
+    return true;
   }
 
   ipcMain.handle('wechat-mp:get-auth-status', async (): Promise<WechatMpAuthStatusView> => {
