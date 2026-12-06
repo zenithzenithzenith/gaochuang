@@ -27,6 +27,11 @@
     {
       from: 'licenses',
       to: 'licenses'
+    },
+    {
+      from: 'tools/wechat-draft-bridge',
+      to: 'wechat-draft-bridge',
+      filter: ['**/*']
     }
   ],
   asar: true,

@@ -1,0 +1,700 @@
+// 七平台 + 公众号桥接的 Windows 验收运行器（round 2 收尾）。
+//
+// 结果分三段写入 docs/round2-acceptance-results.json：
+//   simulation：离线自动化（七平台隔离、B 站完整用例、公众号桥接闭环与配置）。
+//   windows：用 release/win-unpacked/GaoChuang.exe 启动真实窗口，独立 --data-dir；
+//            - 检查七个平台入口；
+//            - 从公众号卡片配置本地桥接服务，带正文图与封面创建草稿；
+//            - 用同一草稿 ID 更新；
+//            - 把假微信接口切到 readbackMismatch，确认保留草稿 ID 并显示「待核对」。
+//   realAccount：真实 B 站/公众号账号验证，没有测试账号时记录 not-run，不伪造通过。
+//
+// 所有远端平台都通过 --host-resolver-rules 阻断；桥接与假微信只监听 127.0.0.1。
+//
+// 用法：
+//   node tests/round2-acceptance.mjs                 # 全部
+//   node tests/round2-acceptance.mjs --skip-windows  # 仅 simulation + realAccount 记录
+//   node tests/round2-acceptance.mjs --json <path>   # 自定义结果文件
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(HERE, '..');
+const args = process.argv.slice(2);
+const skipWindows = args.includes('--skip-windows');
+const jsonIndex = args.indexOf('--json');
+const REPORT_PATH = path.resolve(
+  PROJECT_ROOT,
+  jsonIndex >= 0 && args[jsonIndex + 1] ? args[jsonIndex + 1] : 'docs/round2-acceptance-results.json'
+);
+
+const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-mp'];
+const PLATFORM_LABELS = ['小红书', 'CSDN', '抖音', 'YouTube', '快手', '哔哩哔哩', '公众号'];
+const BRIDGE_TOKEN = 'round2-bridge-token-123456';
+const PACKAGED_EXE = path.join(PROJECT_ROOT, 'release', 'win-unpacked', 'GaoChuang.exe');
+
+const { ProjectDiskStore } = await import('../dist-electron/main/project-disk-store.js');
+const { createDefaultProjectV3 } = await import('../dist-electron/shared/project-migration.js');
+const { startFakeWechatApi } = await import('./fixtures/wechat/fake-wechat-api.mjs');
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function makeRoot(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function listen(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+  });
+}
+
+function waitForPort(port, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    const attempt = () => {
+      const socket = net.connect(port, '127.0.0.1');
+      socket.once('connect', () => {
+        socket.destroy();
+        resolve();
+      });
+      socket.once('error', () => {
+        socket.destroy();
+        if (Date.now() > deadline) reject(new Error(`port ${port} not ready`));
+        else setTimeout(attempt, 120);
+      });
+    };
+    attempt();
+  });
+}
+
+function stopProcessTree(pid) {
+  if (!pid) return;
+  spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+}
+
+function seedMedia(root) {
+  const mediaDir = path.join(root, 'media');
+  fs.mkdirSync(mediaDir, { recursive: true });
+  const coverSource = path.join(HERE, 'fixtures', 'creator', 'assets', 'fixture-cover.png');
+  const coverPath = path.join(mediaDir, 'round2-cover.png');
+  const bodyPath = path.join(mediaDir, 'round2-body.png');
+  fs.copyFileSync(coverSource, coverPath);
+  fs.copyFileSync(coverSource, bodyPath);
+  const videoPath = path.join(mediaDir, 'round2-demo-release.mp4');
+  const ftyp = Buffer.concat([
+    Buffer.from([0x00, 0x00, 0x00, 0x18]),
+    Buffer.from('ftypisom', 'ascii'),
+    Buffer.from([0x00, 0x00, 0x02, 0x00]),
+    Buffer.from('isomiso2avc1mp41', 'ascii')
+  ]);
+  fs.writeFileSync(videoPath, ftyp);
+  return {
+    coverPath,
+    coverSizeBytes: fs.statSync(coverPath).size,
+    bodyPath,
+    bodySizeBytes: fs.statSync(bodyPath).size,
+    videoPath
+  };
+}
+
+function seedProject(root, media) {
+  const workspaceDir = path.join(root, 'workspace');
+  const store = new ProjectDiskStore(workspaceDir);
+  const initial = createDefaultProjectV3(store.projectFilePath);
+  const videoNote = {
+    id: 'note_round2_mp4',
+    kind: 'video',
+    title: 'round2-demo-release.mp4',
+    content: 'Windows 实窗本地测试视频素材。',
+    sourcePath: media.videoPath,
+    createdAt: '2026-12-07 09:00:00',
+    updatedAt: '2026-12-07 09:00:00',
+    placement: { kind: 'canvas', canvasX: 320, canvasY: 180 },
+    canvasPosition: { canvasX: 320, canvasY: 180, width: 260, height: 180 },
+    boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili']
+  };
+  const cover = {
+    id: 'img_round2_cover',
+    name: 'round2-cover.png',
+    path: media.coverPath,
+    sizeBytes: media.coverSizeBytes
+  };
+  const bodyImage = {
+    id: 'img_round2_body',
+    name: 'round2-body.png',
+    path: media.bodyPath,
+    sizeBytes: media.bodySizeBytes
+  };
+  const project = {
+    ...initial,
+    projectName: 'round2 Windows 七平台实窗工作区',
+    material: {
+      title: '稿窗七平台 Windows 实窗回归',
+      sourcePath: null,
+      content: '# Windows 实窗回归\n\n仅使用本地素材与模拟响应，不访问真实平台。版本 v0.1.0，命令 npm test。',
+      importedAt: '2026-12-07 09:00:00',
+      images: [cover, bodyImage]
+    },
+    notes: [videoNote],
+    openPlatforms: [...ALL_PLATFORMS],
+    drafts: {
+      xhs: { ...initial.drafts.xhs, title: '实窗小红书稿', body: '实窗小红书正文' },
+      csdn: { ...initial.drafts.csdn, title: '实窗 CSDN 稿', body: '## 实窗 CSDN 正文' },
+      douyin: {
+        ...initial.drafts.douyin,
+        title: '实窗抖音标题',
+        body: '实窗抖音简介',
+        videoAssetId: videoNote.id,
+        coverAssetId: cover.id
+      },
+      youtube: {
+        ...initial.drafts.youtube,
+        title: 'Windows 实窗 YouTube 私密上传布局回归：这是一段特意写得很长的标题，用于确认 Ctrl 滚轮缩放时卡片内部文字不会随宽度变化而重新换行。',
+        body: 'Windows 实窗 YouTube 简介，仅本地测试。',
+        videoAssetId: videoNote.id,
+        coverAssetId: null
+      },
+      kuaishou: {
+        ...initial.drafts.kuaishou,
+        title: '实窗快手标题',
+        body: '实窗快手简介',
+        videoAssetId: videoNote.id,
+        coverAssetId: cover.id
+      },
+      bilibili: {
+        ...initial.drafts.bilibili,
+        title: '实窗 B 站标题',
+        body: '实窗 B 站简介，仅本地测试。',
+        videoAssetId: videoNote.id,
+        coverAssetId: cover.id
+      },
+      'wechat-mp': {
+        ...initial.drafts['wechat-mp'],
+        title: '实窗公众号草稿',
+        body: '<p>这是公众号桥接实窗验收正文。</p><p>版本 v0.1.0，命令 npm test。</p>![正文图](image:img_round2_body)',
+        imageIds: [bodyImage.id],
+        coverAssetId: cover.id
+      }
+    },
+    status: {
+      ...initial.status,
+      douyin: {
+        stage: 'draft_save_requested',
+        filledAt: '2026-12-07 09:01:00',
+        fillSummary: '保存结果待核实，请从草稿箱重开核对。',
+        filledFields: ['视频', '标题', '简介'],
+        draftSupported: true,
+        draftSaveRequestedAt: '2026-12-07 09:01:00',
+        draftTextVerifiedAt: null,
+        lastExportDir: null,
+        lastError: null
+      },
+      kuaishou: {
+        stage: 'draft_save_requested',
+        filledAt: '2026-12-07 09:02:00',
+        fillSummary: '保存结果待核实，请从草稿箱重开核对。',
+        filledFields: ['视频', '描述'],
+        draftSupported: true,
+        draftSaveRequestedAt: '2026-12-07 09:02:00',
+        draftTextVerifiedAt: null,
+        lastExportDir: null,
+        lastError: null
+      },
+      wechatMp: {
+        ...initial.status.wechatMp,
+        stage: 'idle',
+        mediaId: null,
+        coverMediaId: null,
+        pendingVerification: false
+      }
+    }
+  };
+  const saved = store.saveProject(project, 'round2 Windows 实窗初始存档', 'all');
+  if (!saved.ok) throw new Error(`seed project save failed: ${saved.error || 'unknown'}`);
+  return { workspaceDir, projectFilePath: store.projectFilePath };
+}
+
+async function runSimulation() {
+  const files = [
+    'tests/round2-regression.test.mjs',
+    'tests/bilibili-adapter.test.mjs',
+    'tests/wechat-draft-bridge.test.mjs',
+    'tests/wechat-draft-bridge-config.test.mjs'
+  ];
+  const res = spawnSync(process.execPath, ['--test', ...files], {
+    cwd: PROJECT_ROOT,
+    encoding: 'utf8',
+    maxBuffer: 20 * 1024 * 1024
+  });
+  const output = `${res.stdout || ''}\n${res.stderr || ''}`;
+  const num = (name) => {
+    const m = output.match(new RegExp(`^# ${name} (\\d+)$`, 'm'));
+    return m ? Number(m[1]) : null;
+  };
+  return {
+    command: `node --test ${files.join(' ')}`,
+    exitCode: res.status,
+    tests: num('tests'),
+    pass: num('pass'),
+    fail: num('fail'),
+    cancelled: num('cancelled'),
+    skipped: num('skipped'),
+    failedTests: [...output.matchAll(/^not ok \d+ - (.+)$/gm)].map((m) => m[1]),
+    files,
+    outputTail: output.split(/\r?\n/).slice(-30).join('\n')
+  };
+}
+
+function startBridge(env) {
+  const child = spawn(process.execPath, [path.join(PROJECT_ROOT, 'tools', 'wechat-draft-bridge', 'src', 'index.mjs')], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, ...env },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const stderr = [];
+  child.stderr.on('data', (chunk) => stderr.push(String(chunk)));
+  child.stdout.on('data', () => {});
+  return { child, stderr };
+}
+
+function connectCdp(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const pending = new Map();
+    let nextId = 1;
+    const timer = setTimeout(() => reject(new Error('CDP connect timeout')), 10000);
+    ws.addEventListener('message', (event) => {
+      let msg;
+      try {
+        msg = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
+      } catch {
+        return;
+      }
+      const waiter = pending.get(msg.id);
+      if (!waiter) return;
+      pending.delete(msg.id);
+      if (msg.error) waiter.rej(new Error(msg.error.message || 'CDP error'));
+      else waiter.res(msg.result ?? {});
+    });
+    ws.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve({
+        send(method, params = {}) {
+          const id = nextId++;
+          return new Promise((res, rej) => {
+            pending.set(id, { res, rej });
+            ws.send(JSON.stringify({ id, method, params }));
+            setTimeout(() => {
+              if (pending.has(id)) {
+                pending.delete(id);
+                rej(new Error(`CDP ${method} timeout`));
+              }
+            }, 15000);
+          });
+        },
+        evaluate(expression) {
+          return this.send('Runtime.evaluate', {
+            expression,
+            returnByValue: true,
+            awaitPromise: true,
+            userGesture: true
+          }).then((result) => {
+            if (result.exceptionDetails) {
+              throw new Error(result.exceptionDetails.text || 'Runtime.evaluate exception');
+            }
+            return result.result?.value;
+          });
+        },
+        close() {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        }
+      });
+    });
+    ws.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('CDP WebSocket error'));
+    });
+  });
+}
+
+async function waitForUiTarget(port, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) });
+      if (res.ok) {
+        const targets = await res.json();
+        const ui = targets.find(
+          (t) => t.type === 'page' && typeof t.url === 'string' && t.url.includes('dist-renderer/index.html') && !t.url.includes('view=')
+        );
+        if (ui?.webSocketDebuggerUrl) return ui;
+      }
+    } catch {
+      // retry
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  throw new Error('renderer UI target not found');
+}
+
+async function poll(fn, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    last = await fn();
+    if (last) return last;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`timeout waiting for ${label}; last=${JSON.stringify(last)}`);
+}
+
+const UI_PROBE = `(() => {
+  const chips = [...document.querySelectorAll('.ws-platform-chip')].map((el) => el.textContent.trim());
+  const cards = [...document.querySelectorAll('.card-board')].map((el) => el.getAttribute('aria-label') || '');
+  const wx = document.querySelector('.wxmp-card');
+  return {
+    chipCount: chips.length,
+    chips,
+    cardCount: cards.length,
+    cards,
+    wxFound: Boolean(wx),
+    wxStage: document.querySelector('.wxmp-stage-pill')?.textContent?.trim() || null,
+    wxTitle: wx?.querySelector('.wxmp-summary-grid dd')?.textContent?.trim() || null,
+    wxMediaId: wx ? [...wx.querySelectorAll('.wxmp-summary-grid dd')][4]?.textContent?.trim() : null,
+    wxCoverMediaId: wx ? [...wx.querySelectorAll('.wxmp-summary-grid dd')][5]?.textContent?.trim() : null,
+    wxHint: wx?.querySelector('.wxmp-inline-alert.is-ok, .wxmp-inline-alert.is-warn')?.textContent?.trim() || null,
+    confirmOpen: Boolean(document.querySelector('dialog.wxmp-confirm-dialog[open]'))
+  };
+})()`;
+
+const OPEN_WECHAT_CONFIG = `(() => {
+  const btn = [...document.querySelectorAll('.wxmp-section button')].find((b) => /配置桥接|修改配置/.test(b.textContent));
+  if (!btn) return { ok: false, reason: 'config button not found' };
+  btn.click();
+  return { ok: true };
+})()`;
+
+const FILL_WECHAT_CONFIG = (baseUrl, token) => `(() => {
+  const setVal = (el, value) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const base = document.querySelector('input[name="baseUrl"]');
+  const token = document.querySelector('input[name="accessToken"]');
+  if (!base || !token) return { ok: false, reason: 'config inputs not found' };
+  setVal(base, ${JSON.stringify(baseUrl)});
+  setVal(token, ${JSON.stringify(token)});
+  const form = base.closest('form');
+  if (!form) return { ok: false, reason: 'config form not found' };
+  form.requestSubmit();
+  return { ok: true };
+})()`;
+
+const SAVE_WECHAT = `(() => {
+  const btn = [...document.querySelectorAll('.wxmp-upload-actions button')].find((b) => /存入公众号草稿箱|更新同一公众号草稿/.test(b.textContent));
+  if (!btn || btn.disabled) return { ok: false, reason: btn ? 'disabled' : 'not found' };
+  btn.click();
+  return { ok: true };
+})()`;
+
+const CONFIRM_WECHAT = `(() => {
+  const btn = document.querySelector('dialog.wxmp-confirm-dialog[open] button[value="confirm"]');
+  if (!btn) return { ok: false, reason: 'confirm dialog not open' };
+  btn.click();
+  return { ok: true };
+})()`;
+
+async function runWindows() {
+  if (!fs.existsSync(PACKAGED_EXE)) {
+    throw new Error(`packaged exe missing: ${PACKAGED_EXE} (run npm run pack:dir first)`);
+  }
+  const root = makeRoot('gaochuang-round2-win-');
+  const media = seedMedia(root);
+  const seeded = seedProject(root, media);
+  const fake = await startFakeWechatApi({});
+  const fakePort = Number(new URL(fake.apiBase).port);
+  const bridgePort = await new Promise((resolve) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+  const bridge = startBridge({
+    WECHAT_MP_APPID: 'wx0000000000000000',
+    WECHAT_MP_APPSECRET: 'fake-appsecret-not-real-0000000000',
+    WECHAT_DRAFT_BRIDGE_TOKEN: BRIDGE_TOKEN,
+    WECHAT_DRAFT_BRIDGE_HOST: '127.0.0.1',
+    WECHAT_DRAFT_BRIDGE_PORT: String(bridgePort),
+    WECHAT_DRAFT_BRIDGE_API_BASE: `http://127.0.0.1:${fakePort}`,
+    WECHAT_DRAFT_BRIDGE_TIMEOUT_MS: '8000'
+  });
+  await waitForPort(bridgePort, 15000);
+
+  const port = 39200 + Math.floor(Math.random() * 500);
+  const child = spawn(
+    PACKAGED_EXE,
+    [
+      '--data-dir', path.join(root, 'userdata'),
+      `--remote-debugging-port=${port}`,
+      '--proxy-server=http://127.0.0.1:9',
+      '--proxy-bypass-list=127.0.0.1',
+      '--disable-features=CalculateNativeWinOcclusion'
+    ],
+    {
+      cwd: path.dirname(PACKAGED_EXE),
+      env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    }
+  );
+  const stderr = [];
+  child.stderr.on('data', (chunk) => stderr.push(String(chunk)));
+  child.stdout.on('data', () => {});
+
+  const result = {
+    exe: PACKAGED_EXE,
+    dataDir: path.join(root, 'userdata'),
+    workspaceProject: seeded.projectFilePath,
+    fakeWechatPort: fakePort,
+    bridgePort,
+    bridgeUrl: `http://127.0.0.1:${bridgePort}`,
+    remoteDebuggingPort: port,
+    started: false,
+    uiFirstFrame: false,
+    sevenPlatforms: null,
+    wechat: {
+      configured: false,
+      firstSave: null,
+      update: null,
+      readbackMismatch: null
+    },
+    fatalStderr: [],
+    status: 'failed',
+    startedAt: nowIso()
+  };
+
+  try {
+    const ui = await waitForUiTarget(port, 40000);
+    result.started = true;
+    const cdp = await connectCdp(ui.webSocketDebuggerUrl);
+    try {
+      const probe = await poll(async () => {
+        const p = await cdp.evaluate(UI_PROBE);
+        return p?.wxFound && p?.chipCount === 7 && p?.cardCount === 7 ? p : null;
+      }, 30000, 'seven platform cards + WeChat card');
+      result.uiFirstFrame = true;
+      result.sevenPlatforms = {
+        chipCount: probe.chipCount,
+        cardCount: probe.cardCount,
+        labels: PLATFORM_LABELS.map((label) => ({
+          label,
+          present: probe.chips.some((text) => text.includes(label)) || probe.cards.some((text) => text.includes(label))
+        }))
+      };
+
+      const configOpen = await cdp.evaluate(OPEN_WECHAT_CONFIG);
+      if (!configOpen?.ok) throw new Error(`open bridge config failed: ${JSON.stringify(configOpen)}`);
+      await poll(async () => Boolean(await cdp.evaluate(`Boolean(document.querySelector('input[name="baseUrl"]'))`)), 8000, 'bridge config inputs');
+      const configStart = await cdp.evaluate(FILL_WECHAT_CONFIG(result.bridgeUrl, BRIDGE_TOKEN));
+      if (!configStart?.ok) throw new Error(`configure bridge failed: ${JSON.stringify(configStart)}`);
+      try {
+        await poll(async () => {
+          const connected = await cdp.evaluate(`(() => document.querySelector('.wxmp-channel-info strong')?.textContent || '')()`);
+          return connected.includes('已连接桥接服务') ? connected : null;
+        }, 15000, 'bridge configured');
+      } catch (err) {
+        const p = await cdp.evaluate(UI_PROBE);
+        const formText = await cdp.evaluate(`(() => document.querySelector('.wxmp-config-form')?.innerText || document.body.innerText.slice(0, 1200))()`);
+        throw new Error(`${err.message}; probe=${JSON.stringify(p)}; ui=${JSON.stringify(formText)}; stderr=${stderr.join('').slice(-800)}`);
+      }
+      result.wechat.configured = true;
+
+      // 第一次保存：带正文图 + 封面，走 draft/add。
+      const firstClick = await cdp.evaluate(SAVE_WECHAT);
+      if (!firstClick?.ok) throw new Error(`first save click failed: ${JSON.stringify(firstClick)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'first confirm dialog');
+      const firstConfirm = await cdp.evaluate(CONFIRM_WECHAT);
+      if (!firstConfirm?.ok) throw new Error(`first confirm failed: ${JSON.stringify(firstConfirm)}`);
+      try {
+        await poll(async () => {
+          const p = await cdp.evaluate(UI_PROBE);
+          return p.wxStage === '已核对' ? p : null;
+        }, 20000, 'first save readback verified');
+      } catch (err) {
+        const p = await cdp.evaluate(UI_PROBE);
+        const persisted = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+        throw new Error(`${err.message}; probe=${JSON.stringify(p)}; persisted=${JSON.stringify(persisted.status.wechatMp)}; requests=${JSON.stringify(fake.state.requests.map((r) => ({ p: r.path, status: r.status })))}; bridgeErr=${bridge.stderr.join('').slice(-1200)}`);
+      }
+      await poll(async () => fake.state.drafts.size === 1, 10000, 'fake WeChat draft created');
+      const firstProbe = await cdp.evaluate(UI_PROBE);
+      const firstDraftId = [...fake.state.drafts.keys()][0];
+      result.wechat.firstSave = {
+        stage: firstProbe.wxStage,
+        mediaIdShown: firstProbe.wxMediaId,
+        coverMediaIdShown: firstProbe.wxCoverMediaId,
+        fakeMediaId: firstDraftId,
+        requestPaths: fake.state.requests.map((r) => r.path),
+        bodyUploads: fake.state.requests.filter((r) => r.path.endsWith('/media/uploadimg')).length,
+        coverUploads: fake.state.requests.filter((r) => r.path.endsWith('/material/add_material')).length,
+        draftAdds: fake.state.requests.filter((r) => r.path.endsWith('/draft/add')).length
+      };
+      if (firstProbe.wxStage !== '已核对') throw new Error('first save did not reach 已核对');
+      if (!firstProbe.wxMediaId || firstProbe.wxMediaId === firstProbe.wxCoverMediaId) {
+        throw new Error('draft id and cover media id must be distinct');
+      }
+
+      // 同稿更新：直接通过项目保存改标题/正文，再点“更新同一公众号草稿”。
+      const diskProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      diskProject.drafts['wechat-mp'].title = '实窗公众号更新稿';
+      diskProject.drafts['wechat-mp'].body = '<p>这是更新后的公众号正文。</p><p>版本 v0.1.0，命令 npm test。</p>![正文图](image:img_round2_body)';
+      const saved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(diskProject)})`);
+      if (!saved?.ok) throw new Error(`update project failed: ${JSON.stringify(saved)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxTitle?.includes('更新稿'), 10000, 'updated title in card');
+
+      const updateClick = await cdp.evaluate(SAVE_WECHAT);
+      if (!updateClick?.ok) throw new Error(`update click failed: ${JSON.stringify(updateClick)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'update confirm dialog');
+      const updateConfirm = await cdp.evaluate(CONFIRM_WECHAT);
+      if (!updateConfirm?.ok) throw new Error(`update confirm failed: ${JSON.stringify(updateConfirm)}`);
+      await poll(async () => fake.state.requests.some((r) => r.path.endsWith('/draft/update')), 15000, 'draft/update request');
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 15000, 'update readback verified');
+      const updateProbe = await cdp.evaluate(UI_PROBE);
+      const afterUpdate = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      result.wechat.update = {
+        stage: updateProbe.wxStage,
+        mediaIdShown: updateProbe.wxMediaId,
+        coverMediaIdShown: updateProbe.wxCoverMediaId,
+        fakeDraftCount: fake.state.drafts.size,
+        draftAdds: fake.state.requests.filter((r) => r.path.endsWith('/draft/add')).length,
+        draftUpdates: fake.state.requests.filter((r) => r.path.endsWith('/draft/update')).length,
+        persistedMediaId: afterUpdate.status.wechatMp.mediaId,
+        persistedCoverMediaId: afterUpdate.status.wechatMp.coverMediaId
+      };
+      if (fake.state.drafts.size !== 1) throw new Error('update created a second draft');
+      if (afterUpdate.status.wechatMp.mediaId !== firstDraftId) throw new Error('media id changed during update');
+      if (afterUpdate.status.wechatMp.coverMediaId === afterUpdate.status.wechatMp.mediaId) {
+        throw new Error('cover media id equals draft id after update');
+      }
+
+      // 回读不一致：切到 readbackMismatch，点更新，必须保留同一草稿 ID 并显示待核对。
+      fake.options.readbackMismatch = true;
+      const mismatchClick = await cdp.evaluate(SAVE_WECHAT);
+      if (!mismatchClick?.ok) throw new Error(`mismatch click failed: ${JSON.stringify(mismatchClick)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'mismatch confirm dialog');
+      const mismatchConfirm = await cdp.evaluate(CONFIRM_WECHAT);
+      if (!mismatchConfirm?.ok) throw new Error(`mismatch confirm failed: ${JSON.stringify(mismatchConfirm)}`);
+      try {
+        await poll(async () => {
+          const p = await cdp.evaluate(UI_PROBE);
+          return p.wxStage?.includes('待核对') ? p : null;
+        }, 20000, 'readback mismatch pending');
+      } catch (err) {
+        const p = await cdp.evaluate(UI_PROBE);
+        const persisted = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+        throw new Error(`${err.message}; probe=${JSON.stringify(p)}; persisted=${JSON.stringify(persisted.status.wechatMp)}; requests=${JSON.stringify(fake.state.requests.map((r) => ({ p: r.path, body: r.bodyText?.slice(0, 200) })))}; bridgeErr=${bridge.stderr.join('').slice(-1200)}`);
+      }
+      const mismatchProbe = await cdp.evaluate(UI_PROBE);
+      const afterMismatch = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      result.wechat.readbackMismatch = {
+        stage: mismatchProbe.wxStage,
+        hint: mismatchProbe.wxHint,
+        mediaIdShown: mismatchProbe.wxMediaId,
+        persistedMediaId: afterMismatch.status.wechatMp.mediaId,
+        pendingVerification: afterMismatch.status.wechatMp.pendingVerification,
+        lastError: afterMismatch.status.wechatMp.lastError,
+        fakeDraftCount: fake.state.drafts.size
+      };
+      if (!mismatchProbe.wxStage?.includes('待核对')) throw new Error('mismatch did not show 待核对');
+      if (afterMismatch.status.wechatMp.mediaId !== firstDraftId) throw new Error('mismatch lost known draft id');
+      if (afterMismatch.status.wechatMp.pendingVerification !== true) throw new Error('mismatch not persisted pendingVerification');
+
+      result.status = 'passed';
+    } finally {
+      cdp.close();
+    }
+  } catch (error) {
+    result.error = error instanceof Error ? error.message : String(error);
+    result.fatalStderr = stderr.join('').split(/\r?\n/).filter(Boolean).slice(-20);
+  } finally {
+    stopProcessTree(child.pid);
+    bridge.child.kill();
+    await fake.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  return result;
+}
+
+function realAccountStatus() {
+  return {
+    status: 'not-run',
+    reason: '当前环境没有作者本人的 B 站账号、公众号 AppID/AppSecret、固定出口 IP 白名单，也没有开放平台应用。',
+    requiredFromAuthor: [
+      'B 站：作者扫码登录网页投稿页，确认登录态、存草稿按钮、退出后草稿箱重开路径与保留规则。',
+      'B 站开放平台：完成开发者入驻、创建应用、申请 ARC_BASE、完成 OAuth；确认停在 add-by-utoken 之前。',
+      '公众号：提供测试公众号 AppID/AppSecret 与固定出口 IP，并加入 API IP 白名单；确认草稿与素材权限实际开通。',
+      '公众号：确认 type=image 的永久素材 ID 能否作为 thumb_media_id；若不行，提供 ≤64KB JPG 封面用于 type=thumb。',
+      '抖音/快手：作者扫码登录，确认当前版本是否有草稿按钮；没有按钮时只导出发布包。',
+      'YouTube：提供 Google Desktop OAuth Client，确认频道与 private 可见性。'
+    ],
+    steps: [
+      '按 docs/platform-capability-audit-bilibili-wechat.md 第 4.3 节逐项执行 B-01～B-05、W-01～W-04、D-01～D-02、K-01～K-02、Y-01。',
+      '每一步记录页面提示、接口返回码、草稿 ID/素材 ID、重开核对结果；不点发布、群发、提交审核。',
+      '出现登录验证、IP 白名单、权限 48001、内容审核或结果不确定时立即停止，保留本地稿件与已知 ID。'
+    ]
+  };
+}
+
+async function main() {
+  const report = {
+    generatedAt: nowIso(),
+    branch: spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: PROJECT_ROOT, encoding: 'utf8' }).stdout?.trim() || null,
+    head: spawnSync('git', ['rev-parse', 'HEAD'], { cwd: PROJECT_ROOT, encoding: 'utf8' }).stdout?.trim() || null,
+    packageHash: fs.existsSync(PACKAGED_EXE) ? sha256File(PACKAGED_EXE) : null,
+    simulation: null,
+    windows: null,
+    realAccount: realAccountStatus()
+  };
+
+  console.log('== simulation ==');
+  report.simulation = await runSimulation();
+  console.log(`tests=${report.simulation.tests} pass=${report.simulation.pass} fail=${report.simulation.fail}`);
+
+  if (!skipWindows) {
+    console.log('== windows packaged ==');
+    report.windows = await runWindows();
+    console.log(`windows.status=${report.windows.status}`);
+    if (report.windows.error) console.log(`windows.error=${report.windows.error}`);
+  } else {
+    report.windows = { status: 'skipped', reason: '--skip-windows' };
+  }
+
+  fs.mkdirSync(path.dirname(REPORT_PATH), { recursive: true });
+  fs.writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2), 'utf8');
+  console.log(`report=${REPORT_PATH}`);
+
+  if (report.simulation.fail !== 0 || report.simulation.exitCode !== 0) process.exitCode = 1;
+  if (report.windows.status === 'failed') process.exitCode = 1;
+}
+
+await main();

@@ -21,6 +21,7 @@ async function readBody(req) {
  * @param {string} [options.draftErrcode] 例如 '48001'：草稿接口返回该 errcode
  * @param {number} [options.uploadimgDelayMs] uploadimg 人为延迟，用于超时测试
  * @param {boolean} [options.readbackFail] draft/get 返回错误
+ * @param {boolean} [options.readbackMismatch] draft/get 返回与提交不一致的标题/正文/封面
  * @param {number} [options.expiresIn]
  */
 export function startFakeWechatApi(options = {}) {
@@ -180,7 +181,13 @@ export function startFakeWechatApi(options = {}) {
         return;
       }
       json(200, {
-        news_item: [{ ...draft, url: `https://mp.weixin.qq.com/s/fake-${payload.media_id}` }]
+        news_item: [{
+          ...draft,
+          ...(options.readbackMismatch
+            ? { title: `${draft.title}（远端改名）`, content: `<p>远端改写的正文</p>`, thumb_media_id: 'cover_other' }
+            : {}),
+          url: `https://mp.weixin.qq.com/s/fake-${payload.media_id}`
+        }]
       });
       return;
     }
@@ -194,6 +201,7 @@ export function startFakeWechatApi(options = {}) {
       resolve({
         apiBase: `http://127.0.0.1:${port}`,
         state,
+        options,
         close: () => new Promise((done) => server.close(() => done())),
         getRequest: (path) => state.requests.filter((r) => r.path === path)
       });

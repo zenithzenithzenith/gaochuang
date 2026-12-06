@@ -474,7 +474,7 @@ function buildLocalWechatMpDraft(
   instruction?: string
 ): PlatformDraft {
   const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
-  const title = normalizeSingleLineTitle(cleanTitle || '功能更新详解', '实用工具上手指南', 64);
+  const title = normalizeSingleLineTitle(cleanTitle || '功能更新详解', '实用工具上手指南', 32);
 
   const sections: string[] = [];
   if (instruction?.trim()) {

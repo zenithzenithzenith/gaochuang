@@ -1,6 +1,7 @@
 # 稿窗平台能力核查：B 站投稿与微信公众号草稿
 
 - **核查日期**：2026-12-06（UTC+8）
+- **第二轮复核**：2026-12-07（UTC+8），补充分片/合片、开放平台示例、MIT 参考与桌面桥接实测边界
 - **核查分支**：`ai/platform-capability-audit`
 - **核查边界**：只读官方文档、公开页面与 GitHub；未登录真实账号、未上传真实素材、未发布、未提交审核。所有依赖登录态的行为统一标记「待实测」。
 - **交付规则**：公开发布、群发、提交审核一律停在确认前；没有测试账号时只交付步骤、预期回执与证据缺口，不写「已验证」。
@@ -56,11 +57,24 @@ B 站开放平台的投稿是**服务端 API 流程**，入口不是网页表单
 2. **申请权限**：视频稿件提交需要 `ARC_BASE` scope，官方标注「需要申请权限 / 需要用户授权」。应用审核与 scope 开通是前置条件。
 3. **用户授权**：走 OAuth 2.0，用授权码换 `access_token`：`POST https://api.bilibili.com/x/account-oauth2/v1/token`。返回的 `expires_in` 是 **UTC 时间戳**（官方字段说明为「过期时间（UTC时间）」），不要按秒数处理。
 4. **上传预处理**：`POST https://member.bilibili.com/arcopen/fn/archive/video/init`，`utype=1` 走单文件（≤100MB），`utype=0` 走分片；总上限 4GB、时长 <5 小时。
-5. **分片上传/合片**：`/arcopen/fn/archive/video/part/upload`、`/arcopen/fn/archive/video/part/complete`。
+5. **分片上传/合片**：`POST https://openupos.bilivideo.com/video/v2/part/upload?upload_token=...&part_number=N`，body 为裸二进制、`Content-Type: application/octet-stream`；除最后一片外每片必须等大，官方建议 10MB，`part_number` 从 1 连续递增。全部上传后调用 `POST https://member.bilibili.com/arcopen/fn/archive/video/complete` 合片。
 6. **封面上传**：`POST https://member.bilibili.com/arcopen/fn/archive/cover/upload`，`multipart/form-data`，字段 `file`；jpeg/png，≤5MB，最低 960×600，建议 ≥1146×717。
 7. **稿件提交**：`POST https://member.bilibili.com/arcopen/fn/archive/add-by-utoken?upload_token=...`，body 含 `title`（<80 字）、`desc`（<250 字）、`tag`（英文逗号分隔，<200 字）、`tid`、`copyright`（1 原创 / 2 转载）、可选 `cover`。返回 `resource_id`（BV 号）。
 8. **提交后**：稿件进入审核，期间不对外开放；非正式会员单日最多投递 5 个稿件。
 9. **编辑**：`/arcopen/fn/archive/edit` 只能改标题、简介、封面、分区等元数据，不能换视频；编辑后重新审核。
+
+**分片与合片地址对照**（2026-12-07 复核）：
+
+| 阶段 | 地址 | 关键约束 |
+|---|---|---|
+| 上传预处理 | `POST https://member.bilibili.com/arcopen/fn/archive/video/init` | `utype=1` 单文件 ≤100MB；`utype=0` 分片；返回 `upload_token` |
+| 分片上传 | `POST https://openupos.bilivideo.com/video/v2/part/upload` | 裸二进制；`part_number` 从 1 连续；除末片外等大，建议 10MB |
+| 分片合片 | `POST https://member.bilibili.com/arcopen/fn/archive/video/complete` | 仅在全部片成功后调用；合片后不可再覆盖分片 |
+| 单文件上传 | `POST https://openupos.bilivideo.com/video/v2/upload` | 仅 ≤100MB；同样走 `upload_token` |
+| 封面上传 | `POST https://member.bilibili.com/arcopen/fn/archive/cover/upload` | `multipart/form-data`，字段 `file` |
+| 提交审核 | `POST https://member.bilibili.com/arcopen/fn/archive/add-by-utoken` | 调用即进入审核，不是存草稿 |
+
+官方示例代码（Go）见 `https://github.com/bilibili-openplatform/demo/blob/main/golang/main.go`。该示例只用于核对调用顺序与字段，不作为可商用代码库引用；许可证需按仓库当时状态另行确认。
 
 **关键实现结论**：
 
@@ -79,6 +93,9 @@ B 站开放平台的投稿是**服务端 API 流程**，入口不是网页表单
 | 开放平台入驻/授权 | https://open.bilibili.com/doc ；https://bilibili.apifox.cn/doc-7492454.md | 2026-12-06 | 需入驻、建应用、申请 ARC_BASE、用户 OAuth；token 接口为 `/x/account-oauth2/v1/token` | 文档已核对；控制台待实测 |
 | 接口白名单 | https://bilibili.apifox.cn/doc-7492513.md | 2026-12-06 | 按 UID 的接口白名单，默认关闭，可选 | 已核对 |
 | 上传预处理 | https://bilibili.apifox.cn/api-23693239.md | 2026-12-06 | `utype=1` ≤100MB 单文件；否则分片；总上限 4GB、<5 小时 | 已核对 |
+| 分片上传 | https://open.bilibili.com/doc/4/733a520a-c50f-7bb4-17cb-35338ba20500 | 2026-12-07 | `openupos.../video/v2/part/upload`；裸二进制；`part_number` 从 1 连续；除末片外等大，建议 10MB | 已核对 |
+| 分片合片 | https://github.com/bilibili-openplatform/demo/blob/main/golang/main.go | 2026-12-07 | `member.bilibili.com/arcopen/fn/archive/video/complete`；全部分片成功后调用 | 官方示例已核对；逐接口页未单独存档 |
+| 开放平台示例 | https://github.com/bilibili-openplatform/demo/blob/main/golang/main.go | 2026-12-07 | Go 示例覆盖 init → 单文件/分片 → complete → cover → add-by-utoken 顺序 | 仅作调用顺序参考 |
 | 封面上传 | https://open.bilibili.com/doc/4/8243399e-50e3-4058-7f01-1ebe4c632cf8 ；https://bilibili.apifox.cn/api-23705555 | 2026-12-06 | jpeg/png ≤5MB；最低 960×600，建议 ≥1146×717 | 已核对 |
 | 稿件提交 | https://open.bilibili.com/doc/4/f7fc57dd-55a1-5cb1-cba4-61fb2994bf0f | 2026-12-06 | `add-by-utoken`；ARC_BASE；提交即审核；返回 `resource_id`；无草稿接口 | 已核对 |
 | 稿件编辑 | https://openhome.bilibili.com/doc/4/ddfbe54d-b4ab-340e-c698-933b9a3c619c | 2026-12-06 | 只能改元数据，不能换视频；编辑后重审 | 已核对 |
@@ -104,6 +121,8 @@ B 站开放平台的投稿是**服务端 API 流程**，入口不是网页表单
 
 **结论**：草稿能力可以作为默认可用路径；发布能力必须按账号主体与认证状态判断，不能假设所有公众号都能 `freepublish`。
 
+**权限按账号实测**：官方「适用范围」只说明公众号/服务号产品线可调用，不等于具体账号已经开通。真实账号必须看「微信开发者平台 → 我的业务 → 公众号/服务号 → 接口管理 → 接口权限与额度」，并以实际调用返回为准；缺权限通常表现为 `48001 api unauthorized`，桥接层统一映射为 `WECHAT_PERMISSION_DENIED`。未拿到账号前，这一项保持「待实测」，不把文档范围表当成账号已授权。
+
 ### 2.3 服务端调用与 IP 白名单
 
 - 每个服务端 API 文档页都写明「接口应在服务器端调用，不可在前端直接调用」。
@@ -118,8 +137,20 @@ B 站开放平台的投稿是**服务端 API 流程**，入口不是网页表单
 
 - **正文图**：`POST https://api.weixin.qq.com/cgi-bin/media/uploadimg?access_token=ACCESS_TOKEN`，`multipart/form-data`，字段 `media`；仅 jpg/png，**≤1MB**；返回 `url`（`mmbiz.qpic.cn`）。正文里的外部图片 URL 会被过滤，必须先用这个接口换成微信 URL。
 - **封面/缩略图**：`POST https://api.weixin.qq.com/cgi-bin/material/add_material?access_token=ACCESS_TOKEN&type=thumb`，字段 `media`；官方限制 **缩略图 64KB，仅 JPG**；返回永久 `media_id`。
-- **封面备选**：`type=image` 支持 bmp/png/jpeg/jpg/gif，≤10MB；返回的也是永久 `media_id`。但 `draft/add` 的 `thumb_media_id` 官方写的是「封面图片素材 id（必须是永久 MediaID）」，并未明确允许 `type=image` 的 id 直接当封面。稳妥实现是先按 `type=thumb` 生成 ≤64KB JPG，`type=image` 只作为待实测备选。
+- **封面路径**：`type=thumb` 官方限制缩略图 64KB、仅 JPG，返回永久 `media_id`；`type=image` 支持 bmp/png/jpeg/jpg/gif、≤10MB，返回的也是永久 `media_id`。`draft/add` 的 `thumb_media_id` 只写「必须是永久 MediaID」，未明确允许 `type=image` 的 id 直接当封面。当前桥接先用 `type=image`（10MB 更适合现有封面），把真实账号是否接受列为待实测；若被拒，再降级为 `type=thumb` 的 ≤64KB JPG。
 - **封面裁剪**：`draft/add` 支持 `cover_info.crop_percent_list`，图文消息支持 `2.35_1` 与 `1_1` 两种比例；不传则由平台处理。
+
+**当前桌面桥接的选择**：桥接服务封面走 `material/add_material?type=image`，把返回的永久 `media_id` 作为 `thumb_media_id`，限制 10MB、支持 jpg/png。理由是 `type=image` 的 10MB 上限更适合作者现有封面；`type=thumb` 的 64KB JPG 严格程度仍按账号实测，若真实账号拒收 `type=image` 的 id，再降级为 `type=thumb`。正文图仍走 `media/uploadimg`，jpg/png ≤1MB。
+
+**字数与大小限制，文档与实际返回分开记录**：
+
+| 字段 | 官方文档 | 当前实现 | 仍需实测 |
+|---|---|---|---|
+| `title` | 总长度不超过 32 个字（2026-11-02 文档） | 生成器与桥接均按 32 字截断/拒绝；超出返回 `TITLE_TOO_LONG` | 真实接口对 32 字边界、emoji/组合字符的计数口径 |
+| `content` | 少于 2 万字符、小于 1MB，JS 会被去除 | 桥接按 2 万字符与 1MB 预检；超出 `CONTENT_TOO_LONG` / `CONTENT_TOO_LARGE` | 微信实际返回是 `45002`、`45166` 还是静默截断 |
+| `author` / `digest` | ≤16 / ≤120 字 | 当前不单独填写，使用平台默认 | 是否需要补 author/digest |
+| 正文图 | jpg/png ≤1MB | 上传前按 MIME 与字节数拒绝 | `uploadimg` 对 1MB 边界是否严格 |
+| 封面 | `type=image` ≤10MB；`type=thumb` 64KB JPG | 使用 `type=image`，≤10MB | `type=image` 的 id 能否稳定作为 `thumb_media_id` |
 
 ### 2.5 `draft/add`、`draft/get`、`draft/update`
 
@@ -151,7 +182,20 @@ B 站开放平台的投稿是**服务端 API 流程**，入口不是网页表单
 - 返回 `errcode=0` 只代表「发布任务提交成功」，不代表发布完成；结果通过 `PUBLISHJOBFINISH` 事件推送，`publish_status` 可能为 0 成功、1 发布中、2 原创失败、3 常规失败、4 平台审核不通过等。
 - 适用范围为「公众号：仅认证 / 服务号：✔」，且 2025 年 7 月起未认证主体会被回收权限。
 
-### 2.6 微信公众号核查表
+### 2.6 桌面桥接的落地边界（2026-12-07）
+
+稿窗桌面端不再持有公众号 AppID/AppSecret，也不直连 `api.weixin.qq.com`。实际链路是：
+
+1. 作者自建 `tools/wechat-draft-bridge`，在服务端环境变量里放 `WECHAT_MP_APPID` / `WECHAT_MP_APPSECRET`，并把出口 IP 加进公众号 API IP 白名单。
+2. 桌面端公众号卡片只填写桥接服务地址与访问令牌；令牌经 `safeStorage` 加密，地址要求远程 HTTPS、回环允许 HTTP。
+3. 卡片把 `bodyImageIds` 与 `coverAssetId` 分开传给主进程；主进程读本地素材、转 base64，正文图与封面上传是两条独立路径。
+4. 第一次保存返回草稿 `media_id` 与封面永久素材 ID；再次保存携带同一 `media_id` 走 `draft/update`，不新建。
+5. 保存后立即 `draft/get` 回读，分别比对标题、正文、封面素材 ID、草稿 ID；任一项不符或超时，保留已知草稿 ID 并标记「待核对」，不自动重试新建。
+6. 发布/群发入口不接；卡片只提供「打开公众号官方页」，由作者本人完成最终发布。
+
+本地假微信服务（`tests/fixtures/wechat/fake-wechat-api.mjs`）只模拟 `token`、`uploadimg`、`add_material`、`draft/add`、`draft/update`、`draft/get` 六个端点，用于自动化验收，不代表真实账号权限。
+
+### 2.7 微信公众号核查表
 
 | 项目 | 来源 | 核查日期 | 结论 | 状态 |
 |---|---|---|---|---|
@@ -178,8 +222,9 @@ B 站开放平台的投稿是**服务端 API 流程**，入口不是网页表单
 | `SocialSisterYi/bilibili-API-collect` | 仓库已归档（默认分支 `deprecated`） | **无 LICENSE**（GitHub API `license: null`） | 无 | **排除**：无许可证不能商用；且它覆盖的是社区 Web API，不是开放平台投稿 |
 | `shynome/openapi-bilibili` | `15d58019fbc19f6486d63d5771104e9644da04e6`（2026-08-10） | MIT | Go 客户端的请求/响应封装可读 | **不适用**：仓库只有 H5/直播相关接口，没有开放平台 `archive` 投稿链路 |
 | `Jannchie/bilibili-openapi` | 仓库已归档 | NOASSERTION（非标准许可证） | 无 | **排除**：许可证不明确，且只是 OpenAPI 定义，不是投稿实现 |
+| `3810220770/bili-open-mcp-bilibili-mcp-server` | `33ec025b50a65da7255952d80717d9d3206106fd`（main，2026-12-07 查询） | MIT（LICENSE 已核对） | `examples/video_upload.py` 的完整调用顺序：`video/init` 取 `upload_token` → 单文件 ≤100MB 或 10MB 等大分片、`part_number` 从 1 → `video/complete` 合片 → `cover/upload` 取 `data.url` → `add-by-utoken` 提交；`archive/cover` 的 multipart 字段名与响应取值 | 只借鉴流程与字段，不复制 Python/MCP 运行时；示例直接调用 `add-by-utoken`，本实现必须停在提交审核前等作者确认；未见分片失败重试与断点续传细节 |
 
-**结论**：微信公众号有可商用参考（`wechatpy`，MIT），但需要按 2026 文档补齐字段；B 站没有找到「可商用 + 覆盖开放平台投稿」的 GitHub 参考，B 站部分只按官方文档实现。
+**结论**：微信公众号有可商用参考（`wechatpy`，MIT），但需要按 2026 文档补齐字段；B 站新增一个可商用参考 `3810220770/bili-open-mcp-bilibili-mcp-server`（MIT），只能借鉴 `video_upload.py` 的调用顺序与字段，不能直接复用其提交审核行为。其余 B 站仓库要么无许可证、要么不覆盖开放平台投稿。
 
 ---
 
@@ -224,6 +269,8 @@ B 站开放平台的投稿是**服务端 API 流程**，入口不是网页表单
 | K-02 | 快手·存稿路径 | A-KS | K-01 产物 | 有草稿按钮时保存 → 退出 → 打开 `https://cp.kuaishou.com/article/manage/video?status=2&from=publish` → 重开核对 | 有按钮：`draft_save_requested` → `draft_text_verified`；无按钮：`fallback_exported` | 没有草稿按钮、草稿箱为空、重开后文案不一致 | 待实测；按钮随账号/版本变化 |
 | Y-01 | YouTube·确认后私密上传 | A-YT | M1+M2+M4 | 配置 OAuth Client → 系统浏览器授权 → 回显频道 → 确认标题与「私密」→ 上传 → 查可见性 → 可选封面 | 返回 `videoId`；`videos.list` 的 `privacyStatus=private` 且 `privacyVerified=true`；封面成功则 `thumbnailApplied=true`；记录 Studio URL | 频道不是作者指定频道；隐私不是 private；`unknown_timeout`；OAuth 未授权/被拒 | 待实测（无 OAuth 凭据） |
 
+**桌面桥接的模拟验收与真人验收分开**：W-01～W-03 在本地假微信服务上已经能跑通“带图创建 → 同稿更新 → 回读成功/失败”，但这只证明桥接协议与桌面卡片正确，不证明作者账号有草稿权限、IP 已加白名单、封面 `type=image` 被真实接口接受。真实账号仍按 W-01～W-04 由作者配合执行；没有账号时交付步骤、预期回执和证据缺口，不写“已验证”。
+
 ### 4.4 统一停机规则
 
 以下情况必须停止自动化，保留本地稿件，等待作者本人处理：
@@ -250,7 +297,7 @@ B 站开放平台的投稿是**服务端 API 流程**，入口不是网页表单
 
 1. **B 站要拆成两条链路**：网页链路只做「填入 + 存草稿 + 重开核对」；开放平台链路只做「上传 + 封面 + 停在提交审核前」。不要把 `add-by-utoken` 包装成「保存草稿」。
 2. **微信公众号按「草稿优先」设计**：`draft/add` 成功即交付；`draft/get` 作为重开凭证；`draft/update` 用同一 `media_id` 做同稿更新；发布接口不接。
-3. **微信桌面端不能直连**：AppSecret 和 IP 白名单决定了调用必须落在固定出口 IP 的服务端；桌面端只保存草稿内容与回执，不保存明文密钥。
+3. **微信桌面端不能直连**：AppSecret 和 IP 白名单决定了调用必须落在固定出口 IP 的服务端；桌面端只保存草稿内容与回执，不保存明文密钥。当前实现把调用收口到 `tools/wechat-draft-bridge`，桌面端只配置桥接地址与加密令牌。
 4. **图片管线要先做约束**：微信正文图 ≤1MB、封面 thumb ≤64KB JPG；B 站封面 ≤5MB 且 ≥960×600。上传前先压缩/裁剪，失败时给出可操作的提示，不要静默换图。
 5. **B 站 token 过期时间按时间戳处理**：`expires_in` 是 UTC 时间戳，不是 7200 秒；刷新逻辑要用 `refresh_token`，且每个 refresh_token 只能使用一次。
 6. **所有平台统一「只填不发」守卫**：发布/提交审核按钮一律硬拒绝；结果不确定时进入 `unknown_timeout`，只核对、不重试。

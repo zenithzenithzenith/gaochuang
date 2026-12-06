@@ -240,6 +240,13 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
         input.instruction,
         input.currentDraft
       );
+    } else if (input.platformId === 'wechat-mp') {
+      // 公众号是本地结构化文章平台，不能落入只产出 xhs/csdn 的通用分支。
+      producedDraft = generateLocalDraftForPlatform(
+        input.platformId,
+        material,
+        input.instruction
+      );
     } else {
       const res = await generatePlatformDrafts(
         {

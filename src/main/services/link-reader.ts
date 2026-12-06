@@ -107,10 +107,18 @@ export async function readPublicLink(input: string, deps: LinkReaderDeps = {}): 
   const transport = deps.transport ?? nodeLinkTransport;
   const maxRedirects = deps.maxRedirects ?? LINK_MAX_REDIRECTS;
   const maxBytes = deps.maxBytes ?? LINK_MAX_BYTES;
-  const timeout = AbortSignal.timeout(deps.timeoutMs ?? LINK_READ_TIMEOUT_MS);
+  const timeoutController = new AbortController();
+  const timeoutTimer = setTimeout(
+    () => timeoutController.abort(),
+    deps.timeoutMs ?? LINK_READ_TIMEOUT_MS
+  );
+  const timeout = timeoutController.signal;
   const signal = deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout;
 
   try {
+    // 超时/取消可能在解析与 DNS 校验期间就已触发；此时不能把已中止的 signal 交给传输层，
+    // 否则替身或底层实现可能永远等不到 abort 事件。
+    if (signal.aborted) throw new Error('aborted');
     let target = parseHttpUrl(input, 'INVALID_URL');
     for (let redirects = 0; ; redirects += 1) {
       const pinned = await resolvePublicTarget(target, lookup);
@@ -181,6 +189,8 @@ export async function readPublicLink(input: string, deps: LinkReaderDeps = {}): 
     }
   } catch (error) {
     return failure(error, timeout, deps.signal);
+  } finally {
+    clearTimeout(timeoutTimer);
   }
 }
 

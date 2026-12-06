@@ -89,6 +89,15 @@ function safeFileName(id, mime) {
   return `${base}.${ext}`;
 }
 
+/** 回读比对用的 HTML 归一化：只消除空白与标签间空隙，不改写内容。 */
+function normalizeHtml(value) {
+  return String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/>\s+</g, '><')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
 /**
  * @param {object} deps
  * @param {import('./wechat-api.mjs').WechatApi} deps.api
@@ -244,12 +253,31 @@ export function createDraftService({ api, log = () => {} }) {
         warning: '保存已成功，但回读校验失败。草稿可能已在公众号草稿箱，请人工核对后再继续。'
       };
     }
+
+    const mismatches = [];
+    if (draft.mediaId !== saved.mediaId) mismatches.push('草稿 ID');
+    if (String(draft.title ?? '') !== title) mismatches.push('标题');
+    if (normalizeHtml(draft.contentHtml) !== normalizeHtml(content)) mismatches.push('正文');
+    if (String(draft.thumbMediaId ?? '') !== thumbMediaId) mismatches.push('封面素材 ID');
+
+    if (mismatches.length > 0) {
+      return {
+        ok: true,
+        mediaId: saved.mediaId,
+        title,
+        contentHtml: content,
+        thumbMediaId,
+        pendingVerification: true,
+        warning: `草稿已保存，但回读的${mismatches.join('、')}与提交内容不一致，请到公众号草稿箱人工核对。`
+      };
+    }
+
     return {
       ok: true,
-      mediaId: draft.mediaId,
-      title: draft.title || title,
+      mediaId: saved.mediaId,
+      title: draft.title,
       contentHtml: draft.contentHtml,
-      thumbMediaId: draft.thumbMediaId || thumbMediaId,
+      thumbMediaId: draft.thumbMediaId,
       pendingVerification: false
     };
   }

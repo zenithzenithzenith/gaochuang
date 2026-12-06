@@ -1,0 +1,126 @@
+{
+  "generatedAt": "2026-12-06T16:38:33.070Z",
+  "branch": "ai/platform-capability-audit",
+  "head": "924a710aaea78d26537eca8fb498716a015058fe",
+  "packageHash": "6d0d8c23eea50e7cc1bee7530e24a4dbf49c3418de0bbabea617c27cbffda5f5",
+  "simulation": {
+    "command": "node --test tests/round2-regression.test.mjs tests/bilibili-adapter.test.mjs tests/wechat-draft-bridge.test.mjs tests/wechat-draft-bridge-config.test.mjs",
+    "exitCode": 0,
+    "tests": 39,
+    "pass": 39,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "failedTests": [],
+    "files": [
+      "tests/round2-regression.test.mjs",
+      "tests/bilibili-adapter.test.mjs",
+      "tests/wechat-draft-bridge.test.mjs",
+      "tests/wechat-draft-bridge-config.test.mjs"
+    ],
+    "outputTail": "# Subtest: 客户端：服务端权限错误透传固定错误码，且不含敏感信息\nok 37 - 客户端：服务端权限错误透传固定错误码，且不含敏感信息\n  ---\n  duration_ms: 7.1072\n  type: 'test'\n  ...\n# 2026-12-06T16:38:44.331Z warn http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":401,\"ms\":0}\n# Subtest: 客户端：错误令牌返回 UNAUTHORIZED；连接拒绝返回 NETWORK_ERROR\nok 38 - 客户端：错误令牌返回 UNAUTHORIZED；连接拒绝返回 NETWORK_ERROR\n  ---\n  duration_ms: 3.9862\n  type: 'test'\n  ...\n# Subtest: 服务端：access_token 40001 时自动刷新一次后重试成功\nok 39 - 服务端：access_token 40001 时自动刷新一次后重试成功\n  ---\n  duration_ms: 6.8466\n  type: 'test'\n  ...\n1..39\n# tests 39\n# suites 0\n# pass 39\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10922.6648\n\n"
+  },
+  "windows": {
+    "exe": "C:\\Users\\Zenith\\.codex\\worktrees\\gaochuang-doubao\\gaochuang\\release\\win-unpacked\\GaoChuang.exe",
+    "dataDir": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-nSTLch\\userdata",
+    "workspaceProject": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-nSTLch\\workspace\\project-workspace.json",
+    "fakeWechatPort": 3010,
+    "bridgePort": 3012,
+    "bridgeUrl": "http://127.0.0.1:3012",
+    "remoteDebuggingPort": 39294,
+    "started": true,
+    "uiFirstFrame": true,
+    "sevenPlatforms": {
+      "chipCount": 7,
+      "cardCount": 7,
+      "labels": [
+        {
+          "label": "小红书",
+          "present": true
+        },
+        {
+          "label": "CSDN",
+          "present": true
+        },
+        {
+          "label": "抖音",
+          "present": true
+        },
+        {
+          "label": "YouTube",
+          "present": true
+        },
+        {
+          "label": "快手",
+          "present": true
+        },
+        {
+          "label": "哔哩哔哩",
+          "present": true
+        },
+        {
+          "label": "公众号",
+          "present": true
+        }
+      ]
+    },
+    "wechat": {
+      "configured": true,
+      "firstSave": {
+        "stage": "已核对",
+        "mediaIdShown": "draft_media_1",
+        "coverMediaIdShown": "cover_media_2",
+        "fakeMediaId": "draft_media_1",
+        "requestPaths": [
+          "/cgi-bin/token",
+          "/cgi-bin/media/uploadimg",
+          "/cgi-bin/material/add_material",
+          "/cgi-bin/draft/add",
+          "/cgi-bin/draft/get"
+        ],
+        "bodyUploads": 1,
+        "coverUploads": 1,
+        "draftAdds": 1
+      },
+      "update": {
+        "stage": "已核对",
+        "mediaIdShown": "draft_media_1",
+        "coverMediaIdShown": "cover_media_4",
+        "fakeDraftCount": 1,
+        "draftAdds": 1,
+        "draftUpdates": 1,
+        "persistedMediaId": "draft_media_1",
+        "persistedCoverMediaId": "cover_media_4"
+      },
+      "readbackMismatch": {
+        "stage": "已存草稿 · 待核对",
+        "hint": "待核对：已知草稿 ID draft_media_1，最近一次回读未通过或超时。请先到公众号草稿箱核对，确认前不要重复新建。",
+        "mediaIdShown": "draft_media_1",
+        "persistedMediaId": "draft_media_1",
+        "pendingVerification": true,
+        "lastError": "草稿已保存，但回读的标题、正文、封面素材 ID与提交内容不一致，请到公众号草稿箱人工核对。",
+        "fakeDraftCount": 1
+      }
+    },
+    "fatalStderr": [],
+    "status": "passed",
+    "startedAt": "2026-12-06T16:38:44.903Z"
+  },
+  "realAccount": {
+    "status": "not-run",
+    "reason": "当前环境没有作者本人的 B 站账号、公众号 AppID/AppSecret、固定出口 IP 白名单，也没有开放平台应用。",
+    "requiredFromAuthor": [
+      "B 站：作者扫码登录网页投稿页，确认登录态、存草稿按钮、退出后草稿箱重开路径与保留规则。",
+      "B 站开放平台：完成开发者入驻、创建应用、申请 ARC_BASE、完成 OAuth；确认停在 add-by-utoken 之前。",
+      "公众号：提供测试公众号 AppID/AppSecret 与固定出口 IP，并加入 API IP 白名单；确认草稿与素材权限实际开通。",
+      "公众号：确认 type=image 的永久素材 ID 能否作为 thumb_media_id；若不行，提供 ≤64KB JPG 封面用于 type=thumb。",
+      "抖音/快手：作者扫码登录，确认当前版本是否有草稿按钮；没有按钮时只导出发布包。",
+      "YouTube：提供 Google Desktop OAuth Client，确认频道与 private 可见性。"
+    ],
+    "steps": [
+      "按 docs/platform-capability-audit-bilibili-wechat.md 第 4.3 节逐项执行 B-01～B-05、W-01～W-04、D-01～D-02、K-01～K-02、Y-01。",
+      "每一步记录页面提示、接口返回码、草稿 ID/素材 ID、重开核对结果；不点发布、群发、提交审核。",
+      "出现登录验证、IP 白名单、权限 48001、内容审核或结果不确定时立即停止，保留本地稿件与已知 ID。"
+    ]
+  }
+}

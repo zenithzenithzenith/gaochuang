@@ -112,7 +112,7 @@ function readLlmDraft(platform: PlatformId, payload: Record<string, unknown>, ba
       : platform === 'douyin' ? 30
       : platform === 'youtube' ? 100
       : platform === 'bilibili' ? 80
-      : platform === 'wechat-mp' ? 64
+      : platform === 'wechat-mp' ? 32
       : null;
   const title = titleMax ? Array.from(rawTitle).slice(0, titleMax).join('').trim() : rawTitle;
   const maxTopics =
@@ -158,7 +158,7 @@ function buildUserPrompt(input: CreatorModelPlatformInput, withImages: boolean):
               : input.platformId === 'bilibili'
                 ? { title: 'string (<=80 chars, single line)', body: 'string (video intro/简介, plain text)', topics: ['string (3-10 tags)'] }
                 : input.platformId === 'wechat-mp'
-                  ? { title: 'string (<=64 chars, article title)', body: 'string (article body as HTML, images referenced inline)', topics: ['string (3-8 摘要/关键词)'] }
+                  ? { title: 'string (<=32 chars, article title)', body: 'string (article body as HTML, images referenced inline)', topics: ['string (3-8 摘要/关键词)'] }
                   : { title: 'string (concise video title)', body: 'string (concise video description, combined with title & <=3 tags <=1000 chars)', topics: ['string (1-3)'] };
 
   return JSON.stringify(

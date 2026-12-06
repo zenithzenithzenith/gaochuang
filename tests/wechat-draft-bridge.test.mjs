@@ -194,6 +194,24 @@ test('服务：回读失败时保留 mediaId 并标记待核对', async (t) => {
   assert.ok(res.body.contentHtml.length > 0, '应回退为本次生成的正文');
 });
 
+test('服务：回读字段不一致时保留 mediaId，并指出标题/正文/封面哪项不符', async (t) => {
+  const fake = await startFakeWechatApi({ readbackMismatch: true });
+  const bridge = await startBridge(fake.apiBase);
+  t.after(async () => {
+    await bridge.close();
+    await fake.close();
+  });
+
+  const res = await postJson(bridge.baseUrl, '/drafts/save', ARTICLE);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+  assert.equal(res.body.pendingVerification, true);
+  assert.ok(res.body.mediaId);
+  assert.match(res.body.warning, /标题/);
+  assert.match(res.body.warning, /正文/);
+  assert.match(res.body.warning, /封面素材 ID/);
+});
+
 test('服务：权限/白名单错误映射为固定错误码，且响应不含凭据或原始 errmsg', async (t) => {
   const denied = await startFakeWechatApi({ draftErrcode: '48001' });
   const deniedBridge = await startBridge(denied.apiBase);

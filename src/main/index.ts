@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import {
@@ -53,7 +53,9 @@ import type {
   WechatMpAuthStatusView,
   WechatMpConfigInput,
   WechatMpDeliveryStatus,
+  WechatMpBridgeErrcode,
   WechatMpSaveDraftRequest,
+  WechatMpStage,
   WorkspacePlatformCard,
   YouTubeOAuthConfigInput
 } from '../shared/types';
@@ -61,7 +63,6 @@ import {
   createDefaultWebVideoStatus,
   createDefaultWechatMpStatus,
   createDefaultYouTubeStatus,
-  draftToWechatMpArticle,
   isPlatformId,
   isVideoPlatformId,
   KNOWN_PLATFORM_IDS,
@@ -148,9 +149,10 @@ import {
 import { exportVideoPublishBundle } from './adapters/video-export';
 import { YouTubeDesktopService } from './services/youtube-service';
 import {
-  createWechatDraftClient,
-  type WechatDraftClient
-} from './services/wechat-mp-service';
+  createWechatDraftBridgeManager,
+  type WechatDraftBridgeManager
+} from './services/wechat-draft-bridge-config';
+import type { WechatDraftImage, WechatDraftSaveInput } from './services/wechat-draft-client';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -1918,7 +1920,7 @@ function destroyPlatformView(platform: PlatformId): void {
 function registerIpcHandlers(
   modelHost: ModelHost,
   youtubeService: YouTubeDesktopService,
-  wechatClient: WechatDraftClient
+  wechatBridge: WechatDraftBridgeManager
 ): void {
   ipcMain.handle('app:get-bootstrap-info', (): BootstrapInfo => {
     const contentBounds = mainWindow ? mainWindow.getContentBounds() : { x: 0, y: 0, width: 1500, height: 920 };
@@ -2882,9 +2884,122 @@ function registerIpcHandlers(
     });
   });
 
-  // WeChat MP (公众号) draft API + safe credential storage — NEVER any plaintext secret / access_token across IPC or disk.
+  // WeChat MP (公众号) draft bridge — desktop never holds AppID/AppSecret or access_token.
+  function wechatImageMime(filePath: string): string | null {
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+    if (ext === '.png') return 'image/png';
+    if (ext === '.gif') return 'image/gif';
+    if (ext === '.bmp') return 'image/bmp';
+    return null;
+  }
+
+  function wechatBridgeErrorCode(
+    code: string
+  ): 'local_no_config' | 'local_no_bridge' | 'local_network_error' | 'local_timeout' | WechatMpBridgeErrcode {
+    if (code === 'INVALID_CONFIG' || code === 'INSECURE_ENDPOINT') return 'local_no_config';
+    if (code === 'TIMEOUT') return 'local_timeout';
+    if (code === 'NETWORK_ERROR') return 'local_network_error';
+    const bridgeCodes: readonly WechatMpBridgeErrcode[] = [
+      'WECHAT_PERMISSION_DENIED',
+      'WECHAT_IP_NOT_ALLOWED',
+      'WECHAT_TIMEOUT',
+      'WECHAT_API_ERROR',
+      'TITLE_TOO_LONG',
+      'COVER_MISSING',
+      'IMAGE_MISSING',
+      'IMAGE_INVALID',
+      'UNSUPPORTED_IMAGE_TYPE',
+      'CONTENT_TOO_LONG',
+      'CONTENT_TOO_LARGE',
+      'UNAUTHORIZED'
+    ];
+    return bridgeCodes.includes(code as WechatMpBridgeErrcode)
+      ? (code as WechatMpBridgeErrcode)
+      : 'local_no_bridge';
+  }
+
+  function wechatContentHash(html: string): string {
+    return createHash('sha256').update(String(html ?? ''), 'utf8').digest('hex');
+  }
+
+  function buildWechatDraftBridgeInput(
+    project: ProjectDocument,
+    req: WechatMpSaveDraftRequest
+  ): WechatDraftSaveInput {
+    const title = String(req.title ?? '').trim();
+    if (!title) throw new Error('公众号草稿缺少标题');
+    const body = typeof req.body === 'string' ? req.body : '';
+    const images = project.material.images ?? [];
+    const byId = new Map(images.map((asset) => [asset.id, asset]));
+
+    const cover = byId.get(req.coverAssetId);
+    if (!cover) throw new Error('封面素材不存在或已被移除，请重新选择封面图');
+
+    const referenced = new Set<string>();
+    const inlineRefs = new Set<string>();
+    for (const match of body.matchAll(/!\[[^\]]*\]\(image:([^)\s]+)\)/g)) {
+      inlineRefs.add(match[1]);
+      referenced.add(match[1]);
+    }
+    for (const id of Array.isArray(req.bodyImageIds) ? req.bodyImageIds : []) {
+      if (typeof id === 'string' && id.trim()) referenced.add(id.trim());
+    }
+
+    const baseDir = project.status.localFilePath
+      ? path.dirname(project.status.localFilePath)
+      : process.cwd();
+    const bridgeImages = new Map<string, WechatDraftImage>();
+    const appendToBody: string[] = [];
+
+    const addAsset = (id: string, role: 'body' | 'cover') => {
+      if (bridgeImages.has(id)) return;
+      const asset = byId.get(id);
+      if (!asset) {
+        throw new Error(`${role === 'cover' ? '封面' : '正文'}图片素材不存在：${id}`);
+      }
+      const absPath = path.isAbsolute(asset.path) ? asset.path : path.resolve(baseDir, asset.path);
+      const mime = wechatImageMime(absPath);
+      if (!mime) throw new Error(`图片格式不受支持（仅 jpg/png/gif/bmp）：${asset.name}`);
+      let buffer: Buffer;
+      try {
+        buffer = fs.readFileSync(absPath);
+      } catch {
+        throw new Error(`无法读取图片文件：${asset.name}`);
+      }
+      if (buffer.byteLength === 0) throw new Error(`图片文件为空：${asset.name}`);
+      bridgeImages.set(id, { id, mime, dataBase64: buffer.toString('base64') });
+      if (role === 'body' && !inlineRefs.has(id)) {
+        const alt = String(asset.name ?? '正文图片').replace(/[[\]]/g, '').slice(0, 60);
+        appendToBody.push(`![${alt}](image:${id})`);
+      }
+    };
+
+    addAsset(cover.id, 'cover');
+    for (const id of referenced) addAsset(id, 'body');
+
+    const markdown = appendToBody.length > 0 ? `${body}\n\n${appendToBody.join('\n\n')}` : body;
+    return {
+      ...(typeof req.mediaId === 'string' && req.mediaId.trim() ? { mediaId: req.mediaId.trim() } : {}),
+      title,
+      markdown,
+      coverImageId: cover.id,
+      images: [...bridgeImages.values()]
+    };
+  }
+
+  function persistWechatStatus(project: ProjectDocument, status: WechatMpDeliveryStatus): void {
+    const nextProj: ProjectDocument = {
+      ...project,
+      status: { ...project.status, wechatMp: status }
+    };
+    const saved = store.saveProject(nextProj);
+    currentProject = saved.ok ? saved.project : nextProj;
+    broadcastToUiViews('project:updated', currentProject);
+  }
+
   ipcMain.handle('wechat-mp:get-auth-status', async (): Promise<WechatMpAuthStatusView> => {
-    return wechatClient.getConfigStatus();
+    return wechatBridge.getStatus();
   });
 
   ipcMain.handle(
@@ -2894,11 +3009,11 @@ function registerIpcHandlers(
       input: WechatMpConfigInput
     ): Promise<{ ok: boolean; status: WechatMpAuthStatusView; error?: string }> => {
       try {
-        const status = await wechatClient.saveConfig(input);
+        const status = await wechatBridge.saveConfig(input);
         broadcastToUiViews('wechat-mp:auth-changed', status);
         return { ok: true, status };
       } catch (err) {
-        const status = await wechatClient.getConfigStatus();
+        const status = await wechatBridge.getStatus();
         broadcastToUiViews('wechat-mp:auth-changed', status);
         return { ok: false, status, error: err instanceof Error ? err.message : String(err) };
       }
@@ -2908,59 +3023,199 @@ function registerIpcHandlers(
   ipcMain.handle(
     'wechat-mp:disconnect',
     async (): Promise<{ ok: boolean; status: WechatMpAuthStatusView }> => {
-      const status = await wechatClient.disconnect();
+      const status = await wechatBridge.disconnect();
       broadcastToUiViews('wechat-mp:auth-changed', status);
       return { ok: true, status };
     }
   );
 
   ipcMain.handle('wechat-mp:save-draft', async (_event, req: WechatMpSaveDraftRequest) => {
-    const result = await wechatClient.saveDraft({ article: req.article });
     const curProj = ensureProjectLoaded();
     const prev = curProj.status.wechatMp ?? createDefaultWechatMpStatus();
+    const knownMediaId = (typeof req.mediaId === 'string' && req.mediaId.trim()) || prev.mediaId || undefined;
+
+    let bridgeInput: WechatDraftSaveInput;
+    try {
+      bridgeInput = buildWechatDraftBridgeInput(
+        curProj,
+        knownMediaId ? { ...req, mediaId: knownMediaId } : req
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const nextStatus: WechatMpDeliveryStatus = {
+        ...prev,
+        stage: 'failed',
+        mediaId: knownMediaId ?? prev.mediaId,
+        lastError: message,
+        lastSummary: `${message}；本地稿件已保留。`,
+        pendingVerification: Boolean(knownMediaId ?? prev.mediaId)
+      };
+      persistWechatStatus(curProj, nextStatus);
+      return {
+        stage: 'failed',
+        mediaId: nextStatus.mediaId ?? undefined,
+        coverMediaId: nextStatus.coverMediaId ?? undefined,
+        message: nextStatus.lastSummary,
+        pendingVerification: nextStatus.pendingVerification,
+        errcode: 'local_missing_asset' as const
+      };
+    }
+
+    let result: Awaited<ReturnType<WechatDraftBridgeManager['saveDraft']>>;
+    try {
+      result = await wechatBridge.saveDraft(bridgeInput);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const nextStatus: WechatMpDeliveryStatus = {
+        ...prev,
+        stage: 'failed',
+        mediaId: knownMediaId ?? prev.mediaId,
+        lastError: message,
+        lastSummary: `${message}；本地稿件已保留，未触发发布。`,
+        pendingVerification: Boolean(knownMediaId ?? prev.mediaId)
+      };
+      persistWechatStatus(curProj, nextStatus);
+      return {
+        stage: 'failed',
+        mediaId: nextStatus.mediaId ?? undefined,
+        coverMediaId: nextStatus.coverMediaId ?? undefined,
+        message: nextStatus.lastSummary,
+        pendingVerification: nextStatus.pendingVerification,
+        errcode: 'local_no_config' as const
+      };
+    }
+
+    if (result.ok) {
+      const verified = result.pendingVerification !== true;
+      const nextStatus: WechatMpDeliveryStatus = {
+        ...prev,
+        stage: verified ? 'saved_verified' : 'saved_pending_verify',
+        mediaId: result.mediaId,
+        coverMediaId: result.thumbMediaId || prev.coverMediaId,
+        titleSnapshot: result.title || bridgeInput.title,
+        contentHash: verified ? wechatContentHash(result.contentHtml) : prev.contentHash,
+        lastSavedAt: new Date().toISOString(),
+        lastVerifiedAt: verified ? new Date().toISOString() : prev.lastVerifiedAt,
+        lastError: verified ? prev.lastError : result.warning || '回读内容与提交内容不一致，待人工核对。',
+        lastSummary: verified
+          ? `已存入公众号草稿箱并读回核对：草稿 ID ${result.mediaId}，封面素材 ID ${result.thumbMediaId || '未回传'}。`
+          : result.warning || `草稿已保存（ID ${result.mediaId}），但回读未通过，请到公众号草稿箱核对。`,
+        pendingVerification: !verified
+      };
+      persistWechatStatus(curProj, nextStatus);
+      return {
+        stage: nextStatus.stage,
+        mediaId: nextStatus.mediaId ?? undefined,
+        coverMediaId: nextStatus.coverMediaId ?? undefined,
+        article: { title: nextStatus.titleSnapshot, content: result.contentHtml },
+        message: nextStatus.lastSummary,
+        pendingVerification: nextStatus.pendingVerification,
+        ...(result.warning ? { warning: result.warning } : {})
+      };
+    }
+
+    const mediaId = result.mediaId ?? knownMediaId ?? prev.mediaId ?? null;
+    const pending = Boolean(mediaId);
+    const stage: WechatMpStage = pending ? 'saved_pending_verify' : 'failed';
+    const message = result.guidance || result.error.message;
     const nextStatus: WechatMpDeliveryStatus = {
       ...prev,
-      stage: result.stage,
-      mediaId: result.mediaId ?? prev.mediaId,
-      titleSnapshot: req.article?.title || prev.titleSnapshot,
-      lastSavedAt: result.mediaId ? new Date().toISOString() : prev.lastSavedAt,
-      lastError: result.stage === 'failed' || result.stage === 'permission_missing' ? result.message : prev.lastError,
-      lastSummary: result.message
+      stage,
+      mediaId,
+      lastError: message,
+      lastSummary: pending
+        ? `${message} 已知草稿 ID ${mediaId}，请先在公众号草稿箱核对，不要重复新建。`
+        : `${message} 本地稿件已保留，未触发发布。`,
+      pendingVerification: pending
     };
-    const nextProj: ProjectDocument = {
-      ...curProj,
-      status: { ...curProj.status, wechatMp: nextStatus }
+    persistWechatStatus(curProj, nextStatus);
+    return {
+      stage,
+      mediaId: mediaId ?? undefined,
+      coverMediaId: nextStatus.coverMediaId ?? undefined,
+      message: nextStatus.lastSummary,
+      pendingVerification: pending,
+      errcode: wechatBridgeErrorCode(result.error.code)
     };
-    const saved = store.saveProject(nextProj);
-    currentProject = saved.ok ? saved.project : nextProj;
-    broadcastToUiViews('project:updated', currentProject);
-    const { raw: _raw, ...resp } = result;
-    return resp;
   });
 
   ipcMain.handle('wechat-mp:get-draft', async (_event, mediaId: string) => {
-    const result = await wechatClient.getDraft(mediaId);
+    const trimmed = typeof mediaId === 'string' ? mediaId.trim() : '';
     const curProj = ensureProjectLoaded();
     const prev = curProj.status.wechatMp ?? createDefaultWechatMpStatus();
-    const verified = result.stage === 'saved_verified';
+
+    if (!trimmed) {
+      const message = '缺少草稿 ID，无法读回核对。';
+      persistWechatStatus(curProj, {
+        ...prev,
+        stage: prev.mediaId ? 'saved_pending_verify' : 'failed',
+        lastError: message,
+        lastSummary: message,
+        pendingVerification: Boolean(prev.mediaId)
+      });
+      return {
+        stage: prev.mediaId ? 'saved_pending_verify' : 'failed',
+        mediaId: prev.mediaId ?? undefined,
+        coverMediaId: prev.coverMediaId ?? undefined,
+        message,
+        pendingVerification: Boolean(prev.mediaId),
+        errcode: 'local_no_config' as const
+      };
+    }
+
+    const result = await wechatBridge.getDraft(trimmed);
+    if (!result.ok) {
+      const pending = Boolean(prev.mediaId || trimmed);
+      const message = result.error.message;
+      persistWechatStatus(curProj, {
+        ...prev,
+        stage: pending ? 'saved_pending_verify' : 'failed',
+        mediaId: prev.mediaId || trimmed,
+        lastError: message,
+        lastSummary: `${message} 已知草稿 ID ${prev.mediaId || trimmed}，请到公众号草稿箱核对。`,
+        pendingVerification: pending
+      });
+      return {
+        stage: pending ? 'saved_pending_verify' : 'failed',
+        mediaId: prev.mediaId || trimmed,
+        coverMediaId: prev.coverMediaId ?? undefined,
+        message: `${message} 已知草稿 ID ${prev.mediaId || trimmed}，请到公众号草稿箱核对。`,
+        pendingVerification: pending,
+        errcode: wechatBridgeErrorCode(result.error.code)
+      };
+    }
+
+    const readbackHash = wechatContentHash(result.contentHtml);
+    const mismatches: string[] = [];
+    if (result.mediaId !== trimmed) mismatches.push('草稿 ID');
+    if (prev.titleSnapshot && result.title !== prev.titleSnapshot) mismatches.push('标题');
+    if (prev.contentHash && readbackHash !== prev.contentHash) mismatches.push('正文');
+    if (prev.coverMediaId && result.thumbMediaId !== prev.coverMediaId) mismatches.push('封面素材 ID');
+    const verified = mismatches.length === 0;
+
     const nextStatus: WechatMpDeliveryStatus = {
       ...prev,
-      stage: result.stage,
-      mediaId: mediaId || prev.mediaId,
-      titleSnapshot: result.article?.title || prev.titleSnapshot,
+      stage: verified ? 'saved_verified' : 'saved_pending_verify',
+      mediaId: trimmed,
+      coverMediaId: result.thumbMediaId || prev.coverMediaId,
+      titleSnapshot: result.title || prev.titleSnapshot,
+      contentHash: verified ? readbackHash : prev.contentHash,
       lastVerifiedAt: verified ? new Date().toISOString() : prev.lastVerifiedAt,
-      lastError: result.stage === 'failed' || result.stage === 'permission_missing' ? result.message : prev.lastError,
-      lastSummary: result.message
+      lastError: verified ? prev.lastError : `回读不一致：${mismatches.join('、')}`,
+      lastSummary: verified
+        ? `读回核对通过：草稿 ID ${trimmed}，标题、正文与封面素材 ID 均一致。`
+        : `草稿 ${trimmed} 已读回，但${mismatches.join('、')}与预期不一致；请到公众号草稿箱人工核对。`,
+      pendingVerification: !verified
     };
-    const nextProj: ProjectDocument = {
-      ...curProj,
-      status: { ...curProj.status, wechatMp: nextStatus }
+    persistWechatStatus(curProj, nextStatus);
+    return {
+      stage: nextStatus.stage,
+      mediaId: trimmed,
+      coverMediaId: nextStatus.coverMediaId ?? undefined,
+      article: { title: result.title, content: result.contentHtml },
+      message: nextStatus.lastSummary,
+      pendingVerification: nextStatus.pendingVerification
     };
-    const saved = store.saveProject(nextProj);
-    currentProject = saved.ok ? saved.project : nextProj;
-    broadcastToUiViews('project:updated', currentProject);
-    const { raw: _raw, ...resp } = result;
-    return resp;
   });
 
   ipcMain.handle('wechat-mp:open-official-page', async () => {
@@ -3497,7 +3752,7 @@ app.whenReady().then(async () => {
     openExternal: (url) => shell.openExternal(url),
     onAuthChanged: (status) => broadcastToUiViews('youtube:auth-changed', status)
   });
-  const wechatClient = createWechatDraftClient({
+  const wechatBridge = createWechatDraftBridgeManager({
     storageDir: options.workspaceStoreDir,
     cipher: safeStorage ? createSafeStorageCipher(safeStorage) : null,
     fetchImpl: (url, init) => modelSession.fetch(url, init)
@@ -3525,7 +3780,7 @@ app.whenReady().then(async () => {
       return { availableImageIds: input.availableImageIds, selectedImageIds, images };
     })
   );
-  registerIpcHandlers(modelHost, youtubeService, wechatClient);
+  registerIpcHandlers(modelHost, youtubeService, wechatBridge);
   createMainWindow();
 });
 

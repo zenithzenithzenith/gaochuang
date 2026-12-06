@@ -396,12 +396,15 @@ function sanitizeWechatMpStatus(raw: unknown): WechatMpDeliveryStatus {
         ? (stageRaw as WechatMpDeliveryStatus['stage'])
         : 'idle',
     mediaId: typeof raw.mediaId === 'string' ? raw.mediaId : null,
+    coverMediaId: typeof raw.coverMediaId === 'string' ? raw.coverMediaId : null,
     titleSnapshot: typeof raw.titleSnapshot === 'string' ? raw.titleSnapshot : '',
+    contentHash: typeof raw.contentHash === 'string' ? raw.contentHash : null,
     lastSavedAt: typeof raw.lastSavedAt === 'string' ? raw.lastSavedAt : null,
     lastVerifiedAt: typeof raw.lastVerifiedAt === 'string' ? raw.lastVerifiedAt : null,
     lastExportDir: typeof raw.lastExportDir === 'string' ? raw.lastExportDir : null,
     lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
     lastSummary: typeof raw.lastSummary === 'string' ? raw.lastSummary : '',
+    pendingVerification: raw.pendingVerification === true,
     permissionEvidence: 'unverified'
   };
 }
