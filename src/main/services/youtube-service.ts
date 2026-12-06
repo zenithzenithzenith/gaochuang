@@ -13,6 +13,7 @@ import type {
 import {
   createDefaultYouTubeStatus,
   validateYouTubeDraft,
+  type YouTubeVisibility,
   YOUTUBE_LIMITS,
   YOUTUBE_STUDIO_URL
 } from '../../shared/video-adapters';
@@ -797,7 +798,7 @@ export class YouTubeDesktopService {
     }
   }
 
-  private async verifyVideoPrivacy(videoId: string, accessToken: string): Promise<'private' | string | null> {
+  private async verifyVideoPrivacy(videoId: string, accessToken: string): Promise<YouTubeVisibility | null> {
     try {
       const res = await this.fetchImpl(
         `${YOUTUBE_API_BASE}/videos?part=status&id=${encodeURIComponent(videoId)}`,
@@ -811,7 +812,8 @@ export class YouTubeDesktopService {
       const data = (await res.json().catch(() => ({}))) as {
         items?: Array<{ id?: string; status?: { privacyStatus?: string } }>;
       };
-      return data.items?.[0]?.status?.privacyStatus ?? null;
+      const observed = data.items?.find((item) => item.id === videoId)?.status?.privacyStatus;
+      return observed === 'private' || observed === 'public' || observed === 'unlisted' ? observed : null;
     } catch {
       return null;
     }
@@ -903,31 +905,30 @@ export class YouTubeDesktopService {
       };
     }
 
-    let accessToken: string;
-    try {
-      accessToken = await this.getValidAccessToken();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { ok: false, status: 'auth_required', message: msg, error: msg };
-    }
-
     this.uploadInProgress = true;
-    this.emitAuthChanged();
-
-    const baseStatus: YouTubeDeliveryStatus = {
-      ...createDefaultYouTubeStatus(),
-      stage: 'uploading_video',
-      channelId: this.meta.channelId,
-      channelTitle: this.meta.channelTitle,
-      privacyStatus: 'private',
-      lastSummary: '正在私密上传视频至 YouTube…'
-    };
-    await params.onStatusUpdate?.(baseStatus);
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort('upload_timeout'), this.uploadTimeoutMs);
-
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      this.emitAuthChanged();
+      let accessToken: string;
+      try {
+        accessToken = await this.getValidAccessToken();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { ok: false, status: 'auth_required', message: msg, error: msg };
+      }
+
+      const baseStatus: YouTubeDeliveryStatus = {
+        ...createDefaultYouTubeStatus(),
+        stage: 'uploading_video',
+        channelId: this.meta.channelId,
+        channelTitle: this.meta.channelTitle,
+        lastSummary: '正在私密上传视频至 YouTube…'
+      };
+      await params.onStatusUpdate?.(baseStatus);
+
+      const controller = new AbortController();
+      timer = setTimeout(() => controller.abort('upload_timeout'), this.uploadTimeoutMs);
+
       // Main process ALWAYS locks privacyStatus to 'private'
       let uploadRes: YouTubeSdkUploadResult;
       try {
@@ -994,98 +995,66 @@ export class YouTubeDesktopService {
         };
       }
 
-      // Step 2: Immediately verify privacyStatus === 'private' and persist videoId BEFORE touching optional cover!
       const videoId = uploadRes.videoId;
       const studioUrl = buildYouTubeStudioVideoUrl(videoId);
-      const observedPrivacy = await this.verifyVideoPrivacy(videoId, accessToken);
-      const privacyVerified = observedPrivacy === 'private';
-      const uploadedAt = formatLocalTimestamp();
-
-      const recordedStatus: YouTubeDeliveryStatus = {
+      const receipt = {
         ...baseStatus,
-        stage: params.media.coverPath ? 'uploading_thumbnail' : 'uploaded_private',
+        stage: 'uploaded_visibility_unverified' as const,
         videoId,
-        privacyStatus: 'private',
-        privacyVerified,
         studioUrl,
-        uploadedAt,
-        thumbnailApplied: false,
-        thumbnailError: null,
-        lastError: null,
-        lastSummary: privacyVerified
-          ? `已私密上传（视频 ID：${videoId}，可见性已核实为私密）。`
-          : `视频已上传（视频 ID：${videoId}，请求为私密，建议在 YouTube Studio 复核可见性）。`
+        uploadedAt: formatLocalTimestamp(),
+        lastSummary: `已取得视频 ID（${videoId}），正在核对可见性。`
       };
-      await params.onStatusUpdate?.(recordedStatus);
-
-      // Step 3: Optional custom cover upload (failure ONLY affects cover, NEVER clears or re-uploads video)
-      if (params.media.coverPath) {
-        const thumbRes = await this.uploadThumbnailOnly(videoId, params.media.coverPath, accessToken);
-        if (!thumbRes.ok) {
-          const coverFailMsg = `视频已私密上传（ID：${videoId}），但封面上传失败：${thumbRes.error || '未知错误'}。可点击「仅重试封面」，不会重复上传视频。`;
-          await params.onStatusUpdate?.({
-            ...recordedStatus,
-            stage: 'uploaded_cover_failed',
-            thumbnailApplied: false,
-            thumbnailError: thumbRes.error || '封面上传失败',
-            lastSummary: coverFailMsg
-          });
-          return {
-            ok: true,
-            status: 'uploaded_cover_failed',
-            videoId,
-            privacyStatus: 'private',
-            privacyVerified,
-            studioUrl,
-            channelId: this.meta.channelId,
-            channelTitle: this.meta.channelTitle,
-            thumbnailApplied: false,
-            thumbnailError: thumbRes.error,
-            message: coverFailMsg
-          };
-        }
-
-        const doneWithCoverMsg = privacyVerified
-          ? `已私密上传（视频 ID：${videoId}，已确认私密并应用封面）。`
-          : `视频与封面已上传（视频 ID：${videoId}，请求为私密，请在 YouTube Studio 确认）。`;
-        await params.onStatusUpdate?.({
-          ...recordedStatus,
-          stage: 'uploaded_private',
-          thumbnailApplied: true,
-          thumbnailError: null,
-          lastSummary: doneWithCoverMsg
-        });
-        return {
-          ok: true,
-          status: 'uploaded_private',
-          videoId,
-          privacyStatus: 'private',
-          privacyVerified,
-          studioUrl,
-          channelId: this.meta.channelId,
-          channelTitle: this.meta.channelTitle,
-          thumbnailApplied: true,
-          message: doneWithCoverMsg
-        };
-      }
-
-      return {
-        ok: true,
-        status: 'uploaded_private',
-        videoId,
-        privacyStatus: 'private',
-        privacyVerified,
-        studioUrl,
-        channelId: this.meta.channelId,
-        channelTitle: this.meta.channelTitle,
-        thumbnailApplied: false,
-        message: recordedStatus.lastSummary
-      };
+      await params.onStatusUpdate?.(receipt);
+      return await this.finishUploadReceipt(receipt, accessToken, params.media.coverPath, params.onStatusUpdate);
     } finally {
       clearTimeout(timer);
       this.uploadInProgress = false;
       this.emitAuthChanged();
     }
+  }
+
+  private async finishUploadReceipt(
+    receipt: YouTubeDeliveryStatus & { videoId: string; studioUrl: string },
+    accessToken: string,
+    coverPath: string | null,
+    onStatusUpdate: ((next: YouTubeDeliveryStatus) => Promise<void> | void) | undefined
+  ): Promise<YouTubeUploadResponse> {
+    const { videoId, studioUrl, channelId, channelTitle } = receipt;
+    const privacyStatus = await this.verifyVideoPrivacy(videoId, accessToken);
+    const privacyVerified = privacyStatus === 'private';
+    const confirmed = { ...receipt, privacyStatus, privacyVerified };
+    const result = { ok: true, videoId, studioUrl, channelId, channelTitle, privacyStatus, privacyVerified };
+
+    if (!privacyVerified) {
+      const stage = 'uploaded_visibility_unverified';
+      const message = privacyStatus
+        ? `视频已上传（ID：${videoId}），平台返回的可见性为 ${privacyStatus}。请在 YouTube Studio 检查。`
+        : `视频已上传（ID：${videoId}），私密状态尚未核实。请在 YouTube Studio 检查。`;
+      await onStatusUpdate?.({ ...confirmed, stage, lastSummary: message });
+      return { ...result, status: stage, message };
+    }
+
+    let thumbnailApplied = receipt.thumbnailApplied;
+    let thumbnailError: string | null = null;
+    if (coverPath) {
+      await onStatusUpdate?.({
+        ...confirmed,
+        stage: 'uploading_thumbnail',
+        thumbnailError: null,
+        lastSummary: `正在为已上传视频（${videoId}）应用封面…`
+      });
+      const thumbRes = await this.uploadThumbnailOnly(videoId, coverPath, accessToken);
+      thumbnailApplied = thumbRes.ok;
+      thumbnailError = thumbRes.ok ? null : thumbRes.error || '封面上传失败';
+    }
+
+    const stage = thumbnailError ? 'uploaded_cover_failed' : 'uploaded_private';
+    const message = thumbnailError
+      ? `已私密上传（ID：${videoId}），封面上传失败：${thumbnailError}。可以仅重试封面。`
+      : `已私密上传（ID：${videoId}${thumbnailApplied ? '，已应用封面' : ''}）。`;
+    await onStatusUpdate?.({ ...confirmed, stage, thumbnailApplied, thumbnailError, lastSummary: message });
+    return { ...result, status: stage, thumbnailApplied, thumbnailError: thumbnailError ?? undefined, message };
   }
 
   /**
@@ -1123,66 +1092,23 @@ export class YouTubeDesktopService {
       };
     }
 
-    let accessToken: string;
-    try {
-      accessToken = await this.getValidAccessToken();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { ok: false, status: 'auth_required', message: msg, error: msg };
-    }
-
     this.uploadInProgress = true;
-    this.emitAuthChanged();
     try {
-      await params.onStatusUpdate?.({
-        ...params.currentStatus,
-        stage: 'uploading_thumbnail',
-        thumbnailError: null,
-        lastSummary: `正在为已上传视频（${videoId}）重试封面…`
-      });
-
-      const thumbRes = await this.uploadThumbnailOnly(videoId, params.coverPath, accessToken);
-      const studioUrl = params.currentStatus.studioUrl || buildYouTubeStudioVideoUrl(videoId);
-      if (!thumbRes.ok) {
-        const msg = `封面重试失败：${thumbRes.error || '未知错误'}（原私密视频 ${videoId} 不受影响）。`;
-        await params.onStatusUpdate?.({
-          ...params.currentStatus,
-          stage: 'uploaded_cover_failed',
-          thumbnailApplied: false,
-          thumbnailError: thumbRes.error || '封面上传失败',
-          lastSummary: msg
-        });
-        return {
-          ok: false,
-          status: 'uploaded_cover_failed',
-          videoId,
-          privacyStatus: 'private',
-          privacyVerified: params.currentStatus.privacyVerified,
-          studioUrl,
-          thumbnailApplied: false,
-          thumbnailError: thumbRes.error,
-          message: msg
-        };
+      this.emitAuthChanged();
+      let accessToken: string;
+      try {
+        accessToken = await this.getValidAccessToken();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { ok: false, status: 'auth_required', message: msg, error: msg };
       }
-
-      const okMsg = `封面重试成功！视频 ${videoId} 已私密上传并应用封面。`;
-      await params.onStatusUpdate?.({
+      const receipt = {
         ...params.currentStatus,
-        stage: 'uploaded_private',
-        thumbnailApplied: true,
-        thumbnailError: null,
-        lastSummary: okMsg
-      });
-      return {
-        ok: true,
-        status: 'uploaded_private',
         videoId,
-        privacyStatus: 'private',
-        privacyVerified: params.currentStatus.privacyVerified,
-        studioUrl,
-        thumbnailApplied: true,
-        message: okMsg
+        studioUrl: buildYouTubeStudioVideoUrl(videoId)
       };
+      const result = await this.finishUploadReceipt(receipt, accessToken, params.coverPath, params.onStatusUpdate);
+      return { ...result, ok: result.status === 'uploaded_private' };
     } finally {
       this.uploadInProgress = false;
       this.emitAuthChanged();

@@ -223,6 +223,7 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
 
   const isUploadedPrivate = ytStatus.stage === 'uploaded_private' && Boolean(ytStatus.videoId);
   const isCoverFailed = ytStatus.stage === 'uploaded_cover_failed' && Boolean(ytStatus.videoId);
+  const isVisibilityUnverified = ytStatus.stage === 'uploaded_visibility_unverified';
   const isTimeoutUnknown = ytStatus.stage === 'unknown_timeout';
   const uploadBusy = busy === 'upload' || Boolean(authStatus?.uploadInProgress);
 
@@ -232,7 +233,9 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
       : '已上传（私密待复核）'
     : isCoverFailed
       ? '已私密上传 · 封面失败'
-      : isTimeoutUnknown
+      : isVisibilityUnverified
+        ? ytStatus.privacyStatus ? '可见性与私密不符' : '私密待核实'
+        : isTimeoutUnknown
         ? '上传超时 · 结果未知'
         : ytStatus.stage === 'uploading_video'
           ? '正在私密上传视频…'
@@ -242,7 +245,7 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
 
   const stageToneClass = isUploadedPrivate
     ? 'is-ok'
-    : isCoverFailed || isTimeoutUnknown
+    : isCoverFailed || isVisibilityUnverified || isTimeoutUnknown
       ? 'is-warn'
       : ytStatus.stage === 'failed'
         ? 'is-err'
@@ -476,7 +479,7 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
           )}
 
           {ytStatus.lastSummary && !isTimeoutUnknown && !isCoverFailed && (
-            <div className={`yt-inline-alert ${isUploadedPrivate ? 'is-ok' : 'is-muted'}`} role="status">
+            <div className={`yt-inline-alert ${isUploadedPrivate ? 'is-ok' : isVisibilityUnverified ? 'is-warn' : 'is-muted'}`} role="status">
               {ytStatus.lastSummary}
             </div>
           )}

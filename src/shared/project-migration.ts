@@ -34,12 +34,11 @@ export const MAX_PROJECT_REVISIONS = 25;
 
 const XHS_VERIFY_METHODS = new Set(['none', 'indexeddb-receipt', 'reopen-check', 'manual']);
 const CSDN_VERIFY_METHODS = new Set(['none', 'save-banner', 'reopen-check', 'manual']);
-const VIDEO_VERIFY_METHODS = new Set(['none', 'reopen-check', 'manual']);
 const WEB_VIDEO_STAGES = new Set([
   'idle',
   'filled_awaiting_confirm',
-  'draft_saved',
-  'draft_verified',
+  'draft_save_requested',
+  'draft_text_verified',
   'fallback_exported',
   'failed'
 ]);
@@ -47,6 +46,7 @@ const YOUTUBE_STAGES = new Set([
   'idle',
   'uploading_video',
   'uploading_thumbnail',
+  'uploaded_visibility_unverified',
   'uploaded_private',
   'uploaded_cover_failed',
   'unknown_timeout',
@@ -317,23 +317,23 @@ function sanitizeMaterial(
 function sanitizeWebVideoStatus(raw: unknown): WebVideoPlatformStatus {
   const fallback = createDefaultWebVideoStatus();
   if (!isPlainRecord(raw)) return fallback;
-  const stageRaw = raw.stage;
-  const verifyRaw = raw.draftVerifyMethod;
+  const legacySave = raw.stage === 'draft_saved' || raw.stage === 'draft_verified';
+  const stageRaw = legacySave ? 'draft_save_requested' : raw.stage;
+  const requestTime = raw.draftSaveRequestedAt ?? raw.draftSavedAt;
+  const textCheckTime = raw.draftTextVerifiedAt;
   return {
     stage:
       typeof stageRaw === 'string' && WEB_VIDEO_STAGES.has(stageRaw)
         ? (stageRaw as WebVideoPlatformStatus['stage'])
         : 'idle',
     filledAt: typeof raw.filledAt === 'string' ? raw.filledAt : null,
-    fillSummary: typeof raw.fillSummary === 'string' ? raw.fillSummary : '',
+    fillSummary: legacySave
+      ? '请从平台草稿箱重开并核对文案、视频和封面。'
+      : typeof raw.fillSummary === 'string' ? raw.fillSummary : '',
     filledFields: sanitizeStringArray(raw.filledFields, []),
     draftSupported: Boolean(raw.draftSupported),
-    draftSavedAt: typeof raw.draftSavedAt === 'string' ? raw.draftSavedAt : null,
-    draftVerifiedAt: typeof raw.draftVerifiedAt === 'string' ? raw.draftVerifiedAt : null,
-    draftVerifyMethod:
-      typeof verifyRaw === 'string' && VIDEO_VERIFY_METHODS.has(verifyRaw)
-        ? (verifyRaw as WebVideoPlatformStatus['draftVerifyMethod'])
-        : 'none',
+    draftSaveRequestedAt: typeof requestTime === 'string' ? requestTime : null,
+    draftTextVerifiedAt: typeof textCheckTime === 'string' ? textCheckTime : null,
     lastExportDir: typeof raw.lastExportDir === 'string' ? raw.lastExportDir : null,
     lastError: typeof raw.lastError === 'string' ? raw.lastError : null
   };
@@ -342,7 +342,13 @@ function sanitizeWebVideoStatus(raw: unknown): WebVideoPlatformStatus {
 function sanitizeYouTubeStatus(raw: unknown): YouTubeDeliveryStatus {
   const fallback = createDefaultYouTubeStatus();
   if (!isPlainRecord(raw)) return fallback;
-  const stageRaw = raw.stage;
+  const privacyVerified = raw.privacyVerified === true && raw.privacyStatus === 'private';
+  const privacyStatus = privacyVerified
+    ? 'private'
+    : raw.privacyStatus === 'public' || raw.privacyStatus === 'unlisted' ? raw.privacyStatus : null;
+  const unverifiedReceipt = typeof raw.videoId === 'string' && !privacyVerified &&
+    (raw.stage === 'uploaded_private' || raw.stage === 'uploaded_cover_failed' || raw.stage === 'uploading_thumbnail');
+  const stageRaw = unverifiedReceipt ? 'uploaded_visibility_unverified' : raw.stage;
   return {
     stage:
       typeof stageRaw === 'string' && YOUTUBE_STAGES.has(stageRaw)
@@ -351,14 +357,15 @@ function sanitizeYouTubeStatus(raw: unknown): YouTubeDeliveryStatus {
     channelId: typeof raw.channelId === 'string' ? raw.channelId : null,
     channelTitle: typeof raw.channelTitle === 'string' ? raw.channelTitle : null,
     videoId: typeof raw.videoId === 'string' ? raw.videoId : null,
-    privacyStatus: raw.privacyStatus === 'private' ? 'private' : null,
-    privacyVerified: Boolean(raw.privacyVerified),
+    privacyStatus,
+    privacyVerified,
     studioUrl: typeof raw.studioUrl === 'string' ? raw.studioUrl : null,
     uploadedAt: typeof raw.uploadedAt === 'string' ? raw.uploadedAt : null,
     thumbnailApplied: Boolean(raw.thumbnailApplied),
     thumbnailError: typeof raw.thumbnailError === 'string' ? raw.thumbnailError : null,
     lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
-    lastSummary: typeof raw.lastSummary === 'string' ? raw.lastSummary : ''
+    lastSummary: unverifiedReceipt ? '视频已上传，可见性待核实。请在 YouTube Studio 检查。'
+      : typeof raw.lastSummary === 'string' ? raw.lastSummary : ''
   };
 }
 

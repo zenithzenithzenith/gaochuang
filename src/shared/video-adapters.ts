@@ -290,8 +290,8 @@ export function decideFillOnlyClick(intent: string, elementText = ''): { allowed
 export type WebVideoDeliveryStage =
   | 'idle'
   | 'filled_awaiting_confirm'
-  | 'draft_saved'
-  | 'draft_verified'
+  | 'draft_save_requested'
+  | 'draft_text_verified'
   | 'fallback_exported'
   | 'failed';
 
@@ -302,9 +302,8 @@ export interface WebVideoPlatformStatus {
   filledFields: string[];
   /** 两家的草稿按钮仅在实际页面支持时为 true */
   draftSupported: boolean;
-  draftSavedAt: string | null;
-  draftVerifiedAt: string | null;
-  draftVerifyMethod: 'none' | 'reopen-check' | 'manual';
+  draftSaveRequestedAt: string | null;
+  draftTextVerifiedAt: string | null;
   lastExportDir: string | null;
   lastError: string | null;
 }
@@ -313,17 +312,20 @@ export type YouTubeUploadStage =
   | 'idle'
   | 'uploading_video'
   | 'uploading_thumbnail'
+  | 'uploaded_visibility_unverified'
   | 'uploaded_private'
   | 'uploaded_cover_failed'
   | 'unknown_timeout'
   | 'failed';
+
+export type YouTubeVisibility = 'private' | 'unlisted' | 'public';
 
 export interface YouTubeDeliveryStatus {
   stage: YouTubeUploadStage;
   channelId: string | null;
   channelTitle: string | null;
   videoId: string | null;
-  privacyStatus: 'private' | null;
+  privacyStatus: YouTubeVisibility | null;
   privacyVerified: boolean;
   studioUrl: string | null;
   uploadedAt: string | null;
@@ -340,9 +342,8 @@ export function createDefaultWebVideoStatus(): WebVideoPlatformStatus {
     fillSummary: '',
     filledFields: [],
     draftSupported: false,
-    draftSavedAt: null,
-    draftVerifiedAt: null,
-    draftVerifyMethod: 'none',
+    draftSaveRequestedAt: null,
+    draftTextVerifiedAt: null,
     lastExportDir: null,
     lastError: null
   };
@@ -404,6 +405,7 @@ export interface YouTubeUploadResponse {
   status:
     | 'uploaded_private'
     | 'uploaded_cover_failed'
+    | 'uploaded_visibility_unverified'
     | 'unknown_timeout'
     | 'upload_in_progress'
     | 'auth_required'
@@ -411,7 +413,7 @@ export interface YouTubeUploadResponse {
     | 'failed';
   message: string;
   videoId?: string;
-  privacyStatus?: 'private';
+  privacyStatus?: YouTubeVisibility | null;
   privacyVerified?: boolean;
   studioUrl?: string;
   channelId?: string | null;

@@ -2747,7 +2747,9 @@ function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDeskto
             ...curProj.status,
             [payload.platform]: {
               ...prev,
-              stage: prev.stage === 'draft_verified' ? 'draft_verified' : 'fallback_exported',
+              stage: prev.stage === 'draft_text_verified' || prev.stage === 'draft_save_requested'
+                ? prev.stage
+                : 'fallback_exported',
               lastExportDir: result.bundleDir
             }
           }

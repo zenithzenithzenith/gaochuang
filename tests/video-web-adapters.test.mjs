@@ -163,15 +163,23 @@ test('Douyin optional draft save and draftbox reopen verification (match and mis
 
   const saveRes = await saveDouyinDraft(page.wc, draft, videoMedia);
   assert.equal(saveRes.ok, true, saveRes.message);
-  assert.equal(saveRes.status, 'draft_saved');
+  assert.equal(saveRes.status, 'draft_save_requested');
+  assert.match(saveRes.message, /保存结果待核实/);
   assert.equal(page.state.draftClickCount, 1);
   assert.equal(page.state.publishClickCount, 0);
 
   // Reopen match
   const verifyOk = await verifyDouyinReopenedDraft(page.wc, draft, videoMedia);
   assert.equal(verifyOk.ok, true, verifyOk.message);
-  assert.equal(verifyOk.status, 'reopen_verified');
+  assert.equal(verifyOk.status, 'reopen_text_verified');
+  assert.match(verifyOk.message, /人工检查视频和封面/);
   assert.equal(page.state.publishClickCount, 0);
+
+  const originalDescription = page.state.descriptionValue;
+  page.state.descriptionValue += ' 这段文案在保存后被改动';
+  const modifiedDescription = await verifyDouyinReopenedDraft(page.wc, draft, videoMedia);
+  assert.equal(modifiedDescription.status, 'reopen_mismatch');
+  page.state.descriptionValue = originalDescription;
 
   // Reopen mismatch after page title drifted
   page.state.titleValue = '另一条被改掉的标题';
@@ -226,7 +234,8 @@ test('Kuaishou offline fill: merges title + description into single caption box,
   assert.equal(saveRes.ok, true, saveRes.message);
   const reopenOk = await verifyKuaishouReopenedDraft(page.wc, draft, videoMedia);
   assert.equal(reopenOk.ok, true, reopenOk.message);
-  assert.equal(reopenOk.status, 'reopen_verified');
+  assert.equal(reopenOk.status, 'reopen_text_verified');
+  assert.match(reopenOk.message, /人工检查视频和封面/);
   assert.equal(page.state.publishClickCount, 0);
 });
 

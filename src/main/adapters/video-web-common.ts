@@ -455,8 +455,8 @@ export async function saveWebVideoPlatformDraft(
   return {
     ok: true,
     platform,
-    status: 'draft_saved',
-    message: `已触发${name}「${snap.draftButtonLabel}」，请退出编辑页并从平台草稿箱重开后点击「核对重开页」验收文案与素材。`,
+    status: 'draft_save_requested',
+    message: `已点击${name}「${snap.draftButtonLabel}」，保存结果待核实。请从平台草稿箱重新打开目标草稿。`,
     details: {
       draftSupported: true,
       draftButtonLabel: snap.draftButtonLabel,
@@ -482,7 +482,7 @@ export async function verifyReopenedWebVideoDraft(
       manualSteps: fallbackManualSteps(platform)
     };
   }
-  if (snap.state === 'draftbox' || (!snap.hasDescriptionEditor && !snap.hasTitleInput)) {
+  if (snap.state !== 'editor_ready' || (!snap.hasDescriptionEditor && !snap.hasTitleInput)) {
     return {
       ok: false,
       platform,
@@ -495,19 +495,24 @@ export async function verifyReopenedWebVideoDraft(
   const mismatches: string[] = [];
   const actualTitle = normalizeInlineText(snap.titleValue);
   const actualDesc = normalizeInlineText(snap.descriptionText);
+  const pageWords = actualDesc.split(' ');
+  const allowedTrailingTags = new Set(expected.tags.map((tag) => `#${tag.replace(/^#+/, '').trim().toLowerCase()}`));
+  const expectedCaption = normalizeInlineText(expected.mergedCaption ?? expected.body);
+  while (pageWords.join(' ') !== expectedCaption && allowedTrailingTags.has(pageWords.at(-1)?.toLowerCase() ?? '')) {
+    pageWords.pop();
+  }
+  const matchesCaption = pageWords.join(' ') === expectedCaption;
 
   if (expected.mergedCaption !== undefined) {
-    const expMerged = normalizeInlineText(expected.mergedCaption);
-    if (expMerged && !actualDesc.includes(expMerged)) {
+    if (!matchesCaption) {
       mismatches.push('合并文案（标题+简介）与保存稿不一致');
     }
   } else {
     const expTitle = normalizeInlineText(expected.title);
-    const expBody = normalizeInlineText(expected.body);
     if (expTitle && actualTitle !== expTitle) {
       mismatches.push(`标题不一致（页面：「${actualTitle || '空'}」）`);
     }
-    if (expBody && !actualDesc.includes(expBody)) {
+    if (!matchesCaption) {
       mismatches.push('简介正文与保存稿不一致');
     }
   }
@@ -516,7 +521,7 @@ export async function verifyReopenedWebVideoDraft(
     const tag = rawTag.replace(/^#+/, '').trim();
     if (!tag) continue;
     const hitInTags = snap.tags.some((t) => normalizeInlineText(t).toLowerCase() === tag.toLowerCase());
-    const hitInDesc = actualDesc.toLowerCase().includes(`#${tag.toLowerCase()}`);
+    const hitInDesc = actualDesc.toLowerCase().split(' ').includes(`#${tag.toLowerCase()}`);
     if (!hitInTags && !hitInDesc) {
       mismatches.push(`缺少话题 #${tag}`);
     }
@@ -539,8 +544,8 @@ export async function verifyReopenedWebVideoDraft(
   return {
     ok: true,
     platform,
-    status: 'reopen_verified',
-    message: `${name}草稿箱重开核对通过：文案、话题与视频素材均已保留（仍未自动发布）。`,
+    status: 'reopen_text_verified',
+    message: `${name}编辑页文案和话题已核对。请确认当前是从草稿箱重开的目标稿件，并人工检查视频和封面。`,
     details: { url: snap.url, actualTitle, hasMediaPreview: snap.hasMediaPreview }
   };
 }

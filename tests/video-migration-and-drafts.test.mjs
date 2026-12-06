@@ -93,6 +93,28 @@ test('v2 -> v3 migration preserves XHS/CSDN drafts, revisions, canvas notes, bin
   );
 });
 
+test('existing v3 receipts retain IDs and timestamps while downgrading unverified status claims', () => {
+  const fixture = JSON.parse(fs.readFileSync(V2_FIXTURE_PATH, 'utf8'));
+  fixture.version = 3;
+  const requestedAt = '2026-12-06 14:13:00';
+  fixture.status.douyin = { stage: 'draft_verified', draftSavedAt: requestedAt, fillSummary: '已核对全部素材' };
+  fixture.status.kuaishou = { stage: 'draft_saved', draftSavedAt: requestedAt };
+  fixture.status.youtube = {
+    stage: 'uploaded_cover_failed', videoId: 'receipt', privacyStatus: 'private',
+    privacyVerified: false, lastSummary: '已私密上传'
+  };
+  const { status } = migrateProjectDocument(fixture, V2_FIXTURE_PATH).document;
+  for (const platform of ['douyin', 'kuaishou']) {
+    assert.equal(status[platform].stage, 'draft_save_requested');
+    assert.equal(status[platform].draftSaveRequestedAt, requestedAt);
+    assert.equal(status[platform].draftTextVerifiedAt, null);
+  }
+  assert.equal(status.youtube.stage, 'uploaded_visibility_unverified');
+  assert.equal(status.youtube.videoId, 'receipt');
+  assert.equal(status.youtube.privacyStatus, null);
+  assert.doesNotMatch(status.youtube.lastSummary, /已私密上传/);
+});
+
 test('version > 3 future archive enters read-only protection and refuses disk overwrite', (t) => {
   const dir = makeTempDir(t, 'gaochuang-v4-readonly-');
   const v4Raw = fs.readFileSync(V4_FIXTURE_PATH, 'utf8');

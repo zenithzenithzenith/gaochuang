@@ -624,6 +624,8 @@ export const DockApp: React.FC = () => {
                 fillSummary: res.message,
                 filledFields,
                 draftSupported,
+                draftSaveRequestedAt: null,
+                draftTextVerifiedAt: null,
                 lastError: null
               }
             }
@@ -694,11 +696,10 @@ export const DockApp: React.FC = () => {
               ...latest.status,
               [platform]: {
                 ...prevVid,
-                stage: 'draft_saved',
+                stage: 'draft_save_requested',
                 draftSupported: true,
-                draftSavedAt: now,
-                draftVerifiedAt: null,
-                draftVerifyMethod: 'none' as const,
+                draftSaveRequestedAt: now,
+                draftTextVerifiedAt: null,
                 fillSummary: res.message,
                 lastError: null
               }
@@ -783,10 +784,8 @@ export const DockApp: React.FC = () => {
               ...latest.status,
               [platform]: {
                 ...prevVid,
-                stage: 'draft_verified',
-                draftSupported: true,
-                draftVerifiedAt: now,
-                draftVerifyMethod: 'reopen-check' as const,
+                stage: 'draft_text_verified',
+                draftTextVerifiedAt: now,
                 fillSummary: res.message,
                 lastError: null
               }
@@ -919,18 +918,18 @@ export const DockApp: React.FC = () => {
     const verifyState: EditorPlatformActions['verifyState'] =
       id === 'csdn' && project.status.csdnDraftSavedAt
         ? (project.status.csdnVerifyMethod === 'reopen-check' ? 'ok' : 'warn')
-        : webVideoStatus?.draftSavedAt
-          ? (webVideoStatus.draftVerifyMethod === 'reopen-check' ? 'ok' : 'warn')
+        : webVideoStatus?.draftSaveRequestedAt || webVideoStatus?.draftTextVerifiedAt
+          ? 'warn'
           : null;
 
     let deliveryStageLabel: string | null = null;
     let deliveryStageTone: EditorPlatformActions['deliveryStageTone'] = 'muted';
     if (webVideoStatus) {
-      if (webVideoStatus.stage === 'draft_verified') {
-        deliveryStageLabel = '草稿箱重开已核对';
-        deliveryStageTone = 'ok';
-      } else if (webVideoStatus.stage === 'draft_saved') {
-        deliveryStageLabel = '已存草稿 · 待重开核对';
+      if (webVideoStatus.stage === 'draft_text_verified') {
+        deliveryStageLabel = '文案已核对 · 素材待确认';
+        deliveryStageTone = 'warn';
+      } else if (webVideoStatus.stage === 'draft_save_requested') {
+        deliveryStageLabel = '已请求保存 · 待重开核对';
         deliveryStageTone = 'warn';
       } else if (webVideoStatus.stage === 'filled_awaiting_confirm') {
         deliveryStageLabel = '已填入，待人工确认';
@@ -949,6 +948,9 @@ export const DockApp: React.FC = () => {
       } else if (ytStatus.stage === 'uploaded_cover_failed' && ytStatus.videoId) {
         deliveryStageLabel = '已私密上传 · 封面失败';
         deliveryStageTone = 'warn';
+      } else if (ytStatus.stage === 'uploaded_visibility_unverified') {
+        deliveryStageLabel = ytStatus.privacyStatus ? '已上传 · 可见性与私密不符' : '已上传 · 私密待核实';
+        deliveryStageTone = 'warn';
       } else if (ytStatus.stage === 'unknown_timeout') {
         deliveryStageLabel = '超时结果未知 · 去 Studio 核对';
         deliveryStageTone = 'err';
@@ -960,7 +962,7 @@ export const DockApp: React.FC = () => {
 
     const draftSupported =
       id === 'douyin' || id === 'kuaishou'
-        ? Boolean(liveStatus?.draftSupported || webVideoStatus?.draftSupported)
+        ? Boolean(liveStatus?.draftSupported ?? webVideoStatus?.draftSupported)
         : undefined;
 
     const actions: EditorPlatformActions = {

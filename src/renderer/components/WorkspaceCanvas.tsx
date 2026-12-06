@@ -482,6 +482,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const tile = Math.max(38, Math.round(LOGO_TILE_SIZE * c.zoom));
       return { left, top, width: tile, height: tile };
     }
+    if (card.platform === 'youtube') {
+      return { left, top, width: card.width * c.zoom, height: card.height * c.zoom };
+    }
     return {
       left,
       top,
@@ -1522,11 +1525,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     }
                   >
                     {card.platform === 'youtube' && !isBouncing && (
-                      <YouTubeCard
-                        project={project}
-                        authStatus={youtubeAuth}
-                        onShowToast={onShowToast}
-                      />
+                      <div style={{
+                        // Lay out the native card in world coordinates before scaling it with the canvas.
+                        width: card.width / card.userZoom,
+                        height: card.height / card.userZoom,
+                        transform: `scale(${camera.zoom * card.userZoom})`,
+                        transformOrigin: 'top left'
+                      }}>
+                        <YouTubeCard
+                          project={project}
+                          authStatus={youtubeAuth}
+                          onShowToast={onShowToast}
+                        />
+                      </div>
                     )}
                     {isBouncing && (
                       <div className="card-expand-splash">

@@ -188,7 +188,7 @@ test('YouTube private upload locks privacyStatus=private, deduplicates concurren
   let thumbnailUploadCalls = 0;
   let failThumbnailNext = false;
   let simulateTimeoutNext = false;
-  let releaseSlowUpload = null;
+  let observedPrivacy = 'private';
   let lastUploadPrivacy = null;
 
   const fetchImpl = async (url) => {
@@ -207,7 +207,7 @@ test('YouTube private upload locks privacyStatus=private, deduplicates concurren
     }
     if (u.startsWith(`${YOUTUBE_API_BASE}/videos`)) {
       return jsonResponse({
-        items: [{ id: 'vid_private_001', status: { privacyStatus: 'private', uploadStatus: 'uploaded' } }]
+        items: observedPrivacy ? [{ id: 'vid_private_001', status: { privacyStatus: observedPrivacy } }] : []
       });
     }
     if (u.startsWith(YOUTUBE_THUMBNAIL_UPLOAD_ENDPOINT)) {
@@ -242,9 +242,6 @@ test('YouTube private upload locks privacyStatus=private, deduplicates concurren
           });
         });
       }
-      if (releaseSlowUpload) {
-        await releaseSlowUpload;
-      }
       return { ok: true, videoId: 'vid_private_001' };
     }
   });
@@ -268,22 +265,15 @@ test('YouTube private upload locks privacyStatus=private, deduplicates concurren
   assert.equal(unconfirmed.ok, false);
   assert.equal(videoUploadCalls, 0);
 
-  // 2. Duplicate click concurrency: 2 concurrent calls -> ONLY 1 upload task runs!
-  let resolveGate;
-  releaseSlowUpload = new Promise((resolve) => {
-    resolveGate = resolve;
-  });
-  const firstCall = svc.uploadPrivateVideo({ confirmed: true, draft, media: videoMedia });
-  // Yield one tick so firstCall enters uploadInProgress
-  await new Promise((r) => setTimeout(r, 15));
-  const duplicateCall = await svc.uploadPrivateVideo({ confirmed: true, draft, media: videoMedia });
+  // Both requests enter before the first has acquired its access token.
+  const [firstRes, duplicateCall] = await Promise.all([
+    svc.uploadPrivateVideo({ confirmed: true, draft, media: videoMedia }),
+    svc.uploadPrivateVideo({ confirmed: true, draft, media: videoMedia })
+  ]);
   assert.equal(duplicateCall.ok, false);
   assert.equal(duplicateCall.status, 'upload_in_progress');
   assert.match(duplicateCall.message, /只保留一个上传任务/);
 
-  resolveGate();
-  releaseSlowUpload = null;
-  const firstRes = await firstCall;
   assert.equal(firstRes.ok, true, firstRes.message);
   assert.equal(firstRes.status, 'uploaded_private');
   assert.equal(videoUploadCalls, 1, '重复点击只能执行一次底层视频上传');
@@ -331,6 +321,28 @@ test('YouTube private upload locks privacyStatus=private, deduplicates concurren
   assert.equal(thumbnailUploadCalls, 2);
   assert.equal(retryCoverRes.videoId, 'vid_private_001');
   assert.equal(retryCoverRes.thumbnailApplied, true);
+
+  // A receipt alone does not confirm visibility. Do not apply a cover to an unverified upload.
+  for (const privacy of ['unlisted', null]) {
+    observedPrivacy = privacy;
+    const stages = [];
+    const beforeCoverCalls = thumbnailUploadCalls;
+    const result = await svc.uploadPrivateVideo({
+      confirmed: true, draft, media: videoMedia, onStatusUpdate: (status) => stages.push(status)
+    });
+    assert.equal(result.status, 'uploaded_visibility_unverified');
+    assert.equal(result.privacyStatus, privacy);
+    assert.equal(result.privacyVerified, false);
+    assert.doesNotMatch(result.message, /已私密上传/);
+    assert.equal(stages.at(-1).videoId, 'vid_private_001');
+    assert.equal(stages.at(-1).privacyStatus, privacy);
+    assert.equal(thumbnailUploadCalls, beforeCoverCalls);
+    const retry = await svc.retryThumbnailForVideo({
+      currentStatus: stages.at(-1), coverPath: media.coverPath
+    });
+    assert.equal(retry.status, 'uploaded_visibility_unverified');
+    assert.equal(thumbnailUploadCalls, beforeCoverCalls);
+  }
 
   // 4. Upload timeout -> unknown_timeout, NO auto-retry, points user to YouTube Studio
   videoUploadCalls = 0;

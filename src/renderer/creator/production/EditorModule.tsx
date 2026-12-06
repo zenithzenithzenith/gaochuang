@@ -651,15 +651,17 @@ const PlatformEditCard = ({
                 ) : isWebVideo ? (
                   <>
                     {actions.draftSupported && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onSaveWorkspaceDraft}
+                      >
+                        保存平台草稿
+                      </button>
+                    )}
+                    {(actions.draftSupported || actions.verifyState) && (
                       <>
-                        <button
-                          className="ct-toolbar-btn"
-                          type="button"
-                          disabled={actions.disabled}
-                          onClick={actions.onSaveWorkspaceDraft}
-                        >
-                          保存平台草稿
-                        </button>
                         <button
                           className="ct-toolbar-btn"
                           type="button"
