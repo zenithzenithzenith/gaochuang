@@ -21,9 +21,16 @@ import type {
   PlatformPageStatus,
   ProjectDocument,
   ShieldPointerEvent,
+  WechatMpAuthStatusView,
   YouTubeAuthStatus
 } from '../../shared/types';
 import { YouTubeCard } from './YouTubeCard';
+import { WechatMpCard } from './WechatMpCard';
+
+/** 原生渲染卡片（非 WebContentsView 覆盖）：YouTube 与公众号都在 renderer 内直接画。 */
+function isNativeCardPlatform(platform: PlatformId): boolean {
+  return PLATFORM_CARD_MODE[platform] === 'native-card';
+}
 
 function formatNoteKindLabel(kind: MaterialNoteKind): string {
   switch (kind) {
@@ -91,6 +98,7 @@ interface WorkspaceCanvasProps {
   pages: 'dual' | 'xhs' | 'csdn';
   project: ProjectDocument | null;
   youtubeAuth: YouTubeAuthStatus | null;
+  wechatMpAuth: WechatMpAuthStatusView | null;
   pageStatuses: Record<PlatformId, PlatformPageStatus>;
   notes: MaterialNote[];
   images: ImageAsset[];
@@ -156,7 +164,7 @@ function getNoteRect(position: NoteCanvasPosition, camera: CameraState): ScreenR
 function createCardLayout(platform: PlatformId, idx: number, existingCards: CardLayout[]): CardLayout {
   const maxZ = existingCards.reduce((acc, c) => Math.max(acc, c.zOrder), 12);
   const offset = idx * 42;
-  const width = platform === 'youtube' ? 560 : 660;
+  const width = isNativeCardPlatform(platform) ? 560 : 660;
   const height = 780;
   return {
     platform,
@@ -188,7 +196,7 @@ function createInitialCards(pages: 'dual' | 'xhs' | 'csdn', openPlatforms?: Plat
       displayName: PLATFORM_DISPLAY_NAMES[platform],
       left: idx === 0 ? 28 : idx === 1 ? 706 : 28 + idx * 64,
       top: TOP_SAFE_INSET + (idx >= 2 ? 28 : 0),
-      width: platform === 'youtube' ? 560 : 660,
+      width: isNativeCardPlatform(platform) ? 560 : 660,
       height: 780,
       expandedHeight: 780,
       collapsed: false,
@@ -257,6 +265,37 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
       </span>
     );
   }
+  if (platform === 'bilibili') {
+    const fontSize = Math.max(10, Math.round(tilePx * 0.28));
+    return (
+      <span
+        style={{
+          fontSize,
+          fontWeight: 800,
+          lineHeight: 1,
+          color: '#ffffff',
+          letterSpacing: '-0.5px'
+        }}
+      >
+        bilibili
+      </span>
+    );
+  }
+  if (platform === 'wechat-mp') {
+    const svgSize = Math.max(22, Math.round(tilePx * 0.56));
+    return (
+      <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <ellipse cx="14" cy="14" rx="9" ry="7" fill="#2aae67" />
+        <circle cx="11" cy="13" r="1.2" fill="#ffffff" />
+        <circle cx="16.5" cy="13" r="1.2" fill="#ffffff" />
+        <path d="M10 20 L8 23 L12.5 21.5 Z" fill="#2aae67" />
+        <ellipse cx="24" cy="23" rx="7" ry="5.5" fill="#4cc97f" />
+        <circle cx="22" cy="22.5" r="1" fill="#ffffff" />
+        <circle cx="26" cy="22.5" r="1" fill="#ffffff" />
+        <path d="M28 27 L30 29.5 L26 28.5 Z" fill="#4cc97f" />
+      </svg>
+    );
+  }
   const svgSize = Math.max(22, Math.round(tilePx * 0.56));
   return (
     <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
@@ -272,13 +311,14 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
 }
 
 function createPlatformRecord<T>(value: T): Record<PlatformId, T> {
-  return { xhs: value, csdn: value, douyin: value, youtube: value, kuaishou: value };
+  return { xhs: value, csdn: value, douyin: value, youtube: value, kuaishou: value, bilibili: value, 'wechat-mp': value };
 }
 
 export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   pages,
   project,
   youtubeAuth,
+  wechatMpAuth,
   pageStatuses,
   notes,
   images,
@@ -482,7 +522,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const tile = Math.max(38, Math.round(LOGO_TILE_SIZE * c.zoom));
       return { left, top, width: tile, height: tile };
     }
-    if (card.platform === 'youtube') {
+    if (isNativeCardPlatform(card.platform)) {
       return { left, top, width: card.width * c.zoom, height: card.height * c.zoom };
     }
     return {
@@ -536,7 +576,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           ? youtubeAuth?.authorized
             ? 'editor_ready'
             : 'login_required'
-          : pageStatusesRef.current[card.platform]?.state || 'unknown';
+          : card.platform === 'wechat-mp'
+            ? wechatMpAuth?.authorized
+              ? 'editor_ready'
+              : 'login_required'
+            : pageStatusesRef.current[card.platform]?.state || 'unknown';
 
       geometryCards.push({
         platform: card.platform,
@@ -573,7 +617,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       camera: { ...cameraRef.current },
       cards: geometryCards
     });
-  }, [getCardScreenRect, youtubeAuth?.authorized]);
+  }, [getCardScreenRect, youtubeAuth?.authorized, wechatMpAuth?.authorized, wechatMpAuth?.configured]);
 
   // Sync WebContentsView bounds and combined zoom (card.userZoom * camera.zoom) after layout updates
   useEffect(() => {
@@ -1508,23 +1552,23 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     ref={(node) => {
                       bodySlotRefs.current[card.platform] = node;
                     }}
-                    className={`card-board-surface ${card.platform === 'youtube' ? 'is-native-card' : ''}`}
+                    className={`card-board-surface ${isNativeCardPlatform(card.platform) ? 'is-native-card' : ''}`}
                     onDoubleClick={
-                      card.platform === 'youtube'
+                      isNativeCardPlatform(card.platform)
                         ? (e) => {
                             const r = e.currentTarget.getBoundingClientRect();
                             if (e.clientX - r.left <= CORNER_COLLAPSE_PX && e.clientY - r.top <= CORNER_COLLAPSE_PX) {
-                              collapseBoard('youtube');
+                              collapseBoard(card.platform);
                             } else {
-                              bringToFront('youtube');
-                              setSelectedPlatforms(['youtube']);
+                              bringToFront(card.platform);
+                              setSelectedPlatforms([card.platform]);
                               setSelectedNoteIds([]);
                             }
                           }
                         : undefined
                     }
                   >
-                    {card.platform === 'youtube' && !isBouncing && (
+                    {isNativeCardPlatform(card.platform) && !isBouncing && (
                       <div style={{
                         // Lay out the native card in world coordinates before scaling it with the canvas.
                         width: card.width / card.userZoom,
@@ -1532,11 +1576,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         transform: `scale(${camera.zoom * card.userZoom})`,
                         transformOrigin: 'top left'
                       }}>
-                        <YouTubeCard
-                          project={project}
-                          authStatus={youtubeAuth}
-                          onShowToast={onShowToast}
-                        />
+                        {card.platform === 'youtube' ? (
+                          <YouTubeCard
+                            project={project}
+                            authStatus={youtubeAuth}
+                            onShowToast={onShowToast}
+                          />
+                        ) : (
+                          <WechatMpCard
+                            project={project}
+                            authStatus={wechatMpAuth}
+                            onShowToast={onShowToast}
+                          />
+                        )}
                       </div>
                     )}
                     {isBouncing && (
