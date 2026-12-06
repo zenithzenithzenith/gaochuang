@@ -7,7 +7,9 @@ export const PLATFORM_HOME_URLS: Record<PlatformId, string> = {
   csdn: 'https://mp.csdn.net/mp_blog/creation/home',
   douyin: 'https://creator.douyin.com/creator-micro/content/upload',
   kuaishou: 'https://cp.kuaishou.com/article/publish/video',
-  youtube: 'https://studio.youtube.com/'
+  bilibili: 'https://member.bilibili.com/platform/upload/video/frame',
+  youtube: 'https://studio.youtube.com/',
+  'wechat-mp': 'https://mp.weixin.qq.com/'
 };
 
 export type CardBackAction =
@@ -45,6 +47,15 @@ const DOUYIN_SAME_SITE_HOSTS = [
 
 const KUAISHOU_SAME_SITE_HOSTS = [
   /(^|\.)kuaishou\.com$/i
+];
+
+const BILIBILI_SAME_SITE_HOSTS = [
+  /(^|\.)bilibili\.com$/i
+];
+
+const WECHAT_MP_SAME_SITE_HOSTS = [
+  /(^|\.)weixin\.qq\.com$/i,
+  /(^|\.)qq\.com$/i
 ];
 
 function hasExplicitPopupFeatures(features: string): boolean {
@@ -112,6 +123,20 @@ export function classifyWindowOpen(
 
   if (platform === 'kuaishou') {
     if (KUAISHOU_SAME_SITE_HOSTS.some((re) => re.test(host))) {
+      return 'in-card';
+    }
+    return 'external';
+  }
+
+  if (platform === 'bilibili') {
+    if (BILIBILI_SAME_SITE_HOSTS.some((re) => re.test(host))) {
+      return 'in-card';
+    }
+    return 'external';
+  }
+
+  if (platform === 'wechat-mp') {
+    if (WECHAT_MP_SAME_SITE_HOSTS.some((re) => re.test(host))) {
       return 'in-card';
     }
     return 'external';

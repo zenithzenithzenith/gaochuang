@@ -6,6 +6,7 @@ import type {
   PlatformId,
   ReleaseMaterial,
   WebVideoPlatformStatus,
+  WechatMpDeliveryStatus,
   YouTubeDeliveryStatus
 } from './types';
 import {
@@ -28,8 +29,11 @@ import {
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus
 } from './video-adapters';
+import { createDefaultWechatMpStatus } from './wechat-mp';
 
-export const CURRENT_PROJECT_VERSION = 3;
+export const CURRENT_PROJECT_VERSION = 4;
+/** 兼容旧引用：v3 结构形态与 v4 一致，只是 drafts 键位多了 bilibili + wechat-mp。 */
+export const LEGACY_V3_PROJECT_VERSION = 3;
 export const MAX_PROJECT_REVISIONS = 25;
 
 const XHS_VERIFY_METHODS = new Set(['none', 'indexeddb-receipt', 'reopen-check', 'manual']);
@@ -50,6 +54,15 @@ const YOUTUBE_STAGES = new Set([
   'uploaded_private',
   'uploaded_cover_failed',
   'unknown_timeout',
+  'failed'
+]);
+const WECHAT_MP_STAGES = new Set([
+  'idle',
+  'configured',
+  'permission_missing',
+  'save_requested',
+  'saved_pending_verify',
+  'saved_verified',
   'failed'
 ]);
 const GENERATED_BY_VALUES = new Set(['manual', 'structured-local', 'llm']);
@@ -139,7 +152,9 @@ export function createDefaultStatus(projectFilePath: string): DeliveryStageStatu
     csdnVerifyMethod: 'none',
     douyin: createDefaultWebVideoStatus(),
     kuaishou: createDefaultWebVideoStatus(),
-    youtube: createDefaultYouTubeStatus()
+    bilibili: createDefaultWebVideoStatus(),
+    youtube: createDefaultYouTubeStatus(),
+    wechatMp: createDefaultWechatMpStatus()
   };
 }
 
@@ -161,7 +176,9 @@ export function createDefaultProjectV3(projectFilePath: string): ProjectDocument
       csdn: createEmptyDraft('csdn'),
       douyin: createEmptyDraft('douyin'),
       youtube: createEmptyDraft('youtube'),
-      kuaishou: createEmptyDraft('kuaishou')
+      kuaishou: createEmptyDraft('kuaishou'),
+      bilibili: createEmptyDraft('bilibili'),
+      'wechat-mp': createEmptyDraft('wechat-mp')
     },
     revisions: [],
     status: createDefaultStatus(projectFilePath)
@@ -369,6 +386,26 @@ function sanitizeYouTubeStatus(raw: unknown): YouTubeDeliveryStatus {
   };
 }
 
+function sanitizeWechatMpStatus(raw: unknown): WechatMpDeliveryStatus {
+  const fallback = createDefaultWechatMpStatus();
+  if (!isPlainRecord(raw)) return fallback;
+  const stageRaw = raw.stage;
+  return {
+    stage:
+      typeof stageRaw === 'string' && WECHAT_MP_STAGES.has(stageRaw)
+        ? (stageRaw as WechatMpDeliveryStatus['stage'])
+        : 'idle',
+    mediaId: typeof raw.mediaId === 'string' ? raw.mediaId : null,
+    titleSnapshot: typeof raw.titleSnapshot === 'string' ? raw.titleSnapshot : '',
+    lastSavedAt: typeof raw.lastSavedAt === 'string' ? raw.lastSavedAt : null,
+    lastVerifiedAt: typeof raw.lastVerifiedAt === 'string' ? raw.lastVerifiedAt : null,
+    lastExportDir: typeof raw.lastExportDir === 'string' ? raw.lastExportDir : null,
+    lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
+    lastSummary: typeof raw.lastSummary === 'string' ? raw.lastSummary : '',
+    permissionEvidence: 'unverified'
+  };
+}
+
 function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageStatus {
   const fallback = createDefaultStatus(projectFilePath);
   if (!isPlainRecord(raw)) {
@@ -414,7 +451,9 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
         : 'none',
     douyin: sanitizeWebVideoStatus(raw.douyin),
     kuaishou: sanitizeWebVideoStatus(raw.kuaishou),
-    youtube: sanitizeYouTubeStatus(raw.youtube)
+    bilibili: sanitizeWebVideoStatus(raw.bilibili),
+    youtube: sanitizeYouTubeStatus(raw.youtube),
+    wechatMp: sanitizeWechatMpStatus(raw.wechatMp)
   };
 }
 
@@ -656,28 +695,31 @@ export function migrateProjectDocument(
   }
 
   const warnings: string[] = [];
-  const isV3 = raw.version === CURRENT_PROJECT_VERSION;
+  const isV4 = raw.version === CURRENT_PROJECT_VERSION;
+  const isV3 = raw.version === 3;
   const isV2 = raw.version === 2;
   const isSyntheticV0 = raw.version === undefined && raw.schemaVersion === 0;
   const isV1 =
     raw.version === 1 ||
     (raw.version === undefined && raw.schemaVersion === undefined && hasV1ShapeKeys(raw));
 
-  if (!isV3 && !isV2 && !isV1 && !isSyntheticV0) {
+  if (!isV4 && !isV3 && !isV2 && !isV1 && !isSyntheticV0) {
     return {
       ok: false,
       document: createDefaultProjectV3(projectFilePath),
       migratedFromVersion: null,
-      warnings: ['项目文件缺少有效结构字段，无法识别为 v1/v2/v3 项目，已回退默认项目并需要备份原文件。'],
+      warnings: ['项目文件缺少有效结构字段，无法识别为 v1/v2/v3/v4 项目，已回退默认项目并需要备份原文件。'],
       readOnlyFutureVersion: false,
       needsCorruptBackup: true
     };
   }
 
   if (isSyntheticV0) {
-    warnings.push('已兼容迁移第一批合成测试夹具（schemaVersion: 0）为 v3 结构。');
+    warnings.push('已兼容迁移第一批合成测试夹具（schemaVersion: 0）为 v4 结构。');
   } else if (raw.version === undefined && isV1) {
-    warnings.push('旧存档缺少顶层 version 字段，已按 v1 结构兼容迁移至 v3。');
+    warnings.push('旧存档缺少顶层 version 字段，已按 v1 结构兼容迁移至 v4。');
+  } else if (isV3) {
+    warnings.push('已将 v3 存档升级为 v4，补齐哔哩哔哩（bilibili）与公众号（wechat-mp）槽位；旧平台稿件与回执完全保留。');
   }
 
   const material = sanitizeMaterial(raw.material, options?.baseDir, warnings);
@@ -687,14 +729,16 @@ export function migrateProjectDocument(
     csdn: sanitizeDraft('csdn', rawDrafts.csdn, warnings),
     douyin: sanitizeDraft('douyin', rawDrafts.douyin, warnings),
     youtube: sanitizeDraft('youtube', rawDrafts.youtube, warnings),
-    kuaishou: sanitizeDraft('kuaishou', rawDrafts.kuaishou, warnings)
+    kuaishou: sanitizeDraft('kuaishou', rawDrafts.kuaishou, warnings),
+    bilibili: sanitizeDraft('bilibili', rawDrafts.bilibili, warnings),
+    'wechat-mp': sanitizeDraft('wechat-mp', rawDrafts['wechat-mp'], warnings)
   };
   const revisions = sanitizeRevisions(raw.revisions, warnings);
   const status = sanitizeStatus(raw.status, projectFilePath);
   const fallbackTs = status.localSavedAt || material.importedAt || '';
 
   let notes: MaterialNote[];
-  if ((isV3 || isV2) && Array.isArray(raw.notes)) {
+  if ((isV4 || isV3 || isV2) && Array.isArray(raw.notes)) {
     const seenIds = new Set<string>();
     notes = [];
     raw.notes.forEach((item, index) => {
@@ -704,15 +748,15 @@ export function migrateProjectDocument(
         notes.push(clean);
       }
     });
-  } else if (isV3 || isV2) {
-    warnings.push(`v${isV3 ? 3 : 2} 存档缺少有效 notes 数组，已按 material 回填素材便签。`);
+  } else if (isV4 || isV3 || isV2) {
+    warnings.push(`v${isV4 ? 4 : isV3 ? 3 : 2} 存档缺少有效 notes 数组，已按 material 回填素材便签。`);
     notes = buildLegacyMaterialNotes(material, fallbackTs);
   } else {
     notes = buildLegacyMaterialNotes(material, fallbackTs);
   }
 
   const openPlatforms: PlatformId[] =
-    (isV3 || isV2) && Array.isArray(raw.openPlatforms)
+    (isV4 || isV3 || isV2) && Array.isArray(raw.openPlatforms)
       ? dedupePlatformIds(raw.openPlatforms)
       : ['xhs', 'csdn'];
 
@@ -735,7 +779,7 @@ export function migrateProjectDocument(
   return {
     ok: true,
     document,
-    migratedFromVersion: isV3 ? null : isV2 ? 2 : isSyntheticV0 ? 0 : 1,
+    migratedFromVersion: isV4 ? null : isV3 ? 3 : isV2 ? 2 : isSyntheticV0 ? 0 : 1,
     warnings,
     readOnlyFutureVersion: false
   };
@@ -747,7 +791,9 @@ function buildRevisionDraftMap(drafts: Record<PlatformId, PlatformDraft>): Recor
     csdn: structuredClone(drafts.csdn),
     douyin: structuredClone(drafts.douyin),
     youtube: structuredClone(drafts.youtube),
-    kuaishou: structuredClone(drafts.kuaishou)
+    kuaishou: structuredClone(drafts.kuaishou),
+    bilibili: structuredClone(drafts.bilibili ?? createEmptyDraft('bilibili')),
+    'wechat-mp': structuredClone(drafts['wechat-mp'] ?? createEmptyDraft('wechat-mp'))
   };
 }
 
@@ -772,7 +818,9 @@ export function prepareProjectForSave(
     csdn: project.drafts.csdn ?? createEmptyDraft('csdn'),
     douyin: project.drafts.douyin ?? createEmptyDraft('douyin'),
     youtube: project.drafts.youtube ?? createEmptyDraft('youtube'),
-    kuaishou: project.drafts.kuaishou ?? createEmptyDraft('kuaishou')
+    kuaishou: project.drafts.kuaishou ?? createEmptyDraft('kuaishou'),
+    bilibili: project.drafts.bilibili ?? createEmptyDraft('bilibili'),
+    'wechat-mp': project.drafts['wechat-mp'] ?? createEmptyDraft('wechat-mp')
   };
 
   if (revisionReason && revisionReason.trim()) {

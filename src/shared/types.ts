@@ -9,7 +9,8 @@ import type {
   NoteCanvasPosition,
   NoteCanvasUpdate,
   ProjectDocumentV2,
-  ProjectDocumentV3
+  ProjectDocumentV3,
+  ProjectDocumentV4
 } from './creator-contract';
 import type {
   CreatorPanelStatePayload,
@@ -21,6 +22,7 @@ import type {
   WorkspaceGeometrySnapshot
 } from './creator-prototype';
 import type {
+  NativeArticlePlatformId,
   TextPlatformId,
   VideoExportBundleResult,
   VideoPlatformId,
@@ -30,13 +32,22 @@ import type {
   YouTubeOAuthConfigInput,
   YouTubeUploadResponse
 } from './video-adapters';
+import type {
+  WechatMpAuthStatusView,
+  WechatMpConfigInput,
+  WechatMpDeliveryStatus,
+  WechatMpGetDraftResponse,
+  WechatMpSaveDraftRequest,
+  WechatMpSaveDraftResponse
+} from './wechat-mp';
 
 export * from './creator-contract';
 export * from './video-adapters';
+export * from './wechat-mp';
 
 import type { ConnectionInput, ConnectionTestSummary, ModelDiscoveryResult, ModelMode, ModelSettingsView } from './model-types';
 
-export type PlatformId = TextPlatformId | VideoPlatformId;
+export type PlatformId = TextPlatformId | VideoPlatformId | NativeArticlePlatformId;
 
 export type ModelSettingsAction =
   | { kind: 'mode'; mode: ModelMode }
@@ -71,11 +82,14 @@ export type AppMenuCommand =
   | 'reload-csdn'
   | 'reload-douyin'
   | 'reload-kuaishou'
+  | 'reload-bilibili'
   | 'toggle-platform-xhs'
   | 'toggle-platform-csdn'
   | 'toggle-platform-douyin'
   | 'toggle-platform-youtube'
   | 'toggle-platform-kuaishou'
+  | 'toggle-platform-bilibili'
+  | 'toggle-platform-wechat-mp'
   | 'theme-light'
   | 'theme-dark';
 
@@ -142,7 +156,9 @@ export interface DeliveryStageStatus {
   csdnVerifyMethod: 'none' | 'save-banner' | 'reopen-check' | 'manual';
   douyin?: WebVideoPlatformStatus;
   kuaishou?: WebVideoPlatformStatus;
+  bilibili?: WebVideoPlatformStatus;
   youtube?: YouTubeDeliveryStatus;
+  wechatMp?: WechatMpDeliveryStatus;
 }
 
 export interface ProjectDocumentV1 {
@@ -157,8 +173,8 @@ export interface ProjectDocumentV1 {
   status: DeliveryStageStatus;
 }
 
-export type ProjectDocument = ProjectDocumentV3;
-export type { ProjectDocumentV2, ProjectDocumentV3 };
+export type ProjectDocument = ProjectDocumentV4;
+export type { ProjectDocumentV2, ProjectDocumentV3, ProjectDocumentV4 };
 
 export interface AgentSettings {
   mode: 'auto' | 'llm' | 'structured-local';
@@ -408,6 +424,16 @@ export interface GaoChuangApi {
   retryYouTubeThumbnail: () => Promise<YouTubeUploadResponse>;
   openExternalUrl: (url: string) => Promise<boolean>;
 
+  // WeChat MP (公众号) draft API + safe credential storage (never any plaintext secret / token across IPC)
+  getWechatMpAuthStatus: () => Promise<WechatMpAuthStatusView>;
+  saveWechatMpConfig: (
+    input: WechatMpConfigInput
+  ) => Promise<{ ok: boolean; status: WechatMpAuthStatusView; error?: string }>;
+  disconnectWechatMp: () => Promise<{ ok: boolean; status: WechatMpAuthStatusView }>;
+  wechatMpSaveDraft: (req: WechatMpSaveDraftRequest) => Promise<WechatMpSaveDraftResponse>;
+  wechatMpGetDraft: (mediaId: string) => Promise<WechatMpGetDraftResponse>;
+  openWechatMpOfficialPage: () => Promise<boolean>;
+
   // Utilities, Native Menu & Recording
   popupAppMenu: (menuId: TitleMenuId, x: number, y: number, isRecording?: boolean) => void;
   setTheme: (theme: ThemeMode) => Promise<{ theme: ThemeMode }>;
@@ -438,5 +464,6 @@ export interface GaoChuangApi {
   onCreatorRuntimeStateChanged: (cb: (state: CreatorRuntimeState) => void) => () => void;
   onOpenPlatformReview: (cb: (platformId: PlatformId) => void) => () => void;
   onYouTubeAuthChanged: (cb: (status: YouTubeAuthStatus) => void) => () => void;
+  onWechatMpAuthChanged: (cb: (status: WechatMpAuthStatusView) => void) => () => void;
   onPlatformCardToggleRequested: (cb: (payload: { platform: PlatformId; open: boolean }) => void) => () => void;
 }

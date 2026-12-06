@@ -59,6 +59,17 @@ function buildUtf8CaptionText(
   lines.push('=== 话题 / 标签 ===');
   lines.push(tagLine);
   lines.push('');
+  if (platform === 'bilibili') {
+    lines.push('=== B 站人工确认清单 ===');
+    lines.push('分区、原创/转载声明、最终投稿需作者在 B 站官方页面亲自完成，稿窗仅填表不发布。');
+    lines.push('B 站选择器证据仍为 simulated（未取得登录后真实页面证据），如需自动填表请先人工实测。');
+    lines.push('');
+  }
+  if (platform === 'youtube') {
+    lines.push('=== YouTube 私密上传说明 ===');
+    lines.push('稿窗仅通过桌面 OAuth 上传为"私密"，公开/不公开/定时发布由作者在 Studio 后台亲自切换。');
+    lines.push('');
+  }
   return lines.join('\n');
 }
 
