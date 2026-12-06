@@ -1,0 +1,112 @@
+{
+  "version": 2,
+  "projectName": "稿窗 v2 遗留存档样本",
+  "material": {
+    "title": "稿窗 v2.4.0 产品发布说明",
+    "sourcePath": "D:\\fixtures\\v2-release-note.md",
+    "content": "# 稿窗 v2.4.0 发布说明\n\n本次更新保持小红书与 CSDN 既有草稿工作流，新增三平台视频文案独立编辑。\n\n自检命令：`npm run build`、`npm test`。\n限制：仅支持 Windows x64，首版不自动公开发布。",
+    "importedAt": "2026-12-03 10:15:00",
+    "images": [
+      {
+        "id": "img_v2_cover",
+        "name": "v2-cover.png",
+        "path": "D:\\fixtures\\v2-cover.png",
+        "sizeBytes": 1280
+      }
+    ]
+  },
+  "notes": [
+    {
+      "id": "note_v2_release",
+      "kind": "text",
+      "title": "稿窗 v2.4.0 产品发布说明",
+      "content": "本次更新保持小红书与 CSDN 既有草稿工作流。",
+      "sourcePath": "D:\\fixtures\\v2-release-note.md",
+      "createdAt": "2026-12-03 10:15:00",
+      "updatedAt": "2026-12-03 10:15:00",
+      "placement": { "kind": "canvas", "x": 612, "y": 248 },
+      "canvasPosition": { "canvasX": 612, "canvasY": 248, "width": 260, "zOrder": 4 },
+      "boundPlatformIds": ["xhs", "csdn"]
+    },
+    {
+      "id": "note_v2_video",
+      "kind": "video",
+      "title": "demo-release.mp4",
+      "content": "演示视频说明：完整展示三平台分稿和本地私密上传。",
+      "sourcePath": "D:\\fixtures\\demo-release.mp4",
+      "createdAt": "2026-12-03 10:18:00",
+      "updatedAt": "2026-12-03 10:18:00",
+      "placement": { "kind": "tray" },
+      "canvasPosition": null,
+      "boundPlatformIds": []
+    }
+  ],
+  "openPlatforms": ["xhs", "csdn"],
+  "drafts": {
+    "xhs": {
+      "platform": "xhs",
+      "title": "稿窗 v2.4 双平台实测",
+      "body": "这是 v2 存档里已定稿的小红书文案，升级到 v3 后应逐字保留。",
+      "topics": ["效率工具", "桌面应用"],
+      "imageIds": ["img_v2_cover"],
+      "updatedAt": "2026-12-03T10:20:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "csdn": {
+      "platform": "csdn",
+      "title": "稿窗 v2.4.0 技术复盘与架构说明",
+      "body": "## 架构\n\n这是 v2 存档里的 CSDN Markdown 原稿，升级到 v3 后必须保持不变。",
+      "topics": ["Electron", "TypeScript"],
+      "imageIds": ["img_v2_cover"],
+      "updatedAt": "2026-12-03T10:22:00.000Z",
+      "generatedBy": "llm",
+      "modelLabel": "fake/deepseek-chat"
+    }
+  },
+  "revisions": [
+    {
+      "id": "rev_v2_init",
+      "createdAt": "2026-12-03 10:25:00",
+      "reason": "v2 历史定稿快照",
+      "platform": "both",
+      "xhs": {
+        "platform": "xhs",
+        "title": "稿窗 v2.4 双平台实测",
+        "body": "这是 v2 存档里已定稿的小红书文案，升级到 v3 后应逐字保留。",
+        "topics": ["效率工具", "桌面应用"],
+        "imageIds": ["img_v2_cover"],
+        "updatedAt": "2026-12-03T10:20:00.000Z",
+        "generatedBy": "manual",
+        "modelLabel": "手工编辑"
+      },
+      "csdn": {
+        "platform": "csdn",
+        "title": "稿窗 v2.4.0 技术复盘与架构说明",
+        "body": "## 架构\n\n这是 v2 存档里的 CSDN Markdown 原稿，升级到 v3 后必须保持不变。",
+        "topics": ["Electron", "TypeScript"],
+        "imageIds": ["img_v2_cover"],
+        "updatedAt": "2026-12-03T10:22:00.000Z",
+        "generatedBy": "llm",
+        "modelLabel": "fake/deepseek-chat"
+      }
+    }
+  ],
+  "status": {
+    "localSavedAt": "2026-12-03 10:25:00",
+    "localFilePath": "D:\\old-dir\\project-workspace.json",
+    "xhsFilledAt": "2026-12-03 10:26:00",
+    "xhsFillSummary": "已填入小红书",
+    "xhsDraftVerifiedAt": "2026-12-03 10:28:00",
+    "xhsDraftId": "xhs_v2_receipt_88",
+    "xhsVerifyMethod": "indexeddb-receipt",
+    "xhsBannerObserved": false,
+    "xhsBannerText": "",
+    "csdnFilledAt": "2026-12-03 10:27:00",
+    "csdnFillSummary": "已填入 CSDN",
+    "csdnDraftSavedAt": "2026-12-03 10:28:30",
+    "csdnDraftVerifiedAt": "2026-12-03 10:29:00",
+    "csdnDraftUrl": "https://editor.csdn.net/md/?articleId=998877",
+    "csdnVerifyMethod": "reopen-check"
+  }
+}

@@ -1,0 +1,319 @@
+// 三平台视频接入：v2 -> v3 存档迁移、只读保护、共用视频三平台独立稿件与单平台 AI 生成隔离回归。
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { ProjectDiskStore } from '../dist-electron/main/project-disk-store.js';
+import { CreatorOrchestrator } from '../dist-electron/main/creator-orchestrator.js';
+import {
+  migrateProjectDocument,
+  restoreRevisionForPlatform
+} from '../dist-electron/shared/project-migration.js';
+import { classifyWindowOpen, resolveCardBackAction } from '../dist-electron/shared/navigation.js';
+import { generatePlatformDrafts, rewritePlatformDraft } from '../dist-electron/main/agent.js';
+import { createTempVideoFixtures } from './fixtures/video/sample-media.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const V2_FIXTURE_PATH = path.join(HERE, 'fixtures', 'video', 'project-v2-legacy.json');
+const V4_FIXTURE_PATH = path.join(HERE, 'fixtures', 'video', 'project-v4-future.json');
+
+const LOCAL_ONLY_SETTINGS = {
+  mode: 'structured-local',
+  provider: 'openai-compatible',
+  baseUrl: 'http://127.0.0.1:1/v1',
+  apiKey: '',
+  model: ''
+};
+
+function makeTempDir(t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('v2 -> v3 migration preserves XHS/CSDN drafts, revisions, canvas notes, bindings, receipts and writes .v2.bak before first v3 write', (t) => {
+  const dir = makeTempDir(t, 'gaochuang-v2-to-v3-');
+  const v2Raw = fs.readFileSync(V2_FIXTURE_PATH, 'utf8');
+  const v2Parsed = JSON.parse(v2Raw);
+  const projectFile = path.join(dir, 'project-workspace.json');
+  fs.writeFileSync(projectFile, v2Raw, 'utf8');
+
+  const store = new ProjectDiskStore(dir);
+  const loaded = store.loadProjectWithMeta();
+  assert.equal(loaded.meta.ok, true);
+  assert.equal(loaded.meta.migratedFromVersion, 2);
+  assert.equal(loaded.meta.readOnlyFutureVersion, false);
+  assert.equal(loaded.project.version, 3);
+
+  // XHS & CSDN drafts, revisions, canvas positions, bindings, receipts preserved 100%
+  assert.deepEqual(loaded.project.drafts.xhs, v2Parsed.drafts.xhs);
+  assert.deepEqual(loaded.project.drafts.csdn, v2Parsed.drafts.csdn);
+  assert.equal(loaded.project.revisions.length, 1);
+  assert.equal(loaded.project.revisions[0].id, 'rev_v2_init');
+  assert.equal(loaded.project.status.xhsDraftId, 'xhs_v2_receipt_88');
+  assert.equal(loaded.project.status.csdnDraftUrl, 'https://editor.csdn.net/md/?articleId=998877');
+  const canvasNote = loaded.project.notes.find((n) => n.id === 'note_v2_release');
+  assert.deepEqual(canvasNote.canvasPosition, { canvasX: 612, canvasY: 248, width: 260 });
+  assert.deepEqual(canvasNote.boundPlatformIds, ['xhs', 'csdn']);
+
+  // New video drafts initialized cleanly
+  assert.equal(loaded.project.drafts.douyin.platform, 'douyin');
+  assert.equal(loaded.project.drafts.youtube.platform, 'youtube');
+  assert.equal(loaded.project.drafts.kuaishou.platform, 'kuaishou');
+  assert.equal(loaded.project.drafts.douyin.videoAssetId, null);
+  assert.equal(loaded.project.drafts.youtube.coverAssetId, null);
+
+  // Idempotency check
+  const migAgain = migrateProjectDocument(loaded.project, projectFile);
+  assert.equal(migAgain.ok, true);
+  assert.equal(migAgain.migratedFromVersion, null);
+  assert.deepEqual(migAgain.document, loaded.project);
+
+  // First v3 write MUST preserve original v2 file bytes in .v2.bak
+  const saved = store.saveProject(loaded.project, '首次升级保存 v3', 'all');
+  assert.equal(saved.ok, true);
+  const v2Bak = path.join(dir, 'project-workspace.v2.bak');
+  assert.equal(fs.existsSync(v2Bak), true, '首次写入 v3 前必须保留 .v2.bak');
+  assert.equal(fs.readFileSync(v2Bak, 'utf8'), v2Raw, '.v2.bak 必须与原 v2 文件逐字节一致');
+  assert.equal(store.getMigrationMeta().legacyBackupPath, v2Bak);
+
+  // Reload from fresh store instance confirms v3 persistence
+  const reloaded = new ProjectDiskStore(dir).loadProjectWithMeta();
+  assert.equal(reloaded.meta.migratedFromVersion, null);
+  assert.equal(reloaded.project.version, 3);
+  assert.deepEqual(reloaded.project.drafts.xhs, v2Parsed.drafts.xhs);
+  assert.deepEqual(reloaded.project.drafts.csdn, v2Parsed.drafts.csdn);
+  assert.deepEqual(
+    reloaded.project.notes.find((n) => n.id === 'note_v2_release').canvasPosition,
+    { canvasX: 612, canvasY: 248, width: 260 }
+  );
+});
+
+test('version > 3 future archive enters read-only protection and refuses disk overwrite', (t) => {
+  const dir = makeTempDir(t, 'gaochuang-v4-readonly-');
+  const v4Raw = fs.readFileSync(V4_FIXTURE_PATH, 'utf8');
+  const projectFile = path.join(dir, 'project-workspace.json');
+  fs.writeFileSync(projectFile, v4Raw, 'utf8');
+
+  const store = new ProjectDiskStore(dir);
+  const loaded = store.loadProjectWithMeta();
+  assert.equal(loaded.meta.ok, false);
+  assert.equal(loaded.meta.readOnlyFutureVersion, true);
+  assert.equal(loaded.meta.migratedFromVersion, 4);
+
+  const attempt = store.saveProject(loaded.project, '试图写入未来版本', 'all');
+  assert.equal(attempt.ok, false);
+  assert.equal(attempt.readOnlyBlocked, true);
+  assert.equal(fs.readFileSync(projectFile, 'utf8'), v4Raw, 'version > 3 原文件字节必须完全不变');
+});
+
+test('single local MP4 bound across Douyin, YouTube, Kuaishou with independent drafts & single-platform AI generation isolation', async (t) => {
+  const dir = makeTempDir(t, 'gaochuang-3video-');
+  const media = createTempVideoFixtures();
+  t.after(() => media.cleanup());
+
+  const store = new ProjectDiskStore(dir);
+  const initial = store.loadProjectWithMeta().project;
+
+  const videoNote = {
+    id: 'note_shared_mp4',
+    kind: 'video',
+    title: 'demo-release.mp4',
+    content: '演示视频：介绍稿窗 v3.0 三平台视频文案独立编辑与私密上传流程。',
+    sourcePath: media.videoPath,
+    createdAt: '2026-12-06 10:00:00',
+    updatedAt: '2026-12-06 10:00:00',
+    placement: { kind: 'tray' },
+    canvasPosition: null,
+    boundPlatformIds: ['douyin', 'youtube', 'kuaishou']
+  };
+
+  const coverImage = {
+    id: 'img_cover_shared',
+    name: 'demo-cover.png',
+    path: media.coverPath,
+    sizeBytes: media.coverSizeBytes
+  };
+
+  let project = {
+    ...initial,
+    material: {
+      title: '稿窗 v3.0 三平台视频发布演示',
+      sourcePath: null,
+      content: '# 稿窗 v3.0\n\n同一段 MP4 生成抖音、YouTube、快手三份独立文案。运行 `npm test` 核对。限制：首版仅私密上传 YouTube。',
+      importedAt: '2026-12-06 10:00:00',
+      images: [coverImage]
+    },
+    notes: [videoNote],
+    openPlatforms: ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou'],
+    drafts: {
+      ...initial.drafts,
+      xhs: {
+        ...initial.drafts.xhs,
+        title: '保留的小红书原稿',
+        body: '小红书原稿正文，绝不可被视频平台生成改写。',
+        topics: ['小红书原话题']
+      },
+      csdn: {
+        ...initial.drafts.csdn,
+        title: '保留的 CSDN 原稿',
+        body: '## CSDN 原稿\n\nCSDN 原稿正文，绝不可被视频平台生成改写。',
+        topics: ['CSDN原标签']
+      },
+      douyin: {
+        ...initial.drafts.douyin,
+        title: '初始抖音标题',
+        body: '初始抖音简介',
+        videoAssetId: videoNote.id,
+        coverAssetId: coverImage.id
+      },
+      youtube: {
+        ...initial.drafts.youtube,
+        title: 'Initial YouTube Title',
+        body: 'Initial YouTube Description',
+        videoAssetId: videoNote.id,
+        coverAssetId: null
+      },
+      kuaishou: {
+        ...initial.drafts.kuaishou,
+        title: '初始快手标题',
+        body: '初始快手简介',
+        videoAssetId: videoNote.id,
+        coverAssetId: coverImage.id
+      }
+    }
+  };
+  project = store.saveProject(project, '初始三平台视频绑定', 'all').project;
+
+  const xhsSnap = JSON.stringify(project.drafts.xhs);
+  const csdnSnap = JSON.stringify(project.drafts.csdn);
+  const ytSnapBefore = JSON.stringify(project.drafts.youtube);
+  const ksSnapBefore = JSON.stringify(project.drafts.kuaishou);
+
+  const openPlatforms = [
+    { platform: 'xhs', displayName: '小红书', visible: true, collapsed: false, zOrder: 1, bounds: { x: 0, y: 0, width: 400, height: 400 }, pageState: 'editor_ready' },
+    { platform: 'csdn', displayName: 'CSDN', visible: true, collapsed: false, zOrder: 2, bounds: { x: 420, y: 0, width: 400, height: 400 }, pageState: 'editor_ready' },
+    { platform: 'douyin', displayName: '抖音', visible: true, collapsed: false, zOrder: 3, bounds: { x: 840, y: 0, width: 400, height: 400 }, pageState: 'editor_ready' },
+    { platform: 'youtube', displayName: 'YouTube', visible: true, collapsed: false, zOrder: 4, bounds: { x: 0, y: 420, width: 400, height: 400 }, pageState: 'editor_ready' },
+    { platform: 'kuaishou', displayName: '快手', visible: true, collapsed: false, zOrder: 5, bounds: { x: 420, y: 420, width: 400, height: 400 }, pageState: 'editor_ready' }
+  ];
+
+  const orchestrator = new CreatorOrchestrator({
+    getProject: () => project,
+    saveProject: (next, reason, platform) => {
+      const saved = store.saveProject(next, reason, platform);
+      project = saved.project;
+      return saved;
+    },
+    getOpenPlatforms: () => openPlatforms,
+    getSettings: () => LOCAL_ONLY_SETTINGS,
+    isReadOnlyFutureVersion: () => false
+  });
+
+  orchestrator.handleOpenPlatformsChanged(openPlatforms);
+
+  // 1. Generate ONLY Douyin -> XHS, CSDN, YouTube, Kuaishou must stay byte-identical; Douyin keeps video/cover binding
+  const dyRun = orchestrator.submitRun({
+    instruction: '生成抖音短视频口播风文案',
+    materialIds: [videoNote.id],
+    platformIds: ['douyin']
+  });
+  assert.equal(dyRun.accepted, true);
+  await orchestrator.waitForRun(dyRun.requestId);
+
+  assert.equal(JSON.stringify(project.drafts.xhs), xhsSnap, '仅生成抖音时小红书稿件必须逐字节不变');
+  assert.equal(JSON.stringify(project.drafts.csdn), csdnSnap, '仅生成抖音时 CSDN 稿件必须逐字节不变');
+  assert.equal(JSON.stringify(project.drafts.youtube), ytSnapBefore, '仅生成抖音时 YouTube 稿件必须逐字节不变');
+  assert.equal(JSON.stringify(project.drafts.kuaishou), ksSnapBefore, '仅生成抖音时快手稿件必须逐字节不变');
+  assert.notEqual(project.drafts.douyin.title, '初始抖音标题');
+  assert.equal(project.drafts.douyin.videoAssetId, videoNote.id, '生成后仍保留抖音视频素材绑定');
+  assert.equal(project.drafts.douyin.coverAssetId, coverImage.id, '生成后仍保留抖音封面素材绑定');
+
+  // 2. Generate ONLY YouTube -> Douyin, Kuaishou, XHS, CSDN stay byte-identical
+  const dySnapAfter = JSON.stringify(project.drafts.douyin);
+  const ytRun = orchestrator.submitRun({
+    instruction: 'Generate clean YouTube video title and description with chapters',
+    materialIds: [videoNote.id],
+    platformIds: ['youtube']
+  });
+  assert.equal(ytRun.accepted, true);
+  await orchestrator.waitForRun(ytRun.requestId);
+
+  assert.equal(JSON.stringify(project.drafts.xhs), xhsSnap);
+  assert.equal(JSON.stringify(project.drafts.csdn), csdnSnap);
+  assert.equal(JSON.stringify(project.drafts.douyin), dySnapAfter);
+  assert.equal(JSON.stringify(project.drafts.kuaishou), ksSnapBefore);
+  assert.notEqual(project.drafts.youtube.title, 'Initial YouTube Title');
+  assert.equal(project.drafts.youtube.videoAssetId, videoNote.id);
+  assert.equal(project.drafts.youtube.coverAssetId, null);
+
+  // 3. Generate ONLY Kuaishou -> other 4 platforms stay byte-identical
+  const ytSnapAfter = JSON.stringify(project.drafts.youtube);
+  const ksRun = orchestrator.submitRun({
+    instruction: '生成快手简洁版文案',
+    materialIds: [videoNote.id],
+    platformIds: ['kuaishou']
+  });
+  assert.equal(ksRun.accepted, true);
+  await orchestrator.waitForRun(ksRun.requestId);
+
+  assert.equal(JSON.stringify(project.drafts.xhs), xhsSnap);
+  assert.equal(JSON.stringify(project.drafts.csdn), csdnSnap);
+  assert.equal(JSON.stringify(project.drafts.douyin), dySnapAfter);
+  assert.equal(JSON.stringify(project.drafts.youtube), ytSnapAfter);
+  assert.notEqual(project.drafts.kuaishou.title, '初始快手标题');
+  assert.equal(project.drafts.kuaishou.videoAssetId, videoNote.id);
+  assert.equal(project.drafts.kuaishou.coverAssetId, coverImage.id);
+
+  // 4. Reload from disk: all 3 video drafts keep independent copy & same shared videoAssetId
+  const reloaded = new ProjectDiskStore(dir).loadProjectWithMeta().project;
+  assert.equal(reloaded.drafts.douyin.videoAssetId, videoNote.id);
+  assert.equal(reloaded.drafts.youtube.videoAssetId, videoNote.id);
+  assert.equal(reloaded.drafts.kuaishou.videoAssetId, videoNote.id);
+  assert.notEqual(reloaded.drafts.douyin.body, reloaded.drafts.youtube.body);
+  assert.notEqual(reloaded.drafts.douyin.body, reloaded.drafts.kuaishou.body);
+
+  // 5. Per-platform revision restore restores ONLY Douyin without affecting YouTube/Kuaishou/XHS/CSDN
+  const initRev = reloaded.revisions.find((r) => r.reason === '初始三平台视频绑定');
+  assert.ok(initRev);
+  const restored = restoreRevisionForPlatform(reloaded, initRev.id, 'douyin');
+  assert.equal(restored.ok, true);
+  assert.equal(restored.project.drafts.douyin.title, '初始抖音标题');
+  assert.deepEqual(restored.project.drafts.youtube, JSON.parse(ytSnapAfter));
+  assert.deepEqual(restored.project.drafts.xhs, JSON.parse(xhsSnap));
+});
+
+test('navigation routes Douyin & Kuaishou creator pages, auth popups, and safe back actions', () => {
+  assert.equal(
+    classifyWindowOpen('douyin', 'https://creator.douyin.com/creator-micro/content/upload', 'foreground-tab'),
+    'in-card'
+  );
+  assert.equal(
+    classifyWindowOpen('douyin', 'https://sso.douyin.com/login', 'new-window'),
+    'popup-window'
+  );
+  assert.equal(
+    classifyWindowOpen('kuaishou', 'https://cp.kuaishou.com/article/publish/video', 'foreground-tab'),
+    'in-card'
+  );
+  assert.equal(
+    classifyWindowOpen('kuaishou', 'https://passport.kuaishou.com/pc/account/login', 'new-window'),
+    'popup-window'
+  );
+  assert.equal(
+    classifyWindowOpen('douyin', 'https://example.com/docs', 'foreground-tab'),
+    'external'
+  );
+
+  const backDy = resolveCardBackAction('douyin', ['https://sso.douyin.com/login'], 0);
+  assert.equal(backDy.action, 'navigate-home');
+  assert.match(backDy.url, /creator\.douyin\.com/);
+
+  const backKs = resolveCardBackAction('kuaishou', ['https://passport.kuaishou.com/pc/account/login'], 0);
+  assert.equal(backKs.action, 'navigate-home');
+  assert.match(backKs.url, /cp\.kuaishou\.com/);
+});

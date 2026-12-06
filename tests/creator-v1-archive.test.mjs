@@ -33,7 +33,7 @@ function tempDir(t) {
 }
 
 function withoutVolatileStatus(status) {
-  const { localSavedAt: _savedAt, ...rest } = status;
+  const { localSavedAt: _savedAt, douyin: _dy, kuaishou: _ks, youtube: _yt, ...rest } = status;
   return rest;
 }
 
@@ -70,10 +70,14 @@ test('real v1 archive: production LocalStore keeps both manuscripts, history, st
   const store = new LocalStore(base);
   const project = store.loadProject();
 
-  assert.equal(project.version, 2);
+  assert.equal(project.version, 3);
   assert.equal(store.getMigrationMeta().migratedFromVersion, 1);
   assert.equal(project.projectName, template.projectName);
-  assert.deepEqual(project.drafts, materialized.raw.drafts, '两份手稿应逐字段原样读回');
+  assert.deepEqual(project.drafts.xhs, materialized.raw.drafts.xhs, '小红书手稿应逐字段原样读回');
+  assert.deepEqual(project.drafts.csdn, materialized.raw.drafts.csdn, 'CSDN 手稿应逐字段原样读回');
+  assert.equal(project.drafts.douyin.platform, 'douyin');
+  assert.equal(project.drafts.youtube.platform, 'youtube');
+  assert.equal(project.drafts.kuaishou.platform, 'kuaishou');
   assert.equal(project.drafts.xhs.platform, 'xhs');
   assert.equal(project.drafts.csdn.platform, 'csdn');
   assert.notDeepEqual(project.drafts.xhs.imageIds, project.drafts.csdn.imageIds);
@@ -127,12 +131,14 @@ test('CSDN-only generation then production save + reload: XHS stays byte-identic
   assert.equal(res.modeUsed, 'structured-local');
   assert.equal(res.xhs, undefined, '只选 CSDN 时不应返回小红书稿件');
   assert.ok(res.csdn?.title);
-  assert.deepEqual(project.drafts, materialized.raw.drafts, '生成器不应就地修改入参');
+  assert.deepEqual(project.drafts.xhs, materialized.raw.drafts.xhs, '生成器不应就地修改入参（xhs）');
+  assert.deepEqual(project.drafts.csdn, materialized.raw.drafts.csdn, '生成器不应就地修改入参（csdn）');
 
   // 与 DockApp.handleGenerate 相同的调用点合并（res 缺省平台沿用原稿）；保存/落盘/读回均为生产实现。
   const next = {
     ...project,
     drafts: {
+      ...project.drafts,
       xhs: res.xhs ?? project.drafts.xhs,
       csdn: res.csdn ?? project.drafts.csdn
     }
