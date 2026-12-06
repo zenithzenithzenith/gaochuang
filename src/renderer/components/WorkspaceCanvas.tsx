@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  KNOWN_PLATFORM_IDS,
   NOTE_CANVAS_LIMITS,
+  PLATFORM_CARD_MODE,
   PLATFORM_DISPLAY_NAMES,
   type MaterialNote,
   type MaterialNoteKind,
@@ -17,8 +19,11 @@ import type {
   ImageAsset,
   PlatformId,
   PlatformPageStatus,
-  ShieldPointerEvent
+  ProjectDocument,
+  ShieldPointerEvent,
+  YouTubeAuthStatus
 } from '../../shared/types';
+import { YouTubeCard } from './YouTubeCard';
 
 function formatNoteKindLabel(kind: MaterialNoteKind): string {
   switch (kind) {
@@ -84,6 +89,8 @@ interface ActiveInteraction {
 
 interface WorkspaceCanvasProps {
   pages: 'dual' | 'xhs' | 'csdn';
+  project: ProjectDocument | null;
+  youtubeAuth: YouTubeAuthStatus | null;
   pageStatuses: Record<PlatformId, PlatformPageStatus>;
   notes: MaterialNote[];
   images: ImageAsset[];
@@ -91,6 +98,8 @@ interface WorkspaceCanvasProps {
   onSelectActivePlatform: (platform: PlatformId) => void;
   onRemoveNoteFromCanvas: (noteId: string) => void;
   onNoteLayoutError: (message: string) => void;
+  onTogglePlatformCard: (platform: PlatformId, open: boolean) => void;
+  onShowToast: (message: string) => void;
 }
 
 const LOGO_TILE_SIZE = 54;
@@ -144,36 +153,49 @@ function getNoteRect(position: NoteCanvasPosition, camera: CameraState): ScreenR
   };
 }
 
-function createInitialCards(pages: 'dual' | 'xhs' | 'csdn'): CardLayout[] {
+function createCardLayout(platform: PlatformId, idx: number, existingCards: CardLayout[]): CardLayout {
+  const maxZ = existingCards.reduce((acc, c) => Math.max(acc, c.zOrder), 12);
+  const offset = idx * 42;
+  const width = platform === 'youtube' ? 560 : 660;
+  const height = 780;
+  return {
+    platform,
+    displayName: PLATFORM_DISPLAY_NAMES[platform],
+    left: 28 + offset,
+    top: TOP_SAFE_INSET + (idx >= 2 ? 28 : 0),
+    width,
+    height,
+    expandedHeight: height,
+    collapsed: false,
+    zOrder: maxZ + 1,
+    userZoom: 1
+  };
+}
+
+function createInitialCards(pages: 'dual' | 'xhs' | 'csdn', openPlatforms?: PlatformId[]): CardLayout[] {
+  const targetPlatforms: PlatformId[] = [];
+  if (pages === 'dual' || pages === 'xhs') targetPlatforms.push('xhs');
+  if (pages === 'dual' || pages === 'csdn') targetPlatforms.push('csdn');
+  if (Array.isArray(openPlatforms)) {
+    for (const pid of openPlatforms) {
+      if (!targetPlatforms.includes(pid)) targetPlatforms.push(pid);
+    }
+  }
   const list: CardLayout[] = [];
-  if (pages === 'dual' || pages === 'xhs') {
+  targetPlatforms.forEach((platform, idx) => {
     list.push({
-      platform: 'xhs',
-      displayName: '小红书',
-      left: 28,
-      top: TOP_SAFE_INSET,
-      width: 660,
+      platform,
+      displayName: PLATFORM_DISPLAY_NAMES[platform],
+      left: idx === 0 ? 28 : idx === 1 ? 706 : 28 + idx * 64,
+      top: TOP_SAFE_INSET + (idx >= 2 ? 28 : 0),
+      width: platform === 'youtube' ? 560 : 660,
       height: 780,
       expandedHeight: 780,
       collapsed: false,
-      zOrder: 11,
+      zOrder: 11 + idx,
       userZoom: 1
     });
-  }
-  if (pages === 'dual' || pages === 'csdn') {
-    list.push({
-      platform: 'csdn',
-      displayName: 'CSDN',
-      left: 706,
-      top: TOP_SAFE_INSET,
-      width: 660,
-      height: 780,
-      expandedHeight: 780,
-      collapsed: false,
-      zOrder: 12,
-      userZoom: 1
-    });
-  }
+  });
   return list;
 }
 
@@ -195,6 +217,46 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
       </span>
     );
   }
+  if (platform === 'douyin') {
+    const fontSize = Math.max(11, Math.round(tilePx * 0.29));
+    return (
+      <span
+        style={{
+          fontSize,
+          fontWeight: 800,
+          lineHeight: 1,
+          color: '#ffffff',
+          textShadow: '-1px -1px 0 #00f2ea, 1px 1px 0 #ff0050'
+        }}
+      >
+        抖音
+      </span>
+    );
+  }
+  if (platform === 'youtube') {
+    const svgSize = Math.max(22, Math.round(tilePx * 0.56));
+    return (
+      <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <rect x="4" y="8" width="28" height="20" rx="6" fill="#ffffff" />
+        <polygon points="15,13 24,18 15,23" fill="#dc2626" />
+      </svg>
+    );
+  }
+  if (platform === 'kuaishou') {
+    const fontSize = Math.max(11, Math.round(tilePx * 0.29));
+    return (
+      <span
+        style={{
+          fontSize,
+          fontWeight: 800,
+          lineHeight: 1,
+          color: '#ffffff'
+        }}
+      >
+        快手
+      </span>
+    );
+  }
   const svgSize = Math.max(22, Math.round(tilePx * 0.56));
   return (
     <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
@@ -209,25 +271,33 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
   );
 }
 
+function createPlatformRecord<T>(value: T): Record<PlatformId, T> {
+  return { xhs: value, csdn: value, douyin: value, youtube: value, kuaishou: value };
+}
+
 export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   pages,
+  project,
+  youtubeAuth,
   pageStatuses,
   notes,
   images,
   resetCameraTick,
   onSelectActivePlatform,
   onRemoveNoteFromCanvas,
-  onNoteLayoutError
+  onNoteLayoutError,
+  onTogglePlatformCard,
+  onShowToast
 }) => {
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const bodySlotRefs = useRef<Record<PlatformId, HTMLDivElement | null>>({ xhs: null, csdn: null });
+  const bodySlotRefs = useRef<Record<PlatformId, HTMLDivElement | null>>(createPlatformRecord(null));
   const zCounterRef = useRef(20);
   const interactionRef = useRef<ActiveInteraction | null>(null);
-  const lastAppliedZoomRef = useRef<Record<PlatformId, number>>({ xhs: 1, csdn: 1 });
+  const lastAppliedZoomRef = useRef<Record<PlatformId, number>>(createPlatformRecord(1));
   const lastSelectionCursorRef = useRef<string>('default');
-  const bounceTimersRef = useRef<Record<PlatformId, number | null>>({ xhs: null, csdn: null });
+  const bounceTimersRef = useRef<Record<PlatformId, number | null>>(createPlatformRecord(null));
 
-  const [cards, setCards] = useState<CardLayout[]>(() => createInitialCards(pages));
+  const [cards, setCards] = useState<CardLayout[]>(() => createInitialCards(pages, project?.openPlatforms));
   const [camera, setCamera] = useState<CameraState>({ panX: 0, panY: 0, zoom: 1 });
   const [ctrlMode, setCtrlMode] = useState(false);
   const [shiftZoomMode, setShiftZoomMode] = useState(false);
@@ -238,11 +308,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [notePreviews, setNotePreviews] = useState<Record<string, NoteCanvasPosition>>({});
   const [marqueeRect, setMarqueeRect] = useState<ScreenRect | null>(null);
   const [isDraggingSelection, setIsDraggingSelection] = useState(false);
-  const [qBouncing, setQBouncing] = useState<Record<PlatformId, boolean>>({ xhs: false, csdn: false });
+  const [qBouncing, setQBouncing] = useState<Record<PlatformId, boolean>>(createPlatformRecord(false));
   const [workspaceSize, setWorkspaceSize] = useState({ width: 0, height: 0 });
   const [dropHitPlatform, setDropHitPlatform] = useState<PlatformId | null>(null);
   const dropHitTimerRef = useRef<number | null>(null);
   const initializedLayoutRef = useRef(false);
+  const syncedInitialOpenPlatformsRef = useRef(false);
 
   const cardsRef = useRef(cards);
   cardsRef.current = cards;
@@ -350,8 +421,53 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!project || syncedInitialOpenPlatformsRef.current) return;
+    syncedInitialOpenPlatformsRef.current = true;
+    const desired = project.openPlatforms || [];
+    if (desired.length === 0) return;
+    setCards((prev) => {
+      const next = [...prev];
+      desired.forEach((pid, idx) => {
+        if (!next.some((c) => c.platform === pid)) {
+          next.push(createCardLayout(pid, idx, next));
+        }
+      });
+      return next;
+    });
+  }, [project]);
+
+  useEffect(() => {
+    const offToggle = window.gaoChuangApi.onPlatformCardToggleRequested(({ platform, open }) => {
+      setCards((prev) => {
+        const exists = prev.some((c) => c.platform === platform);
+        if (open) {
+          if (exists) {
+            zCounterRef.current += 1;
+            const nextZ = zCounterRef.current;
+            return prev.map((c) =>
+              c.platform === platform ? { ...c, collapsed: false, zOrder: nextZ } : c
+            );
+          }
+          zCounterRef.current += 1;
+          const card = createCardLayout(platform, prev.length, prev);
+          card.zOrder = zCounterRef.current;
+          return [...prev, card];
+        }
+        if (!exists) return prev;
+        return prev.filter((c) => c.platform !== platform);
+      });
+      if (!open) {
+        setSelectedPlatforms((prev) => prev.filter((p) => p !== platform));
+      } else {
+        onSelectActivePlatform(platform);
+      }
+    });
+    return () => offToggle();
+  }, [onSelectActivePlatform]);
+
+  useEffect(() => {
     return () => {
-      for (const p of ['xhs', 'csdn'] as PlatformId[]) {
+      for (const p of KNOWN_PLATFORM_IDS) {
         const t = bounceTimersRef.current[p];
         if (t !== null) window.clearTimeout(t);
       }
@@ -412,6 +528,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         rect.bottom > TITLEBAR_CLIP_Y &&
         rect.top < viewH;
 
+      const pageState =
+        card.platform === 'youtube'
+          ? youtubeAuth?.authorized
+            ? 'editor_ready'
+            : 'login_required'
+          : pageStatusesRef.current[card.platform]?.state || 'unknown';
+
       geometryCards.push({
         platform: card.platform,
         displayName: card.displayName,
@@ -422,7 +545,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         visible,
         collapsed: card.collapsed,
         zOrder: card.zOrder,
-        pageState: pageStatusesRef.current[card.platform]?.state || 'unknown'
+        pageState
       });
 
       return {
@@ -436,7 +559,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         zOrder: card.zOrder
       };
     });
-    window.gaoChuangApi.syncCardBounds(payload);
+    window.gaoChuangApi.syncCardBounds(payload.filter((item) => PLATFORM_CARD_MODE[item.platform] === 'webview'));
     window.gaoChuangApi.syncWorkspaceGeometry({
       canvasRect: {
         x: Math.round(canvasRectDom.left),
@@ -447,13 +570,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       camera: { ...cameraRef.current },
       cards: geometryCards
     });
-  }, [getCardScreenRect]);
+  }, [getCardScreenRect, youtubeAuth?.authorized]);
 
   // Sync WebContentsView bounds and combined zoom (card.userZoom * camera.zoom) after layout updates
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
       syncNativeBounds(cards);
       for (const card of cards) {
+        if (PLATFORM_CARD_MODE[card.platform] !== 'webview') continue;
         const targetZoom = Math.round(clamp(card.userZoom * camera.zoom, 0.25, 2.5) * 100) / 100;
         if (Math.abs(lastAppliedZoomRef.current[card.platform] - targetZoom) >= 0.02) {
           lastAppliedZoomRef.current[card.platform] = targetZoom;
@@ -746,10 +870,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       const combinedZoom = Math.round(clamp(nextUserZoom * cameraRef.current.zoom, 0.25, 2.5) * 100) / 100;
       lastAppliedZoomRef.current[hit.card.platform] = combinedZoom;
-      void window.gaoChuangApi.setCardZoom(hit.card.platform, combinedZoom, {
-        localX: hit.localX,
-        localY: hit.localY
-      });
+      if (PLATFORM_CARD_MODE[hit.card.platform] === 'webview') {
+        void window.gaoChuangApi.setCardZoom(hit.card.platform, combinedZoom, {
+          localX: hit.localX,
+          localY: hit.localY
+        });
+      }
 
       setCards((prev) =>
         prev.map((c) => (c.platform === hit.card.platform ? { ...c, userZoom: nextUserZoom } : c))
@@ -1288,6 +1414,50 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         onMouseMove={handleCanvasMouseMove}
         onMouseLeave={handleCanvasMouseLeave}
       >
+        <nav
+          className="workspace-platform-bar"
+          aria-label="工作区平台卡片开关"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {KNOWN_PLATFORM_IDS.map((pid) => {
+            const card = cards.find((c) => c.platform === pid);
+            const isOpen = Boolean(card);
+            return (
+              <span key={pid} className={`ws-platform-chip ${isOpen ? 'is-open' : ''}`}>
+                <button
+                  type="button"
+                  className="ws-platform-chip-main"
+                  aria-pressed={isOpen}
+                  title={isOpen ? `聚焦 ${PLATFORM_DISPLAY_NAMES[pid]} 卡片` : `打开 ${PLATFORM_DISPLAY_NAMES[pid]} 卡片`}
+                  onClick={() => {
+                    if (!isOpen) {
+                      onTogglePlatformCard(pid, true);
+                    } else if (card?.collapsed) {
+                      expandBoard(pid);
+                    } else {
+                      bringToFront(pid);
+                    }
+                  }}
+                >
+                  <span className={`ws-platform-dot platform-${pid}`} aria-hidden="true" />
+                  <span>{PLATFORM_DISPLAY_NAMES[pid]}</span>
+                </button>
+                {isOpen && (
+                  <button
+                    type="button"
+                    className="ws-platform-chip-close"
+                    aria-label={`关闭 ${PLATFORM_DISPLAY_NAMES[pid]} 卡片`}
+                    title={`关闭 ${PLATFORM_DISPLAY_NAMES[pid]} 卡片（本地稿件会保留）`}
+                    onClick={() => onTogglePlatformCard(pid, false)}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            );
+          })}
+        </nav>
+
         {cards.map((card) => {
           const rect = getCardScreenRect(card, camera);
           const isSelected = selectedPlatforms.includes(card.platform);
@@ -1335,8 +1505,29 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     ref={(node) => {
                       bodySlotRefs.current[card.platform] = node;
                     }}
-                    className="card-board-surface"
+                    className={`card-board-surface ${card.platform === 'youtube' ? 'is-native-card' : ''}`}
+                    onDoubleClick={
+                      card.platform === 'youtube'
+                        ? (e) => {
+                            const r = e.currentTarget.getBoundingClientRect();
+                            if (e.clientX - r.left <= CORNER_COLLAPSE_PX && e.clientY - r.top <= CORNER_COLLAPSE_PX) {
+                              collapseBoard('youtube');
+                            } else {
+                              bringToFront('youtube');
+                              setSelectedPlatforms(['youtube']);
+                              setSelectedNoteIds([]);
+                            }
+                          }
+                        : undefined
+                    }
                   >
+                    {card.platform === 'youtube' && !isBouncing && (
+                      <YouTubeCard
+                        project={project}
+                        authStatus={youtubeAuth}
+                        onShowToast={onShowToast}
+                      />
+                    )}
                     {isBouncing && (
                       <div className="card-expand-splash">
                         <div className={`card-logo-tile platform-${card.platform}`} style={{ width: 54, height: 54 }}>

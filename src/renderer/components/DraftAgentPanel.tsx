@@ -303,7 +303,13 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
                 </button>
               </div>
               {(() => {
-                const snapDraft = activePreviewRev[previewRevision.platform];
+                const snapDraft =
+                  activePreviewRev.drafts?.[previewRevision.platform] ??
+                  (previewRevision.platform === 'xhs'
+                    ? activePreviewRev.xhs
+                    : previewRevision.platform === 'csdn'
+                      ? activePreviewRev.csdn
+                      : activePreviewRev.xhs);
                 return (
                   <div className="revision-preview-body">
                     <div className="hint-text">快照原因：{activePreviewRev.reason}</div>
@@ -344,7 +350,11 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
                       <div style={{ fontWeight: 600 }}>{rev.reason}</div>
                       <div className="hint-text">
                         {rev.createdAt} · 范围：
-                        {rev.platform === 'both' ? '双平台' : PLATFORM_DISPLAY_NAMES[rev.platform]}
+                        {rev.platform === 'all'
+                          ? '全平台'
+                          : rev.platform === 'both'
+                            ? '双平台'
+                            : PLATFORM_DISPLAY_NAMES[rev.platform]}
                       </div>
                     </div>
                   </div>

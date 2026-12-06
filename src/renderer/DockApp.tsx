@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  isVideoPlatformId,
   PLATFORM_DISPLAY_NAMES,
   type CreatorRunEvent,
   type CreatorRuntimeState,
@@ -7,14 +8,24 @@ import {
   type MaterialNoteKind,
 } from '../shared/creator-contract';
 import { syncReleaseMaterialToNotes } from '../shared/project-migration';
-import type {
-  AdapterResult,
-  AppMenuCommand,
-  BootstrapInfo,
-  DockState,
-  PlatformDraft,
-  PlatformId,
-  ProjectDocument,
+import {
+  createDefaultWebVideoStatus,
+  createDefaultYouTubeStatus,
+  DOUYIN_DRAFTBOX_URL,
+  DOUYIN_UPLOAD_URL,
+  KUAISHOU_DRAFTBOX_URL,
+  KUAISHOU_UPLOAD_URL,
+  YOUTUBE_STUDIO_URL,
+  type AdapterResult,
+  type AppMenuCommand,
+  type BootstrapInfo,
+  type DockState,
+  type PlatformDraft,
+  type PlatformId,
+  type PlatformPageStatus,
+  type ProjectDocument,
+  type VideoPlatformId,
+  type YouTubeAuthStatus,
 } from '../shared/types';
 import { FloatingToolDock, type ToolId } from './components/FloatingToolDock';
 import { CreatorDockPanel, type ConnectionTarget, type EditorPlatformActions, type ModelPendingAction, type NoteDraftInput, type WorkbenchSectionId } from './creator/production';
@@ -37,7 +48,7 @@ const INITIAL_CREATOR_RUNTIME: CreatorRuntimeState = {
   activeRun: null,
   latestResultsByPlatform: {},
   pendingCandidatesByPlatform: {},
-  draftEditSeqByPlatform: { xhs: 0, csdn: 0 },
+  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0 },
   readOnlyFutureVersion: false,
   migrationWarnings: []
 };
@@ -46,6 +57,8 @@ export const DockApp: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
   const [project, setProject] = useState<ProjectDocument | null>(null);
   const [creatorRuntime, setCreatorRuntime] = useState<CreatorRuntimeState>(INITIAL_CREATOR_RUNTIME);
+  const [youtubeAuth, setYoutubeAuth] = useState<YouTubeAuthStatus | null>(null);
+  const [pageStatuses, setPageStatuses] = useState<Partial<Record<PlatformId, PlatformPageStatus>>>({});
   const [migrationBanner, setMigrationBanner] = useState<string | null>(null);
   const [settings, setSettings] = useState<ModelSettingsView | null>(null);
   const [modelPending, setModelPending] = useState<ModelPendingAction | null>(null);
@@ -75,7 +88,7 @@ export const DockApp: React.FC = () => {
     async (
       nextProject: ProjectDocument,
       revisionReason?: string,
-      revisionPlatform: PlatformId | 'both' = 'both'
+      revisionPlatform: PlatformId | 'both' | 'all' = 'all'
     ) => {
       const synced = syncReleaseMaterialToNotes(nextProject, formatNowShort());
       setProject(synced);
@@ -132,12 +145,22 @@ export const DockApp: React.FC = () => {
         images: mergedImages
       },
       drafts: {
+        ...cur.drafts,
         xhs: { ...cur.drafts.xhs, imageIds: allIds },
         csdn: { ...cur.drafts.csdn, imageIds: allIds }
       }
     };
-    await persistProject(next, `导入 ${res.images.length} 张截图`);
+    await persistProject(next, `导入 ${res.images.length} 张截图`, 'all');
   }, [persistProject]);
+
+  const handleImportVideo = useCallback(async () => {
+    const res = await window.gaoChuangApi.importVideoFiles();
+    if (res.error) {
+      setLastFeedback({ ok: false, message: res.error });
+    } else if (res.noteIds.length > 0) {
+      setLastFeedback({ ok: true, message: `已导入 ${res.noteIds.length} 段本地视频，可在抖音 / YouTube / 快手编辑卡中共用。` });
+    }
+  }, []);
 
   const handleLoadDemo = useCallback(async () => {
     const cur = projectRef.current;
@@ -161,11 +184,12 @@ export const DockApp: React.FC = () => {
           images: res.images
         },
         drafts: {
+          ...cur.drafts,
           xhs: { ...cur.drafts.xhs, imageIds: imgIds },
           csdn: { ...cur.drafts.csdn, imageIds: imgIds }
         }
       };
-      await persistProject(next, '加载内置示例素材（1份发布说明 + 2张截图）');
+      await persistProject(next, '加载内置示例素材（1份发布说明 + 2张截图）', 'all');
     } finally {
       setBusyAction(null);
     }
@@ -175,12 +199,13 @@ export const DockApp: React.FC = () => {
     let active = true;
 
     async function init() {
-      const [info, loadedProject, loadedSettings, runtime, migMeta] = await Promise.all([
+      const [info, loadedProject, loadedSettings, runtime, migMeta, ytAuth] = await Promise.all([
         window.gaoChuangApi.getBootstrapInfo(),
         window.gaoChuangApi.loadProject(),
         window.gaoChuangApi.getModelSettings(),
         window.gaoChuangApi.getCreatorRuntimeState(),
-        window.gaoChuangApi.getProjectMigrationMeta()
+        window.gaoChuangApi.getProjectMigrationMeta(),
+        window.gaoChuangApi.getYouTubeAuthStatus()
       ]);
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
@@ -188,12 +213,13 @@ export const DockApp: React.FC = () => {
       setProject(loadedProject);
       setSettings(loadedSettings);
       setCreatorRuntime(runtime);
+      setYoutubeAuth(ytAuth);
       if (migMeta.readOnlyFutureVersion) {
         setMigrationBanner(migMeta.warnings[0] || '检测到更高版本存档，已进入只读保护模式。');
       } else if (migMeta.backupCreatedPath) {
         setMigrationBanner(migMeta.warnings[0] || `原损坏文件已备份至：${migMeta.backupCreatedPath}`);
       } else if (migMeta.migratedFromVersion !== null) {
-        setMigrationBanner(`已兼容读取旧版存档（v${migMeta.migratedFromVersion} → v2），首次保存前将自动保留原文件备份。`);
+        setMigrationBanner(`已兼容读取旧版存档（v${migMeta.migratedFromVersion} → v3），首次保存前将自动保留原文件备份。`);
       }
       if (loadedProject.drafts.xhs.title || loadedProject.drafts.csdn.title) {
         setActiveTool('note');
@@ -276,7 +302,8 @@ export const DockApp: React.FC = () => {
     });
 
     const offStatus = window.gaoChuangApi.onCardStatusChanged((st) => {
-        if (st.platform === 'xhs' && st.bannerObserved) {
+      setPageStatuses((prev) => ({ ...prev, [st.platform]: st }));
+      if (st.platform === 'xhs' && st.bannerObserved) {
         setProject((prev) =>
           prev && !prev.status.xhsBannerObserved
             ? {
@@ -290,6 +317,10 @@ export const DockApp: React.FC = () => {
             : prev
         );
       }
+    });
+
+    const offYtAuth = window.gaoChuangApi.onYouTubeAuthChanged((st) => {
+      setYoutubeAuth(st);
     });
 
     const offPlatform = window.gaoChuangApi.onPlatformSelected((p) => {
@@ -375,6 +406,7 @@ export const DockApp: React.FC = () => {
       offCreatorEvent();
       offOpenReview();
       offStatus();
+      offYtAuth();
       offPlatform();
       offDockState();
       offComposer();
@@ -519,12 +551,12 @@ export const DockApp: React.FC = () => {
 
   const handleRestoreRevisionForPlatform = async (
     revisionId: string,
-    target: PlatformId | 'both'
+    target: PlatformId | 'both' | 'all'
   ) => {
     const res = await window.gaoChuangApi.restoreRevisionForPlatform(revisionId, target);
     if (res.ok) {
       setProject(res.project);
-      const label = target === 'both' ? '双平台' : PLATFORM_DISPLAY_NAMES[target];
+      const label = target === 'all' ? '全平台' : target === 'both' ? '双平台' : PLATFORM_DISPLAY_NAMES[target];
       setLastFeedback({
         ok: true,
         message: `已自动备份恢复前当前稿，并完成 ${label} 版本恢复。`
@@ -537,6 +569,11 @@ export const DockApp: React.FC = () => {
   const handleFillPlatform = async (platform: PlatformId) => {
     const cur = projectRef.current;
     if (!cur || busyAction) return;
+    if (platform === 'youtube') {
+      window.gaoChuangApi.focusPlatformCard('youtube');
+      setLastFeedback({ ok: true, message: 'YouTube 采用桌面私密上传卡，请在右侧卡片核对预览和频道后确认上传。' });
+      return;
+    }
     setBusyAction(`fill-${platform}`);
     setActivePlatform(platform);
     try {
@@ -550,21 +587,62 @@ export const DockApp: React.FC = () => {
       if (res.ok) {
         const now = formatNowShort();
         const latest = projectRef.current ?? cur;
-        const nextStatus =
-          platform === 'xhs'
-            ? {
-                ...latest.status,
-                xhsFilledAt: now,
-                xhsFillSummary: res.message,
-                xhsBannerObserved: Boolean(res.details?.bannerObserved) || cur.status.xhsBannerObserved,
-                xhsBannerText: String(res.details?.bannerText || cur.status.xhsBannerText || '')
+        if (platform === 'xhs') {
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              xhsFilledAt: now,
+              xhsFillSummary: res.message,
+              xhsBannerObserved: Boolean(res.details?.bannerObserved) || cur.status.xhsBannerObserved,
+              xhsBannerText: String(res.details?.bannerText || cur.status.xhsBannerText || '')
+            }
+          });
+        } else if (platform === 'csdn') {
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              csdnFilledAt: now,
+              csdnFillSummary: res.message
+            }
+          });
+        } else if (platform === 'douyin' || platform === 'kuaishou') {
+          const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
+          const draftSupported = Boolean(res.details?.draftSupported);
+          const filledFields = Array.isArray(res.details?.filledFields)
+            ? res.details.filledFields.filter((f): f is string => typeof f === 'string')
+            : prevVid.filledFields;
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              [platform]: {
+                ...prevVid,
+                stage: 'filled_awaiting_confirm',
+                filledAt: now,
+                fillSummary: res.message,
+                filledFields,
+                draftSupported,
+                lastError: null
               }
-            : {
-                ...latest.status,
-                csdnFilledAt: now,
-                csdnFillSummary: res.message
-              };
-        await persistProject({ ...latest, status: nextStatus });
+            }
+          });
+        }
+      } else if (platform === 'douyin' || platform === 'kuaishou') {
+        const latest = projectRef.current ?? cur;
+        const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
+        await persistProject({
+          ...latest,
+          status: {
+            ...latest.status,
+            [platform]: {
+              ...prevVid,
+              stage: 'failed',
+              lastError: res.message
+            }
+          }
+        });
       }
     } finally {
       setBusyAction(null);
@@ -573,7 +651,7 @@ export const DockApp: React.FC = () => {
 
   const handleSavePlatformDraft = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur || busyAction) return;
+    if (!cur || busyAction || platform === 'youtube') return;
     setActivePlatform(platform);
     setBusyAction(`save-${platform}`);
     try {
@@ -586,23 +664,47 @@ export const DockApp: React.FC = () => {
       if (res.ok) {
         const now = formatNowShort();
         const latest = projectRef.current ?? cur;
-        const nextStatus =
-          platform === 'xhs'
-            ? {
-                ...latest.status,
-                xhsDraftVerifiedAt: now,
-                xhsDraftId: String(res.details?.draftId || cur.status.xhsDraftId || ''),
-                xhsVerifyMethod: 'indexeddb-receipt' as const
+        if (platform === 'xhs') {
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              xhsDraftVerifiedAt: now,
+              xhsDraftId: String(res.details?.draftId || cur.status.xhsDraftId || ''),
+              xhsVerifyMethod: 'indexeddb-receipt' as const
+            }
+          });
+        } else if (platform === 'csdn') {
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              csdnDraftSavedAt: now,
+              csdnDraftVerifiedAt: null,
+              csdnDraftUrl: String(res.details?.url || cur.status.csdnDraftUrl || ''),
+              csdnVerifyMethod: 'none' as const,
+              csdnSavedContent: res.details?.savedContent as ProjectDocument['status']['csdnSavedContent']
+            }
+          });
+        } else if (platform === 'douyin' || platform === 'kuaishou') {
+          const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              [platform]: {
+                ...prevVid,
+                stage: 'draft_saved',
+                draftSupported: true,
+                draftSavedAt: now,
+                draftVerifiedAt: null,
+                draftVerifyMethod: 'none' as const,
+                fillSummary: res.message,
+                lastError: null
               }
-            : {
-                ...latest.status,
-                csdnDraftSavedAt: now,
-                csdnDraftVerifiedAt: null,
-                csdnDraftUrl: String(res.details?.url || cur.status.csdnDraftUrl || ''),
-                csdnVerifyMethod: 'none' as const,
-                csdnSavedContent: res.details?.savedContent as ProjectDocument['status']['csdnSavedContent']
-              };
-        await persistProject({ ...latest, status: nextStatus });
+            }
+          });
+        }
       }
     } finally {
       setBusyAction(null);
@@ -611,50 +713,140 @@ export const DockApp: React.FC = () => {
 
   const handleOpenPlatformDraftBox = (platform: PlatformId) => {
     setActivePlatform(platform);
+    if (platform === 'youtube') {
+      void window.gaoChuangApi.openExternalUrl(YOUTUBE_STUDIO_URL);
+      return;
+    }
     const url =
       platform === 'xhs'
         ? 'https://creator.xiaohongshu.com/new/note-manager'
-        : 'https://mp.csdn.net/mp_blog/manage/article';
+        : platform === 'csdn'
+          ? 'https://mp.csdn.net/mp_blog/manage/article'
+          : platform === 'douyin'
+            ? DOUYIN_DRAFTBOX_URL
+            : KUAISHOU_DRAFTBOX_URL;
     window.gaoChuangApi.navigateCard(platform, url);
     setLastFeedback({
       ok: true,
       message:
         platform === 'xhs'
-          ? '已在小红书卡片打开笔记管理，请切到「草稿箱 → 图文笔记」点对应稿件「编辑」，加载后点「④ 核对重开页」。'
-          : '已在 CSDN 卡片打开内容管理，请切到「草稿箱」点对应文章「编辑」（自动回到本卡片内重开），再点「④ 核对重开页」。'
+          ? '已在小红书卡片打开笔记管理，请切到「草稿箱 → 图文笔记」点对应稿件「编辑」，加载后点「核对重开页」。'
+          : platform === 'csdn'
+            ? '已在 CSDN 卡片打开内容管理，请切到「草稿箱」点对应文章「编辑」（自动回到本卡片内重开），再点「核对重开页」。'
+            : `已在${PLATFORM_DISPLAY_NAMES[platform]}卡片打开作品管理/草稿箱，请从草稿箱重新打开对应稿件后点击「核对重开页」。`
     });
   };
 
   const handleVerifyReopened = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur || busyAction) return;
+    if (!cur || busyAction || platform === 'youtube') return;
     setActivePlatform(platform);
     setBusyAction(`verify-${platform}`);
     try {
+      const targetDraft =
+        platform === 'csdn'
+          ? { ...cur.drafts.csdn, ...cur.status.csdnSavedContent }
+          : cur.drafts[platform];
       const res = await window.gaoChuangApi.verifyReopenedDraft(
         platform,
-        platform === 'csdn' ? { ...cur.drafts.csdn, ...cur.status.csdnSavedContent } : cur.drafts.xhs,
+        targetDraft,
         cur.material.images
       );
       setLastFeedback(res);
       if (res.ok) {
         const now = formatNowShort();
         const latest = projectRef.current ?? cur;
-        const nextStatus =
-          platform === 'xhs'
-            ? {
-                ...latest.status,
-                xhsDraftVerifiedAt: now,
-                xhsVerifyMethod: 'reopen-check' as const
+        if (platform === 'xhs') {
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              xhsDraftVerifiedAt: now,
+              xhsVerifyMethod: 'reopen-check' as const
+            }
+          });
+        } else if (platform === 'csdn') {
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              csdnDraftVerifiedAt: now,
+              csdnDraftUrl: String(res.details?.url || cur.status.csdnDraftUrl || ''),
+              csdnVerifyMethod: 'reopen-check' as const
+            }
+          });
+        } else if (platform === 'douyin' || platform === 'kuaishou') {
+          const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              [platform]: {
+                ...prevVid,
+                stage: 'draft_verified',
+                draftSupported: true,
+                draftVerifiedAt: now,
+                draftVerifyMethod: 'reopen-check' as const,
+                fillSummary: res.message,
+                lastError: null
               }
-            : {
-                ...latest.status,
-                csdnDraftVerifiedAt: now,
-                csdnDraftUrl: String(res.details?.url || cur.status.csdnDraftUrl || ''),
-                csdnVerifyMethod: 'reopen-check' as const
-              };
-        await persistProject({ ...latest, status: nextStatus });
+            }
+          });
+        }
       }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleExportPublishBundle = async (platform: VideoPlatformId) => {
+    if (busyAction) return;
+    setActivePlatform(platform);
+    setBusyAction(`export-${platform}`);
+    try {
+      const res = await window.gaoChuangApi.exportVideoPublishBundle(platform);
+      setLastFeedback({ ok: res.ok, message: res.message, platform } as AdapterResult);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenOfficialCreatorPage = async (platform: VideoPlatformId) => {
+    setActivePlatform(platform);
+    const ok = await window.gaoChuangApi.openOfficialCreatorPage(platform);
+    setLastFeedback({
+      ok,
+      message: ok
+        ? `已在系统浏览器打开${PLATFORM_DISPLAY_NAMES[platform]}官方创作页。`
+        : `打开${PLATFORM_DISPLAY_NAMES[platform]}官方创作页失败。`
+    });
+  };
+
+  const handleStartYouTubeOAuth = async () => {
+    if (busyAction) return;
+    setActivePlatform('youtube');
+    setBusyAction('youtube-oauth');
+    try {
+      const res = await window.gaoChuangApi.startYouTubeOAuth();
+      setYoutubeAuth(res.status);
+      setLastFeedback({
+        ok: res.ok,
+        message: res.ok
+          ? `YouTube 授权成功：${res.status.channelTitle || res.status.channelId || '已连接频道'}`
+          : res.error || (res.canceled ? '已取消 YouTube 系统浏览器授权。' : 'YouTube 授权失败，请在右侧卡片填写 Google Desktop OAuth Client ID。')
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRetryYouTubeThumbnail = async () => {
+    if (busyAction) return;
+    setActivePlatform('youtube');
+    setBusyAction('youtube-cover');
+    try {
+      const res = await window.gaoChuangApi.retryYouTubeThumbnail();
+      setLastFeedback({ ok: res.ok, message: res.message });
     } finally {
       setBusyAction(null);
     }
@@ -718,21 +910,84 @@ export const DockApp: React.FC = () => {
   // 平台草稿 / 核对 / 改写动作下沉到各平台卡片，仍调用原有处理函数。
   const platformActions = Object.fromEntries(platforms.map((item) => {
     const id = item.platform;
-    const verifyState: EditorPlatformActions['verifyState'] = id === 'csdn' && project.status.csdnDraftSavedAt
-      ? (project.status.csdnVerifyMethod === 'reopen-check' ? 'ok' : 'warn')
-      : null;
+    const isVideo = isVideoPlatformId(id);
+    const isYouTube = id === 'youtube';
+    const liveStatus = pageStatuses[id];
+    const webVideoStatus = id === 'douyin' || id === 'kuaishou' ? project.status[id] ?? createDefaultWebVideoStatus() : null;
+    const ytStatus = isYouTube ? project.status.youtube ?? createDefaultYouTubeStatus() : null;
+
+    const verifyState: EditorPlatformActions['verifyState'] =
+      id === 'csdn' && project.status.csdnDraftSavedAt
+        ? (project.status.csdnVerifyMethod === 'reopen-check' ? 'ok' : 'warn')
+        : webVideoStatus?.draftSavedAt
+          ? (webVideoStatus.draftVerifyMethod === 'reopen-check' ? 'ok' : 'warn')
+          : null;
+
+    let deliveryStageLabel: string | null = null;
+    let deliveryStageTone: EditorPlatformActions['deliveryStageTone'] = 'muted';
+    if (webVideoStatus) {
+      if (webVideoStatus.stage === 'draft_verified') {
+        deliveryStageLabel = '草稿箱重开已核对';
+        deliveryStageTone = 'ok';
+      } else if (webVideoStatus.stage === 'draft_saved') {
+        deliveryStageLabel = '已存草稿 · 待重开核对';
+        deliveryStageTone = 'warn';
+      } else if (webVideoStatus.stage === 'filled_awaiting_confirm') {
+        deliveryStageLabel = '已填入，待人工确认';
+        deliveryStageTone = 'ok';
+      } else if (webVideoStatus.stage === 'fallback_exported') {
+        deliveryStageLabel = '已导出发布包';
+        deliveryStageTone = 'ok';
+      } else if (webVideoStatus.stage === 'failed') {
+        deliveryStageLabel = '自动填入受阻 · 可导出包';
+        deliveryStageTone = 'warn';
+      }
+    } else if (ytStatus) {
+      if (ytStatus.stage === 'uploaded_private' && ytStatus.videoId) {
+        deliveryStageLabel = ytStatus.privacyVerified ? '已私密上传' : '已上传（私密待复核）';
+        deliveryStageTone = 'ok';
+      } else if (ytStatus.stage === 'uploaded_cover_failed' && ytStatus.videoId) {
+        deliveryStageLabel = '已私密上传 · 封面失败';
+        deliveryStageTone = 'warn';
+      } else if (ytStatus.stage === 'unknown_timeout') {
+        deliveryStageLabel = '超时结果未知 · 去 Studio 核对';
+        deliveryStageTone = 'err';
+      } else if (ytStatus.stage === 'uploading_video' || ytStatus.stage === 'uploading_thumbnail') {
+        deliveryStageLabel = '上传中…';
+        deliveryStageTone = 'warn';
+      }
+    }
+
+    const draftSupported =
+      id === 'douyin' || id === 'kuaishou'
+        ? Boolean(liveStatus?.draftSupported || webVideoStatus?.draftSupported)
+        : undefined;
+
     const actions: EditorPlatformActions = {
       disabled: Boolean(busyAction),
       verifyState,
+      isVideoPlatform: isVideo,
+      isYouTube,
+      draftSupported,
+      deliveryStageLabel,
+      deliveryStageTone,
       onSaveWorkspaceDraft: () => void handleSavePlatformDraft(id),
       onOpenDraftBox: () => handleOpenPlatformDraftBox(id),
       onVerifyReopened: () => void handleVerifyReopened(id),
       onOpenEditorPage: () => {
+        if (id === 'youtube') {
+          window.gaoChuangApi.focusPlatformCard('youtube');
+          return;
+        }
         window.gaoChuangApi.navigateCard(
           id,
           id === 'csdn'
             ? 'https://editor.csdn.net/md/'
-            : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
+            : id === 'douyin'
+              ? DOUYIN_UPLOAD_URL
+              : id === 'kuaishou'
+                ? KUAISHOU_UPLOAD_URL
+                : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
         );
       },
       onCopyBody: () => {
@@ -744,7 +999,28 @@ export const DockApp: React.FC = () => {
         setActivePlatform(id);
         selectSection('review');
       },
-      onRewrite: (instruction, paragraphIndex) => void handleRewriteParagraph(id, paragraphIndex, instruction)
+      onRewrite: (instruction, paragraphIndex) => void handleRewriteParagraph(id, paragraphIndex, instruction),
+      ...(isVideo
+        ? {
+            onExportPublishBundle: () => void handleExportPublishBundle(id as VideoPlatformId),
+            onOpenOfficialCreatorPage: () => void handleOpenOfficialCreatorPage(id as VideoPlatformId)
+          }
+        : {}),
+      ...(isYouTube
+        ? {
+            onStartYouTubeOAuth: () => void handleStartYouTubeOAuth(),
+            onFocusYouTubeCard: () => window.gaoChuangApi.focusPlatformCard('youtube'),
+            onRetryYouTubeThumbnail: () => void handleRetryYouTubeThumbnail(),
+            canRetryYouTubeThumbnail: Boolean(
+              ytStatus?.videoId &&
+                (ytStatus.stage === 'uploaded_cover_failed' ||
+                  (project.drafts.youtube.coverAssetId && !ytStatus.thumbnailApplied))
+            ),
+            youtubeVideoId: ytStatus?.videoId ?? null,
+            youtubeChannelTitle: youtubeAuth?.channelTitle ?? ytStatus?.channelTitle ?? null,
+            youtubeAuthorized: Boolean(youtubeAuth?.authorized)
+          }
+        : {})
     };
     return [id, actions];
   })) as Partial<Record<PlatformId, EditorPlatformActions>>;
@@ -773,12 +1049,20 @@ export const DockApp: React.FC = () => {
         onSectionChange={selectSection}
         notice={section === 'editor' ? undefined : lastFeedback?.message}
         editor={{
-          platforms, drafts: project.drafts, notes, activeRun,
+          platforms,
+          drafts: project.drafts,
+          notes,
+          videoNotes: notes.filter((note) => note.kind === 'video'),
+          images: project.material.images,
+          activeRun,
           pendingCandidates: Object.fromEntries(Object.entries(creatorRuntime.pendingCandidatesByPlatform)
             .map(([platform, candidate]) => [platform, candidate.draft])),
           busyByPlatform: {
             xhs: { fill: busyAction === 'fill-xhs', save: busyAction === 'save-xhs', reopen: busyAction === 'verify-xhs' },
-            csdn: { fill: busyAction === 'fill-csdn', save: busyAction === 'save-csdn', reopen: busyAction === 'verify-csdn' }
+            csdn: { fill: busyAction === 'fill-csdn', save: busyAction === 'save-csdn', reopen: busyAction === 'verify-csdn' },
+            douyin: { fill: busyAction === 'fill-douyin', save: busyAction === 'save-douyin', reopen: busyAction === 'verify-douyin' },
+            kuaishou: { fill: busyAction === 'fill-kuaishou', save: busyAction === 'save-kuaishou', reopen: busyAction === 'verify-kuaishou' },
+            youtube: { fill: busyAction === 'youtube-oauth', save: busyAction === 'youtube-cover' }
           },
           onEditDraft: handleUpdateDraft, onToggleNoteBinding: toggleBinding,
           onAcceptCandidate: (id) => void handleAcceptCandidate(id),
@@ -788,6 +1072,8 @@ export const DockApp: React.FC = () => {
           onRetryPlatform: (id) => void handleRetryPlatform(id),
           onCancelPlatform: (id) => void handleCancelPlatform(id),
           onOpenMaterials: () => selectSection('materials'),
+          onImportVideo: () => void handleImportVideo(),
+          onImportImages: () => void handleImportImages(),
           platformActions,
           notice: lastFeedback?.message,
           noticePlatform: lastFeedback && 'platform' in lastFeedback ? lastFeedback.platform : actionPlatform ?? null

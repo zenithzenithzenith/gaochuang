@@ -128,7 +128,10 @@ export const CreatorWorkbenchDemo = () => {
   const [platformIds, setPlatformIds] = useState<PlatformId[]>(['xhs', 'csdn']);
   const [drafts, setDrafts] = useState<Record<PlatformId, PlatformDraft>>({
     xhs: cloneDraft(DEMO_DRAFTS.xhs),
-    csdn: cloneDraft(DEMO_DRAFTS.csdn)
+    csdn: cloneDraft(DEMO_DRAFTS.csdn),
+    douyin: cloneDraft(DEMO_DRAFTS.douyin),
+    youtube: cloneDraft(DEMO_DRAFTS.youtube),
+    kuaishou: cloneDraft(DEMO_DRAFTS.kuaishou)
   });
   const [notes, setNotes] = useState<WorkbenchNote[]>(() => DEMO_NOTES.map(cloneNote));
   const [revisions, setRevisions] = useState<DraftRevision[]>(() => createDemoRevisions());
@@ -606,10 +609,11 @@ export const CreatorWorkbenchDemo = () => {
       csdn: cloneDraft(drafts.csdn)
     };
     setRevisions((previous) => [preRestore, ...previous].slice(0, 25));
-    setDrafts({
+    setDrafts((previous) => ({
+      ...previous,
       xhs: cloneDraft(revision.xhs),
       csdn: cloneDraft(revision.csdn)
-    });
+    }));
     setCurrentRevisionId(revision.id);
     setReviewRevisionId(revision.id);
     showNotice(`已恢复到「${revision.reason}」，并保留恢复前快照。`);

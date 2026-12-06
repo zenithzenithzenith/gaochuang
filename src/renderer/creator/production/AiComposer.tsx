@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { PLATFORM_DISPLAY_NAMES } from '../../../shared/creator-contract';
 import { CreatorIcon } from '../Icon';
 import { MaterialPreviewCard } from './MaterialPreviewCard';
 import type {
@@ -47,6 +48,7 @@ export const CreatorComposer = ({
   open,
   compact = false,
   openPlatforms,
+  unopenedVideoPlatforms = [],
   selectedPlatformIds,
   availableNotes,
   selectedMaterialIds,
@@ -56,8 +58,10 @@ export const CreatorComposer = ({
   onToggleOpen,
   onChangeInstruction,
   onTogglePlatform,
+  onOpenPlatformCard,
   onToggleMaterial,
   onAddAttachment,
+  onImportVideo,
   onRemoveAttachment,
   onSubmitRun,
   onCancelRun,
@@ -177,6 +181,12 @@ export const CreatorComposer = ({
                 <CreatorIcon name="plus" size={13} />
                 添加附件
               </button>
+              {onImportVideo && (
+                <button type="button" className="ct-attach-btn" onClick={onImportVideo}>
+                  <CreatorIcon name="video" size={13} />
+                  导入视频
+                </button>
+              )}
             </div>
 
             <div className="ct-ai-input-row">
@@ -227,6 +237,19 @@ export const CreatorComposer = ({
                     </label>
                   );
                 })}
+                {onOpenPlatformCard &&
+                  unopenedVideoPlatforms.map((platformId) => (
+                    <button
+                      key={`open-${platformId}`}
+                      type="button"
+                      className="ct-platform-check ct-platform-quick-open"
+                      title={`在工作区打开 ${PLATFORM_DISPLAY_NAMES[platformId]} 卡片并加入本次生成`}
+                      onClick={() => onOpenPlatformCard(platformId)}
+                    >
+                      <span className={`ct-dot platform-${platformId}`} />
+                      <span>+ {PLATFORM_DISPLAY_NAMES[platformId]}</span>
+                    </button>
+                  ))}
               </div>
             </div>
 

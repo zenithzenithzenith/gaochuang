@@ -1,11 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type {
-  AppMenuCommand,
-  BootstrapInfo,
-  PlatformId,
-  PlatformPageStatus,
-  ProjectDocument,
-  TitleMenuId
+import {
+  DOUYIN_UPLOAD_URL,
+  KUAISHOU_UPLOAD_URL,
+  PLATFORM_DISPLAY_NAMES,
+  YOUTUBE_STUDIO_URL,
+  type AppMenuCommand,
+  type BootstrapInfo,
+  type PlatformId,
+  type PlatformPageStatus,
+  type ProjectDocument,
+  type TitleMenuId,
+  type YouTubeAuthStatus
 } from '../shared/types';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
 
@@ -25,6 +30,7 @@ function formatRecTime(sec: number): string {
 export const App: React.FC = () => {
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
   const [project, setProject] = useState<ProjectDocument | null>(null);
+  const [youtubeAuth, setYoutubeAuth] = useState<YouTubeAuthStatus | null>(null);
   const [activeMenuIdx, setActiveMenuIdx] = useState(0);
   const [resetCameraTick, setResetCameraTick] = useState(0);
   const [pageStatuses, setPageStatuses] = useState<Record<PlatformId, PlatformPageStatus>>({
@@ -37,6 +43,24 @@ export const App: React.FC = () => {
     csdn: {
       platform: 'csdn',
       url: 'https://editor.csdn.net/md/',
+      state: 'loading',
+      zoomFactor: 1
+    },
+    douyin: {
+      platform: 'douyin',
+      url: DOUYIN_UPLOAD_URL,
+      state: 'loading',
+      zoomFactor: 1
+    },
+    youtube: {
+      platform: 'youtube',
+      url: YOUTUBE_STUDIO_URL,
+      state: 'login_required',
+      zoomFactor: 1
+    },
+    kuaishou: {
+      platform: 'kuaishou',
+      url: KUAISHOU_UPLOAD_URL,
       state: 'loading',
       zoomFactor: 1
     }
@@ -147,14 +171,16 @@ export const App: React.FC = () => {
     let active = true;
 
     async function init() {
-      const [info, proj] = await Promise.all([
+      const [info, proj, ytAuth] = await Promise.all([
         window.gaoChuangApi.getBootstrapInfo(),
-        window.gaoChuangApi.loadProject()
+        window.gaoChuangApi.loadProject(),
+        window.gaoChuangApi.getYouTubeAuthStatus()
       ]);
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
       setBootstrap(info);
       setProject(proj);
+      setYoutubeAuth(ytAuth);
       requestAnimationFrame(() => {
         window.gaoChuangApi.notifyUiFirstFrame();
       });
@@ -164,6 +190,17 @@ export const App: React.FC = () => {
 
     const offProject = window.gaoChuangApi.onProjectUpdated((proj: ProjectDocument) => {
       setProject(proj);
+    });
+
+    const offYoutubeAuth = window.gaoChuangApi.onYouTubeAuthChanged((st) => {
+      setYoutubeAuth(st);
+      setPageStatuses((prev) => ({
+        ...prev,
+        youtube: {
+          ...prev.youtube,
+          state: st.authorized ? 'editor_ready' : 'login_required'
+        }
+      }));
     });
 
     const offStatus = window.gaoChuangApi.onCardStatusChanged((st) => {
@@ -188,6 +225,16 @@ export const App: React.FC = () => {
         window.gaoChuangApi.reloadCard('xhs');
       } else if (cmd === 'reload-csdn') {
         window.gaoChuangApi.reloadCard('csdn');
+      } else if (cmd === 'reload-douyin') {
+        window.gaoChuangApi.reloadCard('douyin');
+      } else if (cmd === 'reload-kuaishou') {
+        window.gaoChuangApi.reloadCard('kuaishou');
+      } else if (cmd.startsWith('toggle-platform-')) {
+        const pid = cmd.replace('toggle-platform-', '') as PlatformId;
+        void window.gaoChuangApi.loadProject().then((cur) => {
+          const isOpen = cur.openPlatforms.includes(pid);
+          void window.gaoChuangApi.setPlatformCardOpen(pid, !isOpen);
+        });
       } else if (cmd === 'reset-camera') {
         setResetCameraTick((t) => t + 1);
       }
@@ -196,13 +243,11 @@ export const App: React.FC = () => {
     const offCreator = window.gaoChuangApi.onCreatorPanelStateChanged((st) => {
       if (!st.open && st.restoredFocusTarget) {
         const label =
-          st.restoredFocusTarget === 'xhs'
-            ? '小红书卡片'
-            : st.restoredFocusTarget === 'csdn'
-              ? 'CSDN 卡片'
-              : st.restoredFocusTarget === 'dock'
-                ? '左侧悬浮栏'
-                : '工作区画布';
+          st.restoredFocusTarget === 'dock'
+            ? '左侧悬浮栏'
+            : st.restoredFocusTarget === 'ui'
+              ? '工作区画布'
+              : `${PLATFORM_DISPLAY_NAMES[st.restoredFocusTarget] || st.restoredFocusTarget} 卡片`;
         showToast(`AI 面板已关闭 · 焦点已恢复至${label}`);
       }
     });
@@ -235,6 +280,7 @@ export const App: React.FC = () => {
       offNoteDrop();
       offNoteCancel();
       offProject();
+      offYoutubeAuth();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -317,6 +363,8 @@ export const App: React.FC = () => {
       <div className="app-shell">
         <WorkspaceCanvas
           pages={bootstrap.pages}
+          project={project}
+          youtubeAuth={youtubeAuth}
           pageStatuses={pageStatuses}
           notes={project?.notes ?? []}
           images={project?.material.images ?? []}
@@ -326,6 +374,10 @@ export const App: React.FC = () => {
           onRemoveNoteFromCanvas={(noteId) => {
             void window.gaoChuangApi.updateNotePlacement(noteId, null);
           }}
+          onTogglePlatformCard={(platform, open) => {
+            void window.gaoChuangApi.setPlatformCardOpen(platform, open);
+          }}
+          onShowToast={showToast}
         />
       </div>
 

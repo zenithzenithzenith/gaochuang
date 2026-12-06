@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { PLATFORM_DISPLAY_NAMES, type CreatorRunSnapshot, type CreatorRuntimeState, type MaterialNote, type WorkspacePlatformCard } from '../shared/creator-contract';
+import {
+  PLATFORM_DISPLAY_NAMES,
+  VIDEO_PLATFORM_IDS,
+  type CreatorRunSnapshot,
+  type CreatorRuntimeState,
+  type MaterialNote,
+  type WorkspacePlatformCard
+} from '../shared/creator-contract';
 import { syncReleaseMaterialToNotes } from '../shared/project-migration';
 import type { CreatorPanelStatePayload } from '../shared/creator-prototype';
 import type { AppMenuCommand, ImageAsset, PlatformId, ProjectDocument } from '../shared/types';
@@ -126,6 +133,25 @@ export const CreatorPanelApp: React.FC = () => {
     );
   }, []);
 
+  const handleOpenPlatformCard = useCallback(async (platform: PlatformId) => {
+    userTouchedPlatformSelectionRef.current = true;
+    await window.gaoChuangApi.setPlatformCardOpen(platform, true);
+    setSelectedPlatforms((prev) => (prev.includes(platform) ? prev : [...prev, platform]));
+    setSubmitMessage(`已打开 ${PLATFORM_DISPLAY_NAMES[platform]} 卡片并加入本次生成目标。`);
+  }, []);
+
+  const handleImportVideo = useCallback(async () => {
+    const res = await window.gaoChuangApi.importVideoFiles();
+    if (res.error) {
+      setSubmitMessage(res.error);
+      return;
+    }
+    if (res.noteIds.length > 0) {
+      setSelectedNoteIds((prev) => [...new Set([...prev, ...res.noteIds])]);
+      setSubmitMessage(`已导入 ${res.noteIds.length} 段本地视频并关联到本次创作。`);
+    }
+  }, []);
+
   const handleToggleMaterial = useCallback((noteId: string) => {
     setSelectedNoteIds((prev) =>
       prev.includes(noteId) ? prev.filter((id) => id !== noteId) : [...prev, noteId]
@@ -206,6 +232,10 @@ export const CreatorPanelApp: React.FC = () => {
     return null;
   }
 
+  const unopenedVideoPlatforms = VIDEO_PLATFORM_IDS.filter(
+    (pid) => !panelState.openPlatforms.some((p) => p.platform === pid)
+  );
+
   return (
     <div className="creator-root creator-native-view">
       {panelState.open && (readOnlyFutureVersion || submitMessage) && (
@@ -217,6 +247,7 @@ export const CreatorPanelApp: React.FC = () => {
         open={panelState.open}
         compact={panelState.bounds.compact}
         openPlatforms={panelState.openPlatforms}
+        unopenedVideoPlatforms={unopenedVideoPlatforms}
         selectedPlatformIds={selectedPlatforms}
         availableNotes={notes.map((note) => toWorkbenchNote(note, images))}
         selectedMaterialIds={selectedNoteIds}
@@ -228,8 +259,10 @@ export const CreatorPanelApp: React.FC = () => {
         onToggleOpen={(open) => window.gaoChuangApi.setCreatorPanelOpen(open, 'pill-click')}
         onChangeInstruction={setPromptText}
         onTogglePlatform={handleTogglePlatform}
+        onOpenPlatformCard={(platform) => { void handleOpenPlatformCard(platform); }}
         onToggleMaterial={handleToggleMaterial}
         onAddAttachment={() => { if (!readOnlyFutureVersion) void importAttachments(); }}
+        onImportVideo={() => { if (!readOnlyFutureVersion) void handleImportVideo(); }}
         onRemoveAttachment={handleToggleMaterial}
         onSubmitRun={() => { if (!readOnlyFutureVersion) void handleSubmitRun(); }}
         onCancelRun={(platform) => void handleCancelRun(platform)}

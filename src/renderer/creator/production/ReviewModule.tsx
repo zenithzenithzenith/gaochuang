@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { PLATFORM_DISPLAY_NAMES } from '../../../shared/creator-contract';
 import { CreatorIcon } from '../Icon';
 import { diffTextLines, summarizeDiff } from './diff';
 import type { ReviewModuleProps, WorkspacePlatformCard } from './types';
@@ -26,13 +27,19 @@ function formatTime(value: string | null | undefined): string {
 }
 
 function platformScope(revision: DraftRevision): string {
+  if (revision.platform === 'all') return '全平台快照';
   if (revision.platform === 'both') return '双平台快照';
-  return `${revision.platform === 'xhs' ? '小红书' : 'CSDN'} 单平台快照`;
+  return `${PLATFORM_DISPLAY_NAMES[revision.platform] ?? revision.platform} 单平台快照`;
 }
 
 function revisionDraftFor(revision: DraftRevision | null, platformId: PlatformId | null): PlatformDraft | null {
   if (!revision || !platformId) return null;
-  return revision[platformId];
+  if (revision.drafts && revision.drafts[platformId]) {
+    return revision.drafts[platformId] ?? null;
+  }
+  if (platformId === 'xhs') return revision.xhs;
+  if (platformId === 'csdn') return revision.csdn;
+  return null;
 }
 
 function noteIcon(kind: string): 'link' | 'image' | 'video' | 'text' {
@@ -62,7 +69,10 @@ export const ReviewModule = ({
     () =>
       platformId
         ? revisions.filter(
-            (revision) => revision.platform === platformId || revision.platform === 'both'
+            (revision) =>
+              revision.platform === platformId ||
+              revision.platform === 'all' ||
+              (revision.platform === 'both' && (platformId === 'xhs' || platformId === 'csdn'))
           )
         : [],
     [platformId, revisions]
@@ -247,7 +257,9 @@ export const ReviewModule = ({
                           {platformScope(revision)} · {formatTime(revision.createdAt)}
                         </span>
                         <span className="ct-review-rev-meta ct-review-rev-platforms">
-                          小红书 {formatTime(revision.xhs.updatedAt)} · CSDN {formatTime(revision.csdn.updatedAt)}
+                          {platformId === 'xhs' || platformId === 'csdn'
+                            ? `小红书 ${formatTime(revision.xhs.updatedAt)} · CSDN ${formatTime(revision.csdn.updatedAt)}`
+                            : `${activePlatform?.displayName ?? platformId} ${formatTime(revisionDraftFor(revision, platformId)?.updatedAt)}`}
                         </span>
                         <div className="ct-review-rev-actions">
                           <button

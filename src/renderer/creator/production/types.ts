@@ -14,6 +14,7 @@ import type {
 import type {
   DraftRevision,
   FactCheckReport,
+  ImageAsset,
   PlatformDraft,
   PlatformId,
   PlatformPageStatus
@@ -164,6 +165,13 @@ export interface EditorPlatformActions {
   disabled?: boolean;
   /** CSDN 核对状态；其它平台不展示。 */
   verifyState?: 'ok' | 'warn' | null;
+  /** 视频平台元数据与动作（抖音 / 快手 / YouTube）。 */
+  isVideoPlatform?: boolean;
+  isYouTube?: boolean;
+  /** 仅当官方创作页实际支持平台草稿能力时才为 true。 */
+  draftSupported?: boolean;
+  deliveryStageLabel?: string | null;
+  deliveryStageTone?: 'ok' | 'warn' | 'err' | 'muted';
   onSaveWorkspaceDraft: () => void;
   onOpenDraftBox: () => void;
   onVerifyReopened: () => void;
@@ -171,12 +179,23 @@ export interface EditorPlatformActions {
   onCopyBody: () => void;
   onOpenReview: () => void;
   onRewrite: (instruction: string, paragraphIndex: number | null) => void;
+  onExportPublishBundle?: () => void;
+  onOpenOfficialCreatorPage?: () => void;
+  onStartYouTubeOAuth?: () => void;
+  onFocusYouTubeCard?: () => void;
+  onRetryYouTubeThumbnail?: () => void;
+  canRetryYouTubeThumbnail?: boolean;
+  youtubeVideoId?: string | null;
+  youtubeChannelTitle?: string | null;
+  youtubeAuthorized?: boolean;
 }
 
 export interface EditorModuleProps {
   platforms: WorkspacePlatformCard[];
   drafts: Partial<Record<PlatformId, PlatformDraft>>;
   notes: WorkbenchNote[];
+  videoNotes?: WorkbenchNote[];
+  images?: ImageAsset[];
   activeRun: CreatorRunSnapshot | null;
   /** 仅当用户在生成期间继续编辑、需要显式接受候选时存在。 */
   pendingCandidates: Partial<Record<PlatformId, PlatformDraft>>;
@@ -201,6 +220,8 @@ export interface EditorModuleProps {
   onRetryPlatform?: (platformId: PlatformId) => void;
   onCancelPlatform?: (platformId: PlatformId) => void;
   onOpenMaterials?: () => void;
+  onImportVideo?: () => void;
+  onImportImages?: () => void;
   /** 平台卡片内的草稿/核对/改写操作，按平台提供。 */
   platformActions?: Partial<Record<PlatformId, EditorPlatformActions>>;
   /** 宿主的通用反馈，只显示在当前关注的平台卡片内。 */
@@ -283,6 +304,8 @@ export interface CreatorComposerProps {
   compact?: boolean;
   /** 动态来自工作区已打开卡片，包含 collapsed=true 的卡片。 */
   openPlatforms: WorkspacePlatformCard[];
+  /** 尚未在工作区打开的视频平台，允许用户在底部一键开启并选中。 */
+  unopenedVideoPlatforms?: PlatformId[];
   selectedPlatformIds: PlatformId[];
   availableNotes: WorkbenchNote[];
   selectedMaterialIds: string[];
@@ -293,8 +316,10 @@ export interface CreatorComposerProps {
   onToggleOpen: (open: boolean) => void;
   onChangeInstruction: (value: string) => void;
   onTogglePlatform: (platformId: PlatformId) => void;
+  onOpenPlatformCard?: (platformId: PlatformId) => void;
   onToggleMaterial: (noteId: string) => void;
   onAddAttachment: () => void;
+  onImportVideo?: () => void;
   onRemoveAttachment: (attachmentId: string) => void;
   /** 只发事件；真实生成由主进程 / 宿主调度。 */
   onSubmitRun: () => void;

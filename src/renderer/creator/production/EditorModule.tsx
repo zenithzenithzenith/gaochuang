@@ -1,5 +1,15 @@
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
+import { isVideoPlatformId } from '../../../shared/creator-contract';
+import {
+  composeKuaishouCaption,
+  DOUYIN_LIMITS,
+  KUAISHOU_LIMITS,
+  validateDouyinDraft,
+  validateKuaishouDraft,
+  validateYouTubeDraft,
+  YOUTUBE_LIMITS
+} from '../../../shared/video-adapters';
 import { CreatorIcon } from '../Icon';
 import { MaterialPreviewCard } from './MaterialPreviewCard';
 import type {
@@ -12,7 +22,7 @@ import type {
   WorkbenchNote,
   WorkspacePlatformCard
 } from './types';
-import type { PlatformDraft, PlatformId } from '../../../shared/types';
+import type { ImageAsset, PlatformDraft, PlatformId } from '../../../shared/types';
 import './production.css';
 
 const RUN_STATUS_LABEL: Record<CreatorPlatformStatus, string> = {
@@ -67,6 +77,8 @@ interface PlatformEditCardProps {
   platform: WorkspacePlatformCard;
   draft: PlatformDraft;
   notes: WorkbenchNote[];
+  videoNotes: WorkbenchNote[];
+  images: ImageAsset[];
   result: CreatorPlatformResult | null;
   candidate: PlatformDraft | null;
   reviewedAt: string | null;
@@ -86,6 +98,8 @@ interface PlatformEditCardProps {
   onRetryPlatform?: () => void;
   onCancelPlatform?: () => void;
   onOpenMaterials?: () => void;
+  onImportVideo?: () => void;
+  onImportImages?: () => void;
   actions?: EditorPlatformActions;
   notice?: string | null;
 }
@@ -94,6 +108,8 @@ const PlatformEditCard = ({
   platform,
   draft,
   notes,
+  videoNotes,
+  images,
   result,
   candidate,
   reviewedAt,
@@ -113,12 +129,48 @@ const PlatformEditCard = ({
   onRetryPlatform,
   onCancelPlatform,
   onOpenMaterials,
+  onImportVideo,
+  onImportImages,
   actions,
   notice
 }: PlatformEditCardProps) => {
   const [topicInput, setTopicInput] = useState('');
+  const isVideoPlatform = isVideoPlatformId(platform.platform);
+  const isYouTube = platform.platform === 'youtube';
+  const isWebVideo = platform.platform === 'douyin' || platform.platform === 'kuaishou';
+  const selectedVideoNote = draft.videoAssetId
+    ? videoNotes.find((n) => n.id === draft.videoAssetId) ?? null
+    : null;
+  const selectedCoverImage = draft.coverAssetId
+    ? images.find((img) => img.id === draft.coverAssetId) ?? null
+    : null;
+
   const titleLength = Array.from(draft.title).length;
-  const titleOverLimit = platform.platform === 'xhs' && titleLength > 20;
+  const titleOverLimit =
+    (platform.platform === 'xhs' && titleLength > 20) ||
+    (platform.platform === 'douyin' && titleLength > DOUYIN_LIMITS.maxTitleChars) ||
+    (platform.platform === 'youtube' && titleLength > YOUTUBE_LIMITS.maxTitleChars);
+
+  const videoMedia = {
+    videoAssetId: draft.videoAssetId ?? null,
+    videoPath: selectedVideoNote?.sourcePath ?? null,
+    coverAssetId: draft.coverAssetId ?? null,
+    coverPath: selectedCoverImage?.path ?? null
+  };
+  const videoValidation =
+    platform.platform === 'douyin'
+      ? validateDouyinDraft(draft, videoMedia)
+      : platform.platform === 'kuaishou'
+        ? validateKuaishouDraft(draft, videoMedia)
+        : platform.platform === 'youtube'
+          ? validateYouTubeDraft(draft, videoMedia)
+          : null;
+
+  const kuaishouCombinedChars =
+    platform.platform === 'kuaishou'
+      ? Array.from(composeKuaishouCaption(draft.title, draft.body)).length
+      : 0;
+
   const paragraphs = draft.body
     .replace(/\r\n/g, '\n')
     .split(/\n\s*\n/)
@@ -129,6 +181,48 @@ const PlatformEditCard = ({
   const hasContent = Boolean(draft.title.trim() || draft.body.trim());
   const editorReady = platform.pageState === 'editor_ready';
   const anyBusy = Boolean(busy.fill || busy.save || busy.reopen);
+
+  const titleFieldLabel =
+    platform.platform === 'xhs'
+      ? '小红书标题'
+      : platform.platform === 'csdn'
+        ? 'CSDN 文章标题'
+        : platform.platform === 'douyin'
+          ? '抖音作品标题'
+          : platform.platform === 'kuaishou'
+            ? '快手作品标题（填入时与简介合并）'
+            : 'YouTube 视频标题';
+
+  const titlePlaceholder =
+    platform.platform === 'xhs'
+      ? '输入单行标题（≤ 20 字）'
+      : platform.platform === 'douyin'
+        ? `输入单行标题（≤ ${DOUYIN_LIMITS.maxTitleChars} 字）`
+        : platform.platform === 'kuaishou'
+          ? '输入快手标题（将与简介合并填入同一文案框）'
+          : platform.platform === 'youtube'
+            ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
+            : '输入文章标题';
+
+  const bodyFieldLabel =
+    platform.platform === 'csdn'
+      ? 'Markdown 正文'
+      : platform.platform === 'xhs'
+        ? '正文'
+        : platform.platform === 'kuaishou'
+          ? '作品简介（与标题合并 ≤ 1000 字）'
+          : platform.platform === 'youtube'
+            ? '视频简介（Description）'
+            : '作品简介';
+
+  const titleLimitSuffix =
+    platform.platform === 'xhs'
+      ? ' / 20'
+      : platform.platform === 'douyin'
+        ? ` / ${DOUYIN_LIMITS.maxTitleChars}`
+        : platform.platform === 'youtube'
+          ? ` / ${YOUTUBE_LIMITS.maxTitleChars}`
+          : ' 字';
 
   const patch = (partial: Partial<PlatformDraft>) => {
     onEditDraft({
@@ -174,8 +268,13 @@ const PlatformEditCard = ({
               <strong>{platform.displayName}</strong>
               <span className={`ct-state-chip ${editorReady ? 'is-ready' : ''}`}>
                 <span className="ct-state-dot" aria-hidden="true" />
-                {PAGE_STATE_LABEL[platform.pageState]}
+                {isYouTube ? (actions?.youtubeAuthorized ? '已授权' : '桌面私密卡') : PAGE_STATE_LABEL[platform.pageState]}
               </span>
+              {actions?.deliveryStageLabel && (
+                <span className={`ct-status-pill is-${actions.deliveryStageTone ?? 'muted'}`}>
+                  {actions.deliveryStageLabel}
+                </span>
+              )}
               {platform.collapsed && <span className="ct-soft-pill">已折叠</span>}
               {reviewedAt && <span className="ct-soft-pill">已审</span>}
             </span>
@@ -310,36 +409,93 @@ const PlatformEditCard = ({
 
           <div className="ct-edit-columns">
             <div className="ct-edit-main">
+              {isVideoPlatform && (
+                <div className="ct-video-asset-box" aria-label={`${platform.displayName}视频与封面素材`}>
+                  <div className="ct-video-asset-row">
+                    <label className="ct-video-select-field">
+                      <span>视频素材（本地 MP4）</span>
+                      <select
+                        className="ct-select"
+                        value={draft.videoAssetId ?? ''}
+                        onChange={(event) => patch({ videoAssetId: event.target.value || null })}
+                      >
+                        <option value="">请选择本地视频素材…</option>
+                        {videoNotes.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {onImportVideo && (
+                      <button type="button" className="ct-toolbar-ghost-btn" onClick={onImportVideo}>
+                        导入视频
+                      </button>
+                    )}
+                  </div>
+                  <div className="ct-video-asset-row">
+                    <label className="ct-video-select-field">
+                      <span>可选封面（独立保存）</span>
+                      <select
+                        className="ct-select"
+                        value={draft.coverAssetId ?? ''}
+                        onChange={(event) => patch({ coverAssetId: event.target.value || null })}
+                      >
+                        <option value="">不指定自定义封面（沿用平台默认）</option>
+                        {images.map((img) => (
+                          <option key={img.id} value={img.id}>
+                            {img.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {onImportImages && (
+                      <button type="button" className="ct-toolbar-ghost-btn" onClick={onImportImages}>
+                        导入封面
+                      </button>
+                    )}
+                  </div>
+                  {selectedCoverImage?.previewDataUrl && (
+                    <div className="ct-video-cover-preview">
+                      <img src={selectedCoverImage.previewDataUrl} alt={selectedCoverImage.name} />
+                      <span>{selectedCoverImage.name}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <label className="ct-field">
                 <span className="ct-field-label">
-                  <span>{platform.platform === 'xhs' ? '小红书标题' : 'CSDN 文章标题'}</span>
+                  <span>{titleFieldLabel}</span>
                   <span className={`ct-char-count ${titleOverLimit ? 'is-over' : ''}`}>
                     {titleLength}
-                    {platform.platform === 'xhs' ? ' / 20' : ' 字'}
+                    {titleLimitSuffix}
                   </span>
                 </span>
                 <input
                   className={`ct-input ${titleOverLimit ? 'is-invalid' : ''}`}
                   value={draft.title}
-                  placeholder={platform.platform === 'xhs' ? '输入单行标题（≤ 20 字）' : '输入文章标题'}
+                  placeholder={titlePlaceholder}
                   aria-invalid={titleOverLimit}
                   onChange={(event) => patch({ title: event.target.value })}
                 />
-                {titleOverLimit && (
+                {platform.platform === 'xhs' && titleOverLimit && (
                   <span className="ct-field-error">标题超出 20 字，填入前需精简。</span>
                 )}
               </label>
 
               <label className="ct-field">
                 <span className="ct-field-label">
-                  <span>{platform.platform === 'xhs' ? '正文' : 'Markdown 正文'}</span>
+                  <span>{bodyFieldLabel}</span>
                   <span className="ct-char-count">
-                    {Array.from(draft.body).length} 字 · {paragraphs.length} 段
+                    {platform.platform === 'kuaishou'
+                      ? `合并 ${kuaishouCombinedChars} / ${KUAISHOU_LIMITS.maxCaptionWithTagsChars} 字`
+                      : `${Array.from(draft.body).length} 字 · ${paragraphs.length} 段`}
                   </span>
                 </span>
                 <textarea
                   className={`ct-textarea ${platform.platform === 'csdn' ? 'is-mono' : ''}`}
-                  rows={platform.platform === 'xhs' ? 8 : 10}
+                  rows={platform.platform === 'csdn' ? 10 : 7}
                   value={draft.body}
                   placeholder="输入或由 AI 生成稿件正文…"
                   onChange={(event) => patch({ body: event.target.value })}
@@ -349,7 +505,14 @@ const PlatformEditCard = ({
               <div className="ct-field">
                 <span className="ct-field-label">
                   <span>话题标签</span>
-                  <span className="ct-char-count">{draft.topics.length}</span>
+                  <span className="ct-char-count">
+                    {draft.topics.length}
+                    {platform.platform === 'kuaishou'
+                      ? ` / ${KUAISHOU_LIMITS.maxTags}`
+                      : platform.platform === 'douyin'
+                        ? ` / ${DOUYIN_LIMITS.maxTags}`
+                        : ''}
+                  </span>
                 </span>
                 <div className="ct-topic-row">
                   {draft.topics.map((topic) => (
@@ -383,6 +546,12 @@ const PlatformEditCard = ({
                   </span>
                 </div>
               </div>
+
+              {videoValidation && !videoValidation.valid && (
+                <div className="ct-field-error" role="status">
+                  {videoValidation.errors.join('；')}
+                </div>
+              )}
             </div>
 
             <aside className="ct-edit-notes">
@@ -426,18 +595,134 @@ const PlatformEditCard = ({
                 </button>
               </div>
               <div className="ct-native-action-grid">
-                <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onSaveWorkspaceDraft}>
-                  保存平台草稿
-                </button>
-                <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenDraftBox}>
-                  打开草稿箱
-                </button>
-                <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onVerifyReopened}>
-                  核对重开页
-                </button>
-                <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenEditorPage}>
-                  打开新编辑页
-                </button>
+                {isYouTube ? (
+                  <>
+                    {actions.onStartYouTubeOAuth && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onStartYouTubeOAuth}
+                      >
+                        {actions.youtubeAuthorized ? '重新授权频道' : '系统浏览器授权'}
+                      </button>
+                    )}
+                    {actions.onFocusYouTubeCard && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onFocusYouTubeCard}
+                      >
+                        查看私密上传卡
+                      </button>
+                    )}
+                    {actions.canRetryYouTubeThumbnail && actions.onRetryYouTubeThumbnail && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onRetryYouTubeThumbnail}
+                      >
+                        仅重试封面
+                      </button>
+                    )}
+                    {actions.onOpenOfficialCreatorPage && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onOpenOfficialCreatorPage}
+                      >
+                        打开 YouTube Studio
+                      </button>
+                    )}
+                    {actions.onExportPublishBundle && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onExportPublishBundle}
+                      >
+                        导出发布包
+                      </button>
+                    )}
+                  </>
+                ) : isWebVideo ? (
+                  <>
+                    {actions.draftSupported && (
+                      <>
+                        <button
+                          className="ct-toolbar-btn"
+                          type="button"
+                          disabled={actions.disabled}
+                          onClick={actions.onSaveWorkspaceDraft}
+                        >
+                          保存平台草稿
+                        </button>
+                        <button
+                          className="ct-toolbar-btn"
+                          type="button"
+                          disabled={actions.disabled}
+                          onClick={actions.onOpenDraftBox}
+                        >
+                          打开草稿箱
+                        </button>
+                        <button
+                          className="ct-toolbar-btn"
+                          type="button"
+                          disabled={actions.disabled}
+                          onClick={actions.onVerifyReopened}
+                        >
+                          核对重开页
+                        </button>
+                      </>
+                    )}
+                    <button
+                      className="ct-toolbar-btn"
+                      type="button"
+                      disabled={actions.disabled}
+                      onClick={actions.onOpenEditorPage}
+                    >
+                      回到发布页
+                    </button>
+                    {actions.onOpenOfficialCreatorPage && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onOpenOfficialCreatorPage}
+                      >
+                        打开官方创作页
+                      </button>
+                    )}
+                    {actions.onExportPublishBundle && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onExportPublishBundle}
+                      >
+                        导出发布包
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onSaveWorkspaceDraft}>
+                      保存平台草稿
+                    </button>
+                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenDraftBox}>
+                      打开草稿箱
+                    </button>
+                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onVerifyReopened}>
+                      核对重开页
+                    </button>
+                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenEditorPage}>
+                      打开新编辑页
+                    </button>
+                  </>
+                )}
               </div>
               <form
                 className="ct-rewrite-bar"
@@ -496,27 +781,50 @@ const PlatformEditCard = ({
             </div>
 
             <div className="ct-inline-actions ct-edit-foot-primary">
-              {!editorReady && (
-                <span className="ct-fill-hint">{PAGE_STATE_LABEL[platform.pageState]}</span>
+              {isYouTube ? (
+                <button
+                  type="button"
+                  className="ct-btn ct-btn-primary ct-btn-sm"
+                  disabled={!actions?.onFocusYouTubeCard}
+                  title="在右侧 YouTube 卡片核对预览、频道与私密可见性后确认上传"
+                  onClick={() => actions?.onFocusYouTubeCard?.()}
+                >
+                  <CreatorIcon name="video" size={13} />
+                  前往私密上传卡
+                </button>
+              ) : (
+                <>
+                  {!editorReady && (
+                    <span className="ct-fill-hint">{PAGE_STATE_LABEL[platform.pageState]}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="ct-btn ct-btn-primary ct-btn-sm"
+                    disabled={
+                      Boolean(busy.fill) ||
+                      !hasContent ||
+                      !editorReady ||
+                      titleOverLimit ||
+                      (videoValidation !== null && !videoValidation.valid)
+                    }
+                    title={
+                      !editorReady
+                        ? '平台编辑页未就绪'
+                        : videoValidation && !videoValidation.valid
+                          ? videoValidation.errors[0]
+                          : titleOverLimit
+                            ? '先精简标题'
+                            : !hasContent
+                              ? '先写入标题或正文'
+                              : '填入已打开的平台编辑页（不自动发布）'
+                    }
+                    onClick={onExplicitFillWebpage}
+                  >
+                    <CreatorIcon name="editor" size={13} />
+                    {busy.fill ? '填入中…' : '填入编辑页'}
+                  </button>
+                </>
               )}
-              <button
-                type="button"
-                className="ct-btn ct-btn-primary ct-btn-sm"
-                disabled={Boolean(busy.fill) || !hasContent || !editorReady || titleOverLimit}
-                title={
-                  !editorReady
-                    ? '平台编辑页未就绪'
-                    : titleOverLimit
-                      ? '先精简标题'
-                      : !hasContent
-                        ? '先写入标题或正文'
-                        : '填入已打开的平台编辑页（不自动发布）'
-                }
-                onClick={onExplicitFillWebpage}
-              >
-                <CreatorIcon name="editor" size={13} />
-                {busy.fill ? '填入中…' : '填入编辑页'}
-              </button>
             </div>
           </footer>
         </div>
@@ -529,6 +837,8 @@ export const EditorModule = ({
   platforms,
   drafts,
   notes,
+  videoNotes,
+  images = [],
   activeRun,
   pendingCandidates,
   reviewedAt = {},
@@ -546,10 +856,13 @@ export const EditorModule = ({
   onRetryPlatform,
   onCancelPlatform,
   onOpenMaterials,
+  onImportVideo,
+  onImportImages,
   platformActions = {},
   notice,
   noticePlatform
 }: EditorModuleProps) => {
+  const resolvedVideoNotes = videoNotes ?? notes.filter((n) => n.kind === 'video');
   const runId = activeRun?.requestId ?? null;
   const [expansion, setExpansion] = useState<{
     runId: string | null;
@@ -607,6 +920,8 @@ export const EditorModule = ({
               platform={platform}
               draft={drafts[platform.platform] ?? emptyDraft(platform.platform)}
               notes={notes}
+              videoNotes={resolvedVideoNotes}
+              images={images}
               result={activeRun?.results[platform.platform] ?? null}
               candidate={pendingCandidates[platform.platform] ?? null}
               reviewedAt={reviewedAt[platform.platform] ?? null}
@@ -637,6 +952,8 @@ export const EditorModule = ({
               onRetryPlatform={onRetryPlatform ? () => onRetryPlatform(platform.platform) : undefined}
               onCancelPlatform={onCancelPlatform ? () => onCancelPlatform(platform.platform) : undefined}
               onOpenMaterials={onOpenMaterials}
+              onImportVideo={onImportVideo}
+              onImportImages={onImportImages}
               actions={platformActions[platform.platform]}
               notice={noticePlatform === platform.platform ? notice : null}
             />

@@ -53,7 +53,43 @@ const CSDN_DRAFT: PlatformDraft = {
 
 export const DEMO_DRAFTS: Record<PlatformId, PlatformDraft> = {
   xhs: cloneDraft(XHS_DRAFT),
-  csdn: cloneDraft(CSDN_DRAFT)
+  csdn: cloneDraft(CSDN_DRAFT),
+  douyin: {
+    platform: 'douyin',
+    title: '一条本地视频同步生成三平台文案',
+    body: '共用同一段本地 MP4，在稿窗内分别调整抖音、YouTube 和快手的标题与简介，填好后由作者在官方页面确认发布。',
+    topics: ['视频创作', '效率工具', '桌面应用'],
+    imageIds: [],
+    videoAssetId: null,
+    coverAssetId: null,
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
+  },
+  youtube: {
+    platform: 'youtube',
+    title: 'Multi-platform Video Draft Workflow (Private Upload Demo)',
+    body: 'Reuse a single local MP4 across Douyin, YouTube, and Kuaishou with independent drafts and private-only YouTube upload confirmation.',
+    topics: ['Electron', 'YouTube', 'Workflow'],
+    imageIds: [],
+    videoAssetId: null,
+    coverAssetId: null,
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
+  },
+  kuaishou: {
+    platform: 'kuaishou',
+    title: '本地视频三平台文案同步',
+    body: '快手端自动按官方表单合并标题与简介，填好后停留在官方页面由作者核对确认。',
+    topics: ['视频剪辑', '创作效率'],
+    imageIds: [],
+    videoAssetId: null,
+    coverAssetId: null,
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
+  }
 };
 
 const XHS_V3: PlatformDraft = {
