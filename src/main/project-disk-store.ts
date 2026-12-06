@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentSettings, PlatformId } from '../shared/types';
-import type { ProjectDocumentV2 } from '../shared/creator-contract';
+import type { ProjectDocumentV3 } from '../shared/creator-contract';
 import {
-  createDefaultProjectV2,
+  createDefaultProjectV3,
   formatLocalTimestamp,
   migrateProjectDocument,
   prepareProjectForSave,
@@ -15,6 +15,7 @@ export interface ProjectLoadMeta {
   migratedFromVersion: number | null;
   warnings: string[];
   backupCreatedPath?: string;
+  legacyBackupPath?: string;
   v1BackupPath?: string;
   readOnlyFutureVersion: boolean;
 }
@@ -22,15 +23,16 @@ export interface ProjectLoadMeta {
 export interface SaveProjectResult {
   ok: boolean;
   savedAt: string;
-  project: ProjectDocumentV2;
+  project: ProjectDocumentV3;
   readOnlyBlocked?: boolean;
   error?: string;
+  legacyBackupPath?: string;
   v1BackupPath?: string;
 }
 
 export interface RestoreRevisionResult {
   ok: boolean;
-  project: ProjectDocumentV2;
+  project: ProjectDocumentV3;
   backupRevisionId?: string;
   readOnlyBlocked?: boolean;
   error?: string;
@@ -119,7 +121,7 @@ export class ProjectDiskStore {
   readonly baseDir: string;
   readonly projectFilePath: string;
   readonly settingsFilePath: string;
-  private readonly hydrateImages?: (project: ProjectDocumentV2) => ProjectDocumentV2;
+  private readonly hydrateImages?: (project: ProjectDocumentV3) => ProjectDocumentV3;
   private readOnlyFutureVersion = false;
   private pendingLegacyRawBackup: { rawText: string; fromVersion: number } | null = null;
   private lastLoadMeta: ProjectLoadMeta = {
@@ -132,7 +134,7 @@ export class ProjectDiskStore {
   constructor(
     baseDir: string,
     options?: {
-      hydrateImages?: (project: ProjectDocumentV2) => ProjectDocumentV2;
+      hydrateImages?: (project: ProjectDocumentV3) => ProjectDocumentV3;
     }
   ) {
     this.baseDir = path.resolve(baseDir);
@@ -164,27 +166,28 @@ export class ProjectDiskStore {
     }
   }
 
-  private ensureLegacyOriginalBackup(): string | undefined {
+  private ensureLegacyOriginalBackup(): { path: string; fromVersion: number } | undefined {
     if (!this.pendingLegacyRawBackup) return undefined;
-    const suffix = this.pendingLegacyRawBackup.fromVersion === 0 ? 'v0' : 'v1';
+    const fromVersion = this.pendingLegacyRawBackup.fromVersion;
+    const suffix = fromVersion === 0 ? 'v0' : fromVersion === 2 ? 'v2' : 'v1';
     const backupPath = path.join(this.baseDir, `project-workspace.${suffix}.bak`);
     try {
       // Never overwrite an already-preserved original backup
       if (!fs.existsSync(backupPath)) {
         atomicWriteFileSync(backupPath, this.pendingLegacyRawBackup.rawText);
       }
-      return backupPath;
+      return { path: backupPath, fromVersion };
     } catch {
       return undefined;
     }
   }
 
-  loadProjectWithMeta(): { project: ProjectDocumentV2; meta: ProjectLoadMeta } {
+  loadProjectWithMeta(): { project: ProjectDocumentV3; meta: ProjectLoadMeta } {
     this.readOnlyFutureVersion = false;
     this.pendingLegacyRawBackup = null;
 
     if (!fs.existsSync(this.projectFilePath)) {
-      const project = createDefaultProjectV2(this.projectFilePath);
+      const project = createDefaultProjectV3(this.projectFilePath);
       this.lastLoadMeta = {
         ok: true,
         migratedFromVersion: null,
@@ -198,7 +201,7 @@ export class ProjectDiskStore {
     try {
       rawText = fs.readFileSync(this.projectFilePath, 'utf8');
     } catch (err) {
-      const project = createDefaultProjectV2(this.projectFilePath);
+      const project = createDefaultProjectV3(this.projectFilePath);
       this.lastLoadMeta = {
         ok: false,
         migratedFromVersion: null,
@@ -213,7 +216,7 @@ export class ProjectDiskStore {
       parsed = JSON.parse(rawText.replace(/^\uFEFF/, ''));
     } catch {
       const backupCreatedPath = this.createCorruptBackup(rawText);
-      const project = createDefaultProjectV2(this.projectFilePath);
+      const project = createDefaultProjectV3(this.projectFilePath);
       this.lastLoadMeta = {
         ok: false,
         migratedFromVersion: null,
@@ -248,7 +251,7 @@ export class ProjectDiskStore {
       backupCreatedPath = this.createCorruptBackup(rawText);
     }
 
-    if (mig.migratedFromVersion === 1 || mig.migratedFromVersion === 0) {
+    if (mig.migratedFromVersion === 2 || mig.migratedFromVersion === 1 || mig.migratedFromVersion === 0) {
       this.pendingLegacyRawBackup = {
         rawText,
         fromVersion: mig.migratedFromVersion
@@ -267,14 +270,14 @@ export class ProjectDiskStore {
     return { project: hydrated, meta: this.getMigrationMeta() };
   }
 
-  loadProject(): ProjectDocumentV2 {
+  loadProject(): ProjectDocumentV3 {
     return this.loadProjectWithMeta().project;
   }
 
   saveProject(
-    project: ProjectDocumentV2,
+    project: ProjectDocumentV3,
     revisionReason?: string,
-    revisionPlatform: PlatformId | 'both' = 'both'
+    revisionPlatform: PlatformId | 'both' | 'all' = 'both'
   ): SaveProjectResult {
     if (this.readOnlyFutureVersion) {
       return {
@@ -286,7 +289,12 @@ export class ProjectDiskStore {
       };
     }
 
-    const v1BackupPath = this.ensureLegacyOriginalBackup();
+    const legacyBackup = this.ensureLegacyOriginalBackup();
+    const legacyBackupPath = legacyBackup?.path;
+    const v1BackupPath =
+      legacyBackup && (legacyBackup.fromVersion === 1 || legacyBackup.fromVersion === 0)
+        ? legacyBackup.path
+        : undefined;
     const { savedAt, project: updated, serializable } = prepareProjectForSave(
       project,
       this.projectFilePath,
@@ -297,10 +305,11 @@ export class ProjectDiskStore {
 
     atomicWriteFileSync(this.projectFilePath, JSON.stringify(serializable, null, 2));
     this.pendingLegacyRawBackup = null;
-    if (v1BackupPath) {
+    if (legacyBackupPath) {
       this.lastLoadMeta = {
         ...this.lastLoadMeta,
-        v1BackupPath
+        legacyBackupPath,
+        ...(v1BackupPath ? { v1BackupPath } : {})
       };
     }
 
@@ -308,14 +317,15 @@ export class ProjectDiskStore {
       ok: true,
       savedAt,
       project: updated,
+      ...(legacyBackupPath ? { legacyBackupPath } : {}),
       ...(v1BackupPath ? { v1BackupPath } : {})
     };
   }
 
   restoreRevisionForPlatform(
-    project: ProjectDocumentV2,
+    project: ProjectDocumentV3,
     revisionId: string,
-    target: PlatformId | 'both'
+    target: PlatformId | 'both' | 'all'
   ): RestoreRevisionResult {
     if (this.readOnlyFutureVersion) {
       return {

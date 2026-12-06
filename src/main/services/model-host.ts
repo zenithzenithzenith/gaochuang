@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { PlatformDraft, PlatformId } from '../../shared/types';
+import { isPlatformId, type PlatformDraft, type PlatformId } from '../../shared/types';
 import type {
   ConnectionInput,
   ConnectionTestSummary,
@@ -111,11 +111,11 @@ export async function createModelHost(deps: ModelHostDeps): Promise<ModelHost> {
     const startedAt = Date.now();
     const requestId = typeof request?.requestId === 'string' ? request.requestId : '';
     const platformId = request?.platformId;
-    if (!requestId || (platformId !== 'xhs' && platformId !== 'csdn') || !Array.isArray(request.materials)) {
+    if (!requestId || !isPlatformId(platformId) || !Array.isArray(request.materials)) {
       return {
         ok: false,
         requestId,
-        platformId: platformId === 'csdn' ? 'csdn' : 'xhs',
+        platformId: isPlatformId(platformId) ? platformId : 'xhs',
         modeUsed: 'structured-local',
         modelLabel: '',
         error: { code: 'INVALID_REQUEST', message: '生成请求无效', retryable: false },

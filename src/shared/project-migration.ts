@@ -4,27 +4,54 @@ import type {
   ImageAsset,
   PlatformDraft,
   PlatformId,
-  ReleaseMaterial
+  ReleaseMaterial,
+  WebVideoPlatformStatus,
+  YouTubeDeliveryStatus
 } from './types';
 import {
   bindNoteToPlatform,
   isPlatformId,
+  isVideoPlatformId,
+  KNOWN_PLATFORM_IDS,
   normalizeMaterialNoteKind,
   normalizeNoteCanvasPosition,
+  PLATFORM_DISPLAY_NAMES,
   setNoteCanvasPosition,
   unbindNoteFromPlatform,
   type MaterialNote,
   type MigrationResult,
   type NoteCanvasPosition,
   type NoteCanvasUpdate,
-  type ProjectDocumentV2
+  type ProjectDocumentV3
 } from './creator-contract';
+import {
+  createDefaultWebVideoStatus,
+  createDefaultYouTubeStatus
+} from './video-adapters';
 
-export const CURRENT_PROJECT_VERSION = 2;
+export const CURRENT_PROJECT_VERSION = 3;
 export const MAX_PROJECT_REVISIONS = 25;
 
 const XHS_VERIFY_METHODS = new Set(['none', 'indexeddb-receipt', 'reopen-check', 'manual']);
 const CSDN_VERIFY_METHODS = new Set(['none', 'save-banner', 'reopen-check', 'manual']);
+const VIDEO_VERIFY_METHODS = new Set(['none', 'reopen-check', 'manual']);
+const WEB_VIDEO_STAGES = new Set([
+  'idle',
+  'filled_awaiting_confirm',
+  'draft_saved',
+  'draft_verified',
+  'fallback_exported',
+  'failed'
+]);
+const YOUTUBE_STAGES = new Set([
+  'idle',
+  'uploading_video',
+  'uploading_thumbnail',
+  'uploaded_private',
+  'uploaded_cover_failed',
+  'unknown_timeout',
+  'failed'
+]);
 const GENERATED_BY_VALUES = new Set(['manual', 'structured-local', 'llm']);
 
 export interface MigrateProjectOptions {
@@ -49,7 +76,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function joinRelativePath(baseDir: string | undefined, relativeFile: string): string {
   const trimmed = relativeFile.trim();
   if (!baseDir || !trimmed) return trimmed;
-  // Already absolute (Windows drive letter, UNC, or POSIX root)
   if (/^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(trimmed)) {
     return trimmed;
   }
@@ -78,7 +104,7 @@ function sanitizeStringArray(raw: unknown, fallback: string[] = []): string[] {
 }
 
 export function createEmptyDraft(platform: PlatformId): PlatformDraft {
-  return {
+  const base: PlatformDraft = {
     platform,
     title: '',
     body: '',
@@ -88,6 +114,11 @@ export function createEmptyDraft(platform: PlatformId): PlatformDraft {
     generatedBy: 'manual',
     modelLabel: '手工编辑'
   };
+  if (isVideoPlatformId(platform)) {
+    base.videoAssetId = null;
+    base.coverAssetId = null;
+  }
+  return base;
 }
 
 export function createDefaultStatus(projectFilePath: string): DeliveryStageStatus {
@@ -105,11 +136,14 @@ export function createDefaultStatus(projectFilePath: string): DeliveryStageStatu
     csdnFillSummary: '',
     csdnDraftVerifiedAt: null,
     csdnDraftUrl: null,
-    csdnVerifyMethod: 'none'
+    csdnVerifyMethod: 'none',
+    douyin: createDefaultWebVideoStatus(),
+    kuaishou: createDefaultWebVideoStatus(),
+    youtube: createDefaultYouTubeStatus()
   };
 }
 
-export function createDefaultProjectV2(projectFilePath: string): ProjectDocumentV2 {
+export function createDefaultProjectV3(projectFilePath: string): ProjectDocumentV3 {
   return {
     version: CURRENT_PROJECT_VERSION,
     projectName: '默认发布项目',
@@ -124,12 +158,18 @@ export function createDefaultProjectV2(projectFilePath: string): ProjectDocument
     openPlatforms: ['xhs', 'csdn'],
     drafts: {
       xhs: createEmptyDraft('xhs'),
-      csdn: createEmptyDraft('csdn')
+      csdn: createEmptyDraft('csdn'),
+      douyin: createEmptyDraft('douyin'),
+      youtube: createEmptyDraft('youtube'),
+      kuaishou: createEmptyDraft('kuaishou')
     },
     revisions: [],
     status: createDefaultStatus(projectFilePath)
   };
 }
+
+/** 兼容旧版导出名（返回当前 v3 默认文档结构）。 */
+export const createDefaultProjectV2 = createDefaultProjectV3;
 
 function sanitizeDraft(platform: PlatformId, raw: unknown, warnings: string[]): PlatformDraft {
   const fallback = createEmptyDraft(platform);
@@ -153,7 +193,20 @@ function sanitizeDraft(platform: PlatformId, raw: unknown, warnings: string[]): 
     warnings.push(`drafts.${platform}.imageIds 非数组，已做容错归一化。`);
   }
 
-  return {
+  const videoAssetId =
+    typeof raw.videoAssetId === 'string' && raw.videoAssetId.trim()
+      ? raw.videoAssetId.trim()
+      : raw.videoAssetId === null
+        ? null
+        : undefined;
+  const coverAssetId =
+    typeof raw.coverAssetId === 'string' && raw.coverAssetId.trim()
+      ? raw.coverAssetId.trim()
+      : raw.coverAssetId === null
+        ? null
+        : undefined;
+
+  const result: PlatformDraft = {
     platform,
     // Strictly preserve raw title/body without truncating >20 char XHS titles or stripping newlines (FIX-10)
     title: typeof raw.title === 'string' ? raw.title : fallback.title,
@@ -164,6 +217,16 @@ function sanitizeDraft(platform: PlatformId, raw: unknown, warnings: string[]): 
     generatedBy,
     modelLabel: typeof raw.modelLabel === 'string' ? raw.modelLabel : fallback.modelLabel
   };
+
+  if (isVideoPlatformId(platform)) {
+    result.videoAssetId = videoAssetId ?? null;
+    result.coverAssetId = coverAssetId ?? null;
+  } else {
+    if (videoAssetId !== undefined) result.videoAssetId = videoAssetId;
+    if (coverAssetId !== undefined) result.coverAssetId = coverAssetId;
+  }
+
+  return result;
 }
 
 function sanitizeImageAsset(
@@ -251,6 +314,54 @@ function sanitizeMaterial(
   };
 }
 
+function sanitizeWebVideoStatus(raw: unknown): WebVideoPlatformStatus {
+  const fallback = createDefaultWebVideoStatus();
+  if (!isPlainRecord(raw)) return fallback;
+  const stageRaw = raw.stage;
+  const verifyRaw = raw.draftVerifyMethod;
+  return {
+    stage:
+      typeof stageRaw === 'string' && WEB_VIDEO_STAGES.has(stageRaw)
+        ? (stageRaw as WebVideoPlatformStatus['stage'])
+        : 'idle',
+    filledAt: typeof raw.filledAt === 'string' ? raw.filledAt : null,
+    fillSummary: typeof raw.fillSummary === 'string' ? raw.fillSummary : '',
+    filledFields: sanitizeStringArray(raw.filledFields, []),
+    draftSupported: Boolean(raw.draftSupported),
+    draftSavedAt: typeof raw.draftSavedAt === 'string' ? raw.draftSavedAt : null,
+    draftVerifiedAt: typeof raw.draftVerifiedAt === 'string' ? raw.draftVerifiedAt : null,
+    draftVerifyMethod:
+      typeof verifyRaw === 'string' && VIDEO_VERIFY_METHODS.has(verifyRaw)
+        ? (verifyRaw as WebVideoPlatformStatus['draftVerifyMethod'])
+        : 'none',
+    lastExportDir: typeof raw.lastExportDir === 'string' ? raw.lastExportDir : null,
+    lastError: typeof raw.lastError === 'string' ? raw.lastError : null
+  };
+}
+
+function sanitizeYouTubeStatus(raw: unknown): YouTubeDeliveryStatus {
+  const fallback = createDefaultYouTubeStatus();
+  if (!isPlainRecord(raw)) return fallback;
+  const stageRaw = raw.stage;
+  return {
+    stage:
+      typeof stageRaw === 'string' && YOUTUBE_STAGES.has(stageRaw)
+        ? (stageRaw as YouTubeDeliveryStatus['stage'])
+        : 'idle',
+    channelId: typeof raw.channelId === 'string' ? raw.channelId : null,
+    channelTitle: typeof raw.channelTitle === 'string' ? raw.channelTitle : null,
+    videoId: typeof raw.videoId === 'string' ? raw.videoId : null,
+    privacyStatus: raw.privacyStatus === 'private' ? 'private' : null,
+    privacyVerified: Boolean(raw.privacyVerified),
+    studioUrl: typeof raw.studioUrl === 'string' ? raw.studioUrl : null,
+    uploadedAt: typeof raw.uploadedAt === 'string' ? raw.uploadedAt : null,
+    thumbnailApplied: Boolean(raw.thumbnailApplied),
+    thumbnailError: typeof raw.thumbnailError === 'string' ? raw.thumbnailError : null,
+    lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
+    lastSummary: typeof raw.lastSummary === 'string' ? raw.lastSummary : ''
+  };
+}
+
 function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageStatus {
   const fallback = createDefaultStatus(projectFilePath);
   if (!isPlainRecord(raw)) {
@@ -264,12 +375,15 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
   return {
     ...(typeof raw.csdnDraftSavedAt === 'string' ? { csdnDraftSavedAt: raw.csdnDraftSavedAt } : {}),
     ...(savedContent && typeof savedContent.title === 'string' && typeof savedContent.body === 'string'
-      ? { csdnSavedContent: {
-          title: savedContent.title,
-          body: savedContent.body,
-          imageIds: Array.isArray(savedContent.imageIds)
-            ? savedContent.imageIds.filter((id): id is string => typeof id === 'string') : []
-        } }
+      ? {
+          csdnSavedContent: {
+            title: savedContent.title,
+            body: savedContent.body,
+            imageIds: Array.isArray(savedContent.imageIds)
+              ? savedContent.imageIds.filter((id): id is string => typeof id === 'string')
+              : []
+          }
+        }
       : {}),
     localSavedAt: typeof raw.localSavedAt === 'string' ? raw.localSavedAt : null,
     localFilePath: projectFilePath,
@@ -290,7 +404,10 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
     csdnVerifyMethod:
       typeof csdnVerifyRaw === 'string' && CSDN_VERIFY_METHODS.has(csdnVerifyRaw)
         ? (csdnVerifyRaw as DeliveryStageStatus['csdnVerifyMethod'])
-        : 'none'
+        : 'none',
+    douyin: sanitizeWebVideoStatus(raw.douyin),
+    kuaishou: sanitizeWebVideoStatus(raw.kuaishou),
+    youtube: sanitizeYouTubeStatus(raw.youtube)
   };
 }
 
@@ -311,16 +428,28 @@ function sanitizeRevisions(raw: unknown, warnings: string[]): DraftRevision[] {
     }
     const platformRaw = item.platform;
     const platform: DraftRevision['platform'] =
-      platformRaw === 'xhs' || platformRaw === 'csdn' || platformRaw === 'both'
+      isPlatformId(platformRaw) || platformRaw === 'both' || platformRaw === 'all'
         ? platformRaw
         : 'both';
+    const xhs = sanitizeDraft('xhs', item.xhs, warnings);
+    const csdn = sanitizeDraft('csdn', item.csdn, warnings);
+    let extraDrafts: Partial<Record<PlatformId, PlatformDraft>> | undefined;
+    if (isPlainRecord(item.drafts)) {
+      extraDrafts = {};
+      for (const pid of KNOWN_PLATFORM_IDS) {
+        if (item.drafts[pid] !== undefined) {
+          extraDrafts[pid] = sanitizeDraft(pid, item.drafts[pid], warnings);
+        }
+      }
+    }
     out.push({
       id: typeof item.id === 'string' && item.id.trim() ? item.id : `rev_legacy_${index + 1}`,
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
       reason: typeof item.reason === 'string' ? item.reason : '历史版本',
       platform,
-      xhs: sanitizeDraft('xhs', item.xhs, warnings),
-      csdn: sanitizeDraft('csdn', item.csdn, warnings)
+      xhs,
+      csdn,
+      ...(extraDrafts ? { drafts: extraDrafts } : {})
     });
   });
 
@@ -351,7 +480,6 @@ function sanitizeNote(raw: unknown, index: number, fallbackTs: string): Material
   const createdAt = typeof raw.createdAt === 'string' ? raw.createdAt : fallbackTs;
   const updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : createdAt;
 
-  // Separate canvas position and multi-target platform bindings (migrating legacy placement.kind==='platform-card' cleanly)
   const rawBound = Array.isArray(raw.boundPlatformIds) ? raw.boundPlatformIds : [];
   const boundIds = dedupePlatformIds(rawBound);
 
@@ -455,9 +583,10 @@ function hasV1ShapeKeys(raw: Record<string, unknown>): boolean {
 }
 
 /**
- * Pure v1 -> v2 (and synthetic schemaVersion:0 test fixture) migration and v2 defensive normalization.
- * - Deterministic & idempotent: migrate(migrate(v1).document) deep-equals migrate(v1).document.
- * - Zero Electron / Node fs imports so node:test, main, and renderer all execute the exact same logic.
+ * Pure v0 / v1 / v2 -> v3 migration and v3 defensive normalization.
+ * - Deterministic & idempotent: migrate(migrate(doc).document) deep-equals migrate(doc).document.
+ * - Future version protection: version > 3 enters read-only protection without overwriting disk.
+ * - Zero Electron / Node fs imports so node:test, main, and renderer run the exact same logic.
  */
 export function migrateProjectDocument(
   raw: unknown,
@@ -467,7 +596,7 @@ export function migrateProjectDocument(
   if (raw === undefined) {
     return {
       ok: true,
-      document: createDefaultProjectV2(projectFilePath),
+      document: createDefaultProjectV3(projectFilePath),
       migratedFromVersion: null,
       warnings: [],
       readOnlyFutureVersion: false
@@ -477,7 +606,7 @@ export function migrateProjectDocument(
   if (!isPlainRecord(raw)) {
     return {
       ok: false,
-      document: createDefaultProjectV2(projectFilePath),
+      document: createDefaultProjectV3(projectFilePath),
       migratedFromVersion: null,
       warnings: ['项目文件根节点不是合法 JSON 对象，已回退默认项目并需要备份原文件。'],
       readOnlyFutureVersion: false,
@@ -485,12 +614,12 @@ export function migrateProjectDocument(
     };
   }
 
-  // Future version protection: version > 2 MUST NOT be overwritten
+  // Future version protection: version > 3 MUST NOT be overwritten
   if (typeof raw.version === 'number') {
     if (!Number.isFinite(raw.version) || raw.version < 1) {
       return {
         ok: false,
-        document: createDefaultProjectV2(projectFilePath),
+        document: createDefaultProjectV3(projectFilePath),
         migratedFromVersion: null,
         warnings: [`项目文件 version 字段非法（${String(raw.version)}），已回退默认项目并需要备份原文件。`],
         readOnlyFutureVersion: false,
@@ -500,7 +629,7 @@ export function migrateProjectDocument(
     if (raw.version > CURRENT_PROJECT_VERSION) {
       return {
         ok: false,
-        document: createDefaultProjectV2(projectFilePath),
+        document: createDefaultProjectV3(projectFilePath),
         migratedFromVersion: raw.version,
         warnings: [
           `检测到更高版本项目文件（version: ${raw.version} > ${CURRENT_PROJECT_VERSION}），已进入只读保护态，禁止覆写磁盘原文件，请升级客户端后编辑。`
@@ -511,7 +640,7 @@ export function migrateProjectDocument(
   } else if (raw.version !== undefined) {
     return {
       ok: false,
-      document: createDefaultProjectV2(projectFilePath),
+      document: createDefaultProjectV3(projectFilePath),
       migratedFromVersion: null,
       warnings: ['项目文件 version 字段类型非法，已回退默认项目并需要备份原文件。'],
       readOnlyFutureVersion: false,
@@ -520,41 +649,45 @@ export function migrateProjectDocument(
   }
 
   const warnings: string[] = [];
-  const isV2 = raw.version === CURRENT_PROJECT_VERSION;
+  const isV3 = raw.version === CURRENT_PROJECT_VERSION;
+  const isV2 = raw.version === 2;
   const isSyntheticV0 = raw.version === undefined && raw.schemaVersion === 0;
   const isV1 =
     raw.version === 1 ||
     (raw.version === undefined && raw.schemaVersion === undefined && hasV1ShapeKeys(raw));
 
-  if (!isV2 && !isV1 && !isSyntheticV0) {
+  if (!isV3 && !isV2 && !isV1 && !isSyntheticV0) {
     return {
       ok: false,
-      document: createDefaultProjectV2(projectFilePath),
+      document: createDefaultProjectV3(projectFilePath),
       migratedFromVersion: null,
-      warnings: ['项目文件缺少有效结构字段，无法识别为 v1/v2 项目，已回退默认项目并需要备份原文件。'],
+      warnings: ['项目文件缺少有效结构字段，无法识别为 v1/v2/v3 项目，已回退默认项目并需要备份原文件。'],
       readOnlyFutureVersion: false,
       needsCorruptBackup: true
     };
   }
 
   if (isSyntheticV0) {
-    warnings.push('已兼容迁移第一批合成测试夹具（schemaVersion: 0）为 v2 结构。');
+    warnings.push('已兼容迁移第一批合成测试夹具（schemaVersion: 0）为 v3 结构。');
   } else if (raw.version === undefined && isV1) {
-    warnings.push('旧存档缺少顶层 version 字段，已按 v1 结构兼容迁移至 v2。');
+    warnings.push('旧存档缺少顶层 version 字段，已按 v1 结构兼容迁移至 v3。');
   }
 
   const material = sanitizeMaterial(raw.material, options?.baseDir, warnings);
   const rawDrafts = isPlainRecord(raw.drafts) ? raw.drafts : {};
   const drafts: Record<PlatformId, PlatformDraft> = {
     xhs: sanitizeDraft('xhs', rawDrafts.xhs, warnings),
-    csdn: sanitizeDraft('csdn', rawDrafts.csdn, warnings)
+    csdn: sanitizeDraft('csdn', rawDrafts.csdn, warnings),
+    douyin: sanitizeDraft('douyin', rawDrafts.douyin, warnings),
+    youtube: sanitizeDraft('youtube', rawDrafts.youtube, warnings),
+    kuaishou: sanitizeDraft('kuaishou', rawDrafts.kuaishou, warnings)
   };
   const revisions = sanitizeRevisions(raw.revisions, warnings);
   const status = sanitizeStatus(raw.status, projectFilePath);
   const fallbackTs = status.localSavedAt || material.importedAt || '';
 
   let notes: MaterialNote[];
-  if (isV2 && Array.isArray(raw.notes)) {
+  if ((isV3 || isV2) && Array.isArray(raw.notes)) {
     const seenIds = new Set<string>();
     notes = [];
     raw.notes.forEach((item, index) => {
@@ -564,16 +697,15 @@ export function migrateProjectDocument(
         notes.push(clean);
       }
     });
-  } else if (isV2) {
-    warnings.push('v2 存档缺少有效 notes 数组，已按 material 回填素材便签。');
+  } else if (isV3 || isV2) {
+    warnings.push(`v${isV3 ? 3 : 2} 存档缺少有效 notes 数组，已按 material 回填素材便签。`);
     notes = buildLegacyMaterialNotes(material, fallbackTs);
   } else {
-    // v1 or synthetic v0: derive notes deterministically from non-empty material & images (FIX-03: empty material -> [])
     notes = buildLegacyMaterialNotes(material, fallbackTs);
   }
 
   const openPlatforms: PlatformId[] =
-    isV2 && Array.isArray(raw.openPlatforms)
+    (isV3 || isV2) && Array.isArray(raw.openPlatforms)
       ? dedupePlatformIds(raw.openPlatforms)
       : ['xhs', 'csdn'];
 
@@ -582,7 +714,7 @@ export function migrateProjectDocument(
       ? raw.projectName
       : '默认发布项目';
 
-  const document: ProjectDocumentV2 = {
+  const document: ProjectDocumentV3 = {
     version: CURRENT_PROJECT_VERSION,
     projectName,
     material,
@@ -596,9 +728,19 @@ export function migrateProjectDocument(
   return {
     ok: true,
     document,
-    migratedFromVersion: isV2 ? null : isSyntheticV0 ? 0 : 1,
+    migratedFromVersion: isV3 ? null : isV2 ? 2 : isSyntheticV0 ? 0 : 1,
     warnings,
     readOnlyFutureVersion: false
+  };
+}
+
+function buildRevisionDraftMap(drafts: Record<PlatformId, PlatformDraft>): Record<PlatformId, PlatformDraft> {
+  return {
+    xhs: structuredClone(drafts.xhs),
+    csdn: structuredClone(drafts.csdn),
+    douyin: structuredClone(drafts.douyin),
+    youtube: structuredClone(drafts.youtube),
+    kuaishou: structuredClone(drafts.kuaishou)
   };
 }
 
@@ -607,26 +749,35 @@ export function migrateProjectDocument(
  * updates localSavedAt & localFilePath, and strips previewDataUrl from the serializable payload.
  */
 export function prepareProjectForSave(
-  project: ProjectDocumentV2,
+  project: ProjectDocumentV3,
   projectFilePath: string,
   revisionReason?: string,
-  revisionPlatform: PlatformId | 'both' = 'both',
+  revisionPlatform: PlatformId | 'both' | 'all' = 'both',
   savedAt = formatLocalTimestamp()
 ): {
   savedAt: string;
-  project: ProjectDocumentV2;
-  serializable: ProjectDocumentV2;
+  project: ProjectDocumentV3;
+  serializable: ProjectDocumentV3;
 } {
   const revisions: DraftRevision[] = Array.isArray(project.revisions) ? [...project.revisions] : [];
+  const normalizedDrafts: Record<PlatformId, PlatformDraft> = {
+    xhs: project.drafts.xhs ?? createEmptyDraft('xhs'),
+    csdn: project.drafts.csdn ?? createEmptyDraft('csdn'),
+    douyin: project.drafts.douyin ?? createEmptyDraft('douyin'),
+    youtube: project.drafts.youtube ?? createEmptyDraft('youtube'),
+    kuaishou: project.drafts.kuaishou ?? createEmptyDraft('kuaishou')
+  };
 
   if (revisionReason && revisionReason.trim()) {
+    const snapDrafts = buildRevisionDraftMap(normalizedDrafts);
     const snap: DraftRevision = {
       id: `rev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       createdAt: savedAt,
       reason: revisionReason.trim(),
       platform: revisionPlatform,
-      xhs: structuredClone(project.drafts.xhs),
-      csdn: structuredClone(project.drafts.csdn)
+      xhs: snapDrafts.xhs,
+      csdn: snapDrafts.csdn,
+      drafts: snapDrafts
     };
     revisions.unshift(snap);
     if (revisions.length > MAX_PROJECT_REVISIONS) {
@@ -634,9 +785,10 @@ export function prepareProjectForSave(
     }
   }
 
-  const updated: ProjectDocumentV2 = {
+  const updated: ProjectDocumentV3 = {
     ...project,
     version: CURRENT_PROJECT_VERSION,
+    drafts: normalizedDrafts,
     revisions,
     status: {
       ...project.status,
@@ -645,7 +797,7 @@ export function prepareProjectForSave(
     }
   };
 
-  const serializable: ProjectDocumentV2 = {
+  const serializable: ProjectDocumentV3 = {
     ...updated,
     material: {
       ...updated.material,
@@ -656,18 +808,27 @@ export function prepareProjectForSave(
   return { savedAt, project: updated, serializable };
 }
 
+function getRevisionDraft(revision: DraftRevision, platform: PlatformId): PlatformDraft | null {
+  if (revision.drafts?.[platform]) {
+    return revision.drafts[platform]!;
+  }
+  if (platform === 'xhs') return revision.xhs;
+  if (platform === 'csdn') return revision.csdn;
+  return null;
+}
+
 /**
- * Per-platform (or dual-platform) revision restore.
- * ALWAYS snapshots the current draft(s) BEFORE replacing so current work is never lost!
+ * Per-platform (or dual / all-platform) revision restore.
+ * ALWAYS snapshots current drafts BEFORE replacing so current work is never lost!
  */
 export function restoreRevisionForPlatform(
-  project: ProjectDocumentV2,
+  project: ProjectDocumentV3,
   revisionId: string,
-  target: PlatformId | 'both',
+  target: PlatformId | 'both' | 'all',
   savedAt = formatLocalTimestamp()
 ): {
   ok: boolean;
-  project: ProjectDocumentV2;
+  project: ProjectDocumentV3;
   backupRevision?: DraftRevision;
   restoredRevision?: DraftRevision;
   error?: string;
@@ -681,20 +842,34 @@ export function restoreRevisionForPlatform(
     };
   }
 
-  const targetLabel = target === 'both' ? '双平台' : target === 'xhs' ? '小红书' : 'CSDN';
+  const targetPlatforms: PlatformId[] =
+    target === 'all'
+      ? [...KNOWN_PLATFORM_IDS]
+      : target === 'both'
+        ? ['xhs', 'csdn']
+        : [target];
+
+  const targetLabel =
+    target === 'all' ? '全部平台' : target === 'both' ? '双平台' : PLATFORM_DISPLAY_NAMES[target];
+
+  const currentSnapshot = buildRevisionDraftMap(project.drafts);
   const backupRevision: DraftRevision = {
     id: `rev_pre_restore_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     createdAt: savedAt,
     reason: `恢复前自动保存当前稿（${targetLabel}）`,
     platform: target,
-    xhs: structuredClone(project.drafts.xhs),
-    csdn: structuredClone(project.drafts.csdn)
+    xhs: currentSnapshot.xhs,
+    csdn: currentSnapshot.csdn,
+    drafts: currentSnapshot
   };
 
-  const nextDrafts: Record<PlatformId, PlatformDraft> = {
-    xhs: target === 'xhs' || target === 'both' ? structuredClone(targetRevision.xhs) : project.drafts.xhs,
-    csdn: target === 'csdn' || target === 'both' ? structuredClone(targetRevision.csdn) : project.drafts.csdn
-  };
+  const nextDrafts: Record<PlatformId, PlatformDraft> = { ...project.drafts };
+  for (const pid of targetPlatforms) {
+    const revDraft = getRevisionDraft(targetRevision, pid);
+    if (revDraft) {
+      nextDrafts[pid] = structuredClone(revDraft);
+    }
+  }
 
   const nextRevisions = [backupRevision, ...project.revisions].slice(0, MAX_PROJECT_REVISIONS);
 
@@ -715,9 +890,9 @@ export function restoreRevisionForPlatform(
  * while strictly preserving existing canvas positions & multi-target platform bindings.
  */
 export function syncReleaseMaterialToNotes(
-  project: ProjectDocumentV2,
+  project: ProjectDocumentV3,
   updatedAt = formatLocalTimestamp()
-): ProjectDocumentV2 {
+): ProjectDocumentV3 {
   const existingById = new Map<string, MaterialNote>();
   for (const note of project.notes) {
     existingById.set(note.id, note);
@@ -775,9 +950,9 @@ export function syncReleaseMaterialToNotes(
 }
 
 export function upsertMaterialNote(
-  project: ProjectDocumentV2,
+  project: ProjectDocumentV3,
   note: MaterialNote
-): ProjectDocumentV2 {
+): ProjectDocumentV3 {
   const idx = project.notes.findIndex((item) => item.id === note.id);
   const nextNotes = [...project.notes];
   if (idx >= 0) {
@@ -792,9 +967,9 @@ export function upsertMaterialNote(
 }
 
 export function deleteMaterialNote(
-  project: ProjectDocumentV2,
+  project: ProjectDocumentV3,
   noteId: string
-): ProjectDocumentV2 {
+): ProjectDocumentV3 {
   return {
     ...project,
     notes: project.notes.filter((note) => note.id !== noteId)
@@ -802,11 +977,11 @@ export function deleteMaterialNote(
 }
 
 export function applyNoteCanvasDrop(
-  project: ProjectDocumentV2,
+  project: ProjectDocumentV3,
   noteId: string,
   position: NoteCanvasPosition | null,
   updatedAt = formatLocalTimestamp()
-): ProjectDocumentV2 {
+): ProjectDocumentV3 {
   let changed = false;
   const nextNotes = project.notes.map((note) => {
     if (note.id !== noteId) return note;
@@ -817,14 +992,20 @@ export function applyNoteCanvasDrop(
 }
 
 export function applyNoteCanvasUpdates(
-  project: ProjectDocumentV2,
+  project: ProjectDocumentV3,
   updates: readonly NoteCanvasUpdate[],
   updatedAt = formatLocalTimestamp()
-): ProjectDocumentV2 {
-  const positions = new Map(updates
-    .filter((update) => typeof update?.noteId === 'string' &&
-      Number.isFinite(update.position?.canvasX) && Number.isFinite(update.position?.canvasY))
-    .map(({ noteId, position }) => [noteId, position]));
+): ProjectDocumentV3 {
+  const positions = new Map(
+    updates
+      .filter(
+        (update) =>
+          typeof update?.noteId === 'string' &&
+          Number.isFinite(update.position?.canvasX) &&
+          Number.isFinite(update.position?.canvasY)
+      )
+      .map(({ noteId, position }) => [noteId, position])
+  );
   const notes = project.notes.map((note) => {
     const position = positions.get(note.id);
     return note.canvasPosition && position ? setNoteCanvasPosition(note, position, updatedAt) : note;
@@ -833,11 +1014,11 @@ export function applyNoteCanvasUpdates(
 }
 
 export function applyNotePlatformBind(
-  project: ProjectDocumentV2,
+  project: ProjectDocumentV3,
   noteId: string,
   platformId: PlatformId,
   updatedAt = formatLocalTimestamp()
-): ProjectDocumentV2 {
+): ProjectDocumentV3 {
   let changed = false;
   const nextNotes = project.notes.map((note) => {
     if (note.id !== noteId) return note;
@@ -848,11 +1029,11 @@ export function applyNotePlatformBind(
 }
 
 export function applyNotePlatformUnbind(
-  project: ProjectDocumentV2,
+  project: ProjectDocumentV3,
   noteId: string,
   platformId: PlatformId,
   updatedAt = formatLocalTimestamp()
-): ProjectDocumentV2 {
+): ProjectDocumentV3 {
   let changed = false;
   const nextNotes = project.notes.map((note) => {
     if (note.id !== noteId) return note;

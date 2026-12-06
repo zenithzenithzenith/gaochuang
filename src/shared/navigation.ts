@@ -4,7 +4,10 @@ export type WindowOpenRoute = 'in-card' | 'popup-window' | 'external';
 
 export const PLATFORM_HOME_URLS: Record<PlatformId, string> = {
   xhs: 'https://creator.xiaohongshu.com/new/home',
-  csdn: 'https://mp.csdn.net/mp_blog/creation/home'
+  csdn: 'https://mp.csdn.net/mp_blog/creation/home',
+  douyin: 'https://creator.douyin.com/creator-micro/content/upload',
+  kuaishou: 'https://cp.kuaishou.com/article/publish/video',
+  youtube: 'https://studio.youtube.com/'
 };
 
 export type CardBackAction =
@@ -14,6 +17,8 @@ export type CardBackAction =
 
 const AUTH_HOST_PATTERNS = [
   /^passport\.csdn\.net$/i,
+  /^passport\.kuaishou\.com$/i,
+  /^sso\.douyin\.com$/i,
   /^open\.weixin\.qq\.com$/i,
   /^graph\.qq\.com$/i,
   /^api\.weibo\.com$/i,
@@ -31,6 +36,15 @@ const CSDN_SAME_SITE_HOSTS = [
 
 const XHS_SAME_SITE_HOSTS = [
   /(^|\.)xiaohongshu\.com$/i
+];
+
+const DOUYIN_SAME_SITE_HOSTS = [
+  /(^|\.)douyin\.com$/i,
+  /(^|\.)bytedance\.com$/i
+];
+
+const KUAISHOU_SAME_SITE_HOSTS = [
+  /(^|\.)kuaishou\.com$/i
 ];
 
 function hasExplicitPopupFeatures(features: string): boolean {
@@ -84,6 +98,20 @@ export function classifyWindowOpen(
 
   if (platform === 'xhs') {
     if (XHS_SAME_SITE_HOSTS.some((re) => re.test(host))) {
+      return 'in-card';
+    }
+    return 'external';
+  }
+
+  if (platform === 'douyin') {
+    if (DOUYIN_SAME_SITE_HOSTS.some((re) => re.test(host))) {
+      return 'in-card';
+    }
+    return 'external';
+  }
+
+  if (platform === 'kuaishou') {
+    if (KUAISHOU_SAME_SITE_HOSTS.some((re) => re.test(host))) {
       return 'in-card';
     }
     return 'external';

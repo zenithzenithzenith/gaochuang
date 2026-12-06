@@ -19,6 +19,7 @@
     "pack:portable": "npm run build && electron-builder --win portable --config electron-builder.json5"
   },
   "dependencies": {
+    "@simple-post/sdk": "1.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

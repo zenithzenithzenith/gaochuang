@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { nativeImage } from 'electron';
 import type { ImageAsset, ProjectDocument } from '../shared/types';
 import {
-  createDefaultProjectV2,
+  createDefaultProjectV3,
   createEmptyDraft,
   formatLocalTimestamp
 } from '../shared/project-migration';
@@ -26,7 +26,7 @@ export {
 };
 
 export function createDefaultProject(projectFilePath: string): ProjectDocument {
-  return createDefaultProjectV2(projectFilePath);
+  return createDefaultProjectV3(projectFilePath);
 }
 
 export function buildImageAsset(filePath: string): ImageAsset | null {

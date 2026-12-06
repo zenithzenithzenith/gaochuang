@@ -11,12 +11,22 @@
     'dist-electron/**/*',
     'dist-renderer/**/*',
     'demo-assets/**/*',
+    'licenses/**/*',
+    'node_modules/**/*',
     'package.json'
+  ],
+  asarUnpack: [
+    '**/node_modules/sharp/**/*',
+    '**/node_modules/@img/**/*'
   ],
   extraResources: [
     {
       from: 'demo-assets',
       to: 'demo-assets'
+    },
+    {
+      from: 'licenses',
+      to: 'licenses'
     }
   ],
   asar: true,

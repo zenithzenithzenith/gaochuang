@@ -8,19 +8,55 @@ import type {
   PlatformPageStatus,
   ReleaseMaterial
 } from './types';
+import type { TextPlatformId, VideoPlatformId } from './video-adapters';
 
-export type { PlatformId };
+export type { PlatformId, TextPlatformId, VideoPlatformId };
 
 /* ============== 1. 工作区已打开平台卡片 ============== */
 
-export const KNOWN_PLATFORM_IDS: readonly PlatformId[] = ['xhs', 'csdn'] as const;
+export const TEXT_PLATFORM_IDS: readonly TextPlatformId[] = ['xhs', 'csdn'] as const;
+export const VIDEO_PLATFORM_IDS: readonly VideoPlatformId[] = ['douyin', 'youtube', 'kuaishou'] as const;
+export const KNOWN_PLATFORM_IDS: readonly PlatformId[] = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou'] as const;
 
 export const PLATFORM_DISPLAY_NAMES: Record<PlatformId, string> = {
   xhs: '小红书',
-  csdn: 'CSDN'
+  csdn: 'CSDN',
+  douyin: '抖音',
+  youtube: 'YouTube',
+  kuaishou: '快手'
+};
+
+export const PLATFORM_CONTENT_KIND: Record<PlatformId, 'article' | 'video'> = {
+  xhs: 'article',
+  csdn: 'article',
+  douyin: 'video',
+  youtube: 'video',
+  kuaishou: 'video'
+};
+
+export const PLATFORM_CARD_MODE: Record<PlatformId, 'webview' | 'native-card'> = {
+  xhs: 'webview',
+  csdn: 'webview',
+  douyin: 'webview',
+  kuaishou: 'webview',
+  youtube: 'native-card'
 };
 
 export function isPlatformId(value: unknown): value is PlatformId {
+  return (
+    value === 'xhs' ||
+    value === 'csdn' ||
+    value === 'douyin' ||
+    value === 'youtube' ||
+    value === 'kuaishou'
+  );
+}
+
+export function isVideoPlatformId(value: unknown): value is VideoPlatformId {
+  return value === 'douyin' || value === 'youtube' || value === 'kuaishou';
+}
+
+export function isTextPlatformId(value: unknown): value is TextPlatformId {
   return value === 'xhs' || value === 'csdn';
 }
 
@@ -317,7 +353,7 @@ export interface CreatorRuntimeState {
   migrationWarnings: string[];
 }
 
-/* ============== 4. 项目文档 v2 与迁移结果 ============== */
+/* ============== 4. 项目文档 v2 / v3 与迁移结果 ============== */
 
 export interface ProjectDocumentV2 {
   version: 2;
@@ -328,7 +364,22 @@ export interface ProjectDocumentV2 {
   notes: MaterialNote[];
   /** 工作区已打开平台卡片列表（折叠或移出视野不算移除） */
   openPlatforms: PlatformId[];
-  /** 按平台槽位保存编辑栏草稿（兼容 v1 键名，未来可扩展更多 PlatformId） */
+  /** 按平台槽位保存编辑栏草稿 */
+  drafts: Record<TextPlatformId, PlatformDraft> & Partial<Record<VideoPlatformId, PlatformDraft>>;
+  revisions: DraftRevision[];
+  status: DeliveryStageStatus;
+}
+
+export interface ProjectDocumentV3 {
+  version: 3;
+  projectName: string;
+  /** 保留兼容字段，用于既有事实核对与图片池持久化（落盘仍剥离 previewDataUrl） */
+  material: ReleaseMaterial;
+  /** 多素材便签（含分离存储的画布坐标与多目标平台绑定） */
+  notes: MaterialNote[];
+  /** 工作区已打开平台卡片列表（折叠或移出视野不算移除） */
+  openPlatforms: PlatformId[];
+  /** 按平台槽位保存编辑栏草稿（含小红书、CSDN、抖音、YouTube、快手五平台独立稿件） */
   drafts: Record<PlatformId, PlatformDraft>;
   revisions: DraftRevision[];
   status: DeliveryStageStatus;
@@ -336,12 +387,12 @@ export interface ProjectDocumentV2 {
 
 export interface MigrationResult {
   ok: boolean;
-  document: ProjectDocumentV2;
+  document: ProjectDocumentV3;
   migratedFromVersion: number | null;
   warnings: string[];
   /** 原始文件损坏或根节点非法时写入 .corrupt.<ts>.bak 后的路径 */
   backupCreatedPath?: string;
-  /** 遇到 version > 2 时为 true：主进程拒绝覆写磁盘，进入只读保护态 */
+  /** 遇到 version > 3 时为 true：主进程拒绝覆写磁盘，进入只读保护态 */
   readOnlyFutureVersion: boolean;
 }
 

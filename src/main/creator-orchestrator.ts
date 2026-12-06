@@ -6,6 +6,7 @@ import type {
   ReleaseMaterial
 } from '../shared/types';
 import {
+  isVideoPlatformId,
   KNOWN_PLATFORM_IDS,
   PLATFORM_DISPLAY_NAMES,
   type CreatorCancelRequest,
@@ -26,12 +27,12 @@ import {
   type CreatorRuntimeState,
   type MaterialNote,
   type PendingDraftCandidate,
-  type ProjectDocumentV2,
+  type ProjectDocumentV3,
   type WorkspacePlatformCard
 } from '../shared/creator-contract';
 import { runFactCheck } from '../shared/fact-check';
-import { formatLocalTimestamp, MAX_PROJECT_REVISIONS } from '../shared/project-migration';
-import { generatePlatformDrafts, rewritePlatformDraft } from './agent';
+import { createEmptyDraft, formatLocalTimestamp, MAX_PROJECT_REVISIONS } from '../shared/project-migration';
+import { generateLocalDraftForPlatform, generatePlatformDrafts, rewritePlatformDraft } from './agent';
 import type { SaveProjectResult } from './project-disk-store';
 
 const LOCAL_MODEL_LABEL = '本地结构化生成器（未连接外部大模型）';
@@ -210,9 +211,14 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
       modelLabel: ''
     };
 
-    let res;
+    let producedDraft: PlatformDraft | undefined;
+    let modeUsed: 'llm' | 'structured-local' = 'structured-local';
+    let modelLabel = LOCAL_MODEL_LABEL;
+    let notice: string | undefined;
+    let errText: string | undefined;
+
     if (input.rewriteScope) {
-      res = await rewritePlatformDraft(
+      const res = await rewritePlatformDraft(
         {
           platform: input.platformId,
           draft: input.currentDraft,
@@ -222,8 +228,20 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
         },
         localOnlySettings
       );
+      modeUsed = res.modeUsed;
+      modelLabel = res.modelLabel || LOCAL_MODEL_LABEL;
+      notice = res.notice;
+      errText = res.error;
+      producedDraft = res.draft ?? (input.platformId === 'xhs' ? res.xhs : input.platformId === 'csdn' ? res.csdn : undefined);
+    } else if (isVideoPlatformId(input.platformId)) {
+      producedDraft = generateLocalDraftForPlatform(
+        input.platformId,
+        material,
+        input.instruction,
+        input.currentDraft
+      );
     } else {
-      res = await generatePlatformDrafts(
+      const res = await generatePlatformDrafts(
         {
           material,
           instruction: input.instruction,
@@ -235,6 +253,11 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
         },
         localOnlySettings
       );
+      modeUsed = res.modeUsed;
+      modelLabel = res.modelLabel || LOCAL_MODEL_LABEL;
+      notice = res.notice;
+      errText = res.error;
+      producedDraft = input.platformId === 'xhs' ? res.xhs : res.csdn;
     }
 
     if (input.signal.aborted) {
@@ -248,25 +271,28 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
       };
     }
 
-    const producedDraft = input.platformId === 'xhs' ? res.xhs : res.csdn;
-    if (!res.ok || !producedDraft) {
+    if (!producedDraft) {
       return {
         ok: false,
         platformId: input.platformId,
-        modeUsed: res.modeUsed,
-        modelLabel: res.modelLabel || LOCAL_MODEL_LABEL,
+        modeUsed,
+        modelLabel,
         error: {
           code: 'INTERNAL_ERROR',
-          message: res.error || '本地结构化生成失败',
+          message: errText || '本地结构化生成失败',
           retryable: true
         },
         latencyMs: Date.now() - startedMs
       };
     }
 
-    // Preserve explicit image selection from image notes or user's existing draft selection
-    const finalImageIds =
-      selectedImageIds.length > 0
+    const firstVideoMaterial = input.materials.find((m) => m.kind === 'video');
+    const firstImageMaterial = input.materials.find((m) => m.kind === 'image');
+
+    // Preserve explicit image selection for article platforms, or video/cover asset IDs for video platforms
+    const finalImageIds = isVideoPlatformId(input.platformId)
+      ? input.currentDraft.imageIds
+      : selectedImageIds.length > 0
         ? selectedImageIds
         : input.currentDraft.imageIds.length > 0
           ? [...input.currentDraft.imageIds]
@@ -275,7 +301,13 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
     const finalDraft: PlatformDraft = {
       ...producedDraft,
       platform: input.platformId,
-      imageIds: finalImageIds
+      imageIds: finalImageIds,
+      ...(isVideoPlatformId(input.platformId)
+        ? {
+            videoAssetId: input.currentDraft.videoAssetId ?? firstVideoMaterial?.id ?? null,
+            coverAssetId: input.currentDraft.coverAssetId ?? firstImageMaterial?.imageAssetId ?? null
+          }
+        : {})
     };
 
     const factCheck =
@@ -287,10 +319,10 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
       ok: true,
       platformId: input.platformId,
       modeUsed: 'structured-local',
-      modelLabel: res.modelLabel || LOCAL_MODEL_LABEL,
+      modelLabel,
       draft: finalDraft,
       factCheck,
-      ...(res.notice ? { notice: res.notice } : {}),
+      ...(notice ? { notice } : {}),
       latencyMs: Date.now() - startedMs
     };
   };
@@ -305,17 +337,17 @@ export function createLocalCreatorModelService(): CreatorModelService {
 
 export interface CreatorOrchestratorDeps {
   getOpenPlatforms: () => WorkspacePlatformCard[];
-  getProject: () => ProjectDocumentV2;
+  getProject: () => ProjectDocumentV3;
   saveProject: (
-    project: ProjectDocumentV2,
+    project: ProjectDocumentV3,
     revisionReason?: string,
-    revisionPlatform?: PlatformId | 'both'
+    revisionPlatform?: PlatformId | 'both' | 'all'
   ) => SaveProjectResult;
   getSettings: () => AgentSettings;
   getMigrationInfo?: () => { readOnlyFutureVersion: boolean; warnings: string[] };
   executor?: CreatorPlatformExecutor;
   onEvent?: (event: CreatorRunEvent) => void;
-  onProjectUpdated?: (project: ProjectDocumentV2) => void;
+  onProjectUpdated?: (project: ProjectDocumentV3) => void;
   onRuntimeStateChanged?: (state: CreatorRuntimeState) => void;
 }
 
@@ -337,7 +369,13 @@ export class CreatorOrchestrator {
   private readonly latestEpochByPlatform = new Map<PlatformId, number>();
   private readonly activeByPlatform = new Map<PlatformId, ActivePlatformTask>();
   private readonly cancelledTaskKeys = new Set<string>();
-  private readonly draftEditSeqByPlatform: Record<PlatformId, number> = { xhs: 0, csdn: 0 };
+  private readonly draftEditSeqByPlatform: Record<PlatformId, number> = {
+    xhs: 0,
+    csdn: 0,
+    douyin: 0,
+    youtube: 0,
+    kuaishou: 0
+  };
   private readonly runsById = new Map<string, CreatorRunSnapshot>();
   private readonly runInputsById = new Map<string, SavedRunInput>();
   private readonly runPromisesById = new Map<string, Promise<CreatorRunSnapshot>>();
@@ -427,7 +465,7 @@ export class CreatorOrchestrator {
   }
 
   private resolveMaterialsForPlatform(
-    project: ProjectDocumentV2,
+    project: ProjectDocumentV3,
     platformId: PlatformId,
     explicitMaterialIds: string[]
   ): {
@@ -662,7 +700,7 @@ export class CreatorOrchestrator {
           platformId,
           instruction,
           materials,
-          currentDraft: structuredClone(currentProject.drafts[platformId]),
+          currentDraft: structuredClone(currentProject.drafts[platformId] ?? createEmptyDraft(platformId)),
           availableImageIds,
           ...(input.rewriteScope && input.rewriteScope.platform === platformId
             ? { rewriteScope: { paragraphIndex: input.rewriteScope.paragraphIndex } }
@@ -767,9 +805,23 @@ export class CreatorOrchestrator {
         // Success path: check whether user manually edited this platform's draft during generation!
         const currentEditSeq = this.draftEditSeqByPlatform[platformId] ?? 0;
         const conflictWithManualEdit = currentEditSeq !== baseEditSeq;
+        const selectedVideoNote = materials.find((m) => m.kind === 'video');
         const sanitizedDraft: PlatformDraft = {
           ...output.draft,
-          platform: platformId
+          platform: platformId,
+          ...(isVideoPlatformId(platformId)
+            ? {
+                videoAssetId:
+                  output.draft.videoAssetId ??
+                  currentProject.drafts[platformId]?.videoAssetId ??
+                  selectedVideoNote?.id ??
+                  null,
+                coverAssetId:
+                  output.draft.coverAssetId ??
+                  currentProject.drafts[platformId]?.coverAssetId ??
+                  null
+              }
+            : {})
         };
 
         if (conflictWithManualEdit) {
@@ -812,7 +864,7 @@ export class CreatorOrchestrator {
 
         // Safe auto-apply to LOCAL editor slot ONLY (NEVER touches official webpage or non-target platforms!)
         const latestProject = this.deps.getProject();
-        const nextProject: ProjectDocumentV2 = {
+        const nextProject: ProjectDocumentV3 = {
           ...latestProject,
           drafts: {
             ...latestProject.drafts,
@@ -951,7 +1003,7 @@ export class CreatorOrchestrator {
 
   acceptPendingCandidate(platformId: PlatformId): {
     ok: boolean;
-    project: ProjectDocumentV2;
+    project: ProjectDocumentV3;
     error?: string;
   } {
     const candidate = this.pendingCandidatesByPlatform[platformId];
@@ -967,16 +1019,24 @@ export class CreatorOrchestrator {
     const savedAt = formatLocalTimestamp();
     const platformLabel = PLATFORM_DISPLAY_NAMES[platformId] || platformId;
     // Save a backup snapshot of the user's manual draft BEFORE replacing with AI candidate
+    const preAcceptDrafts = {
+      xhs: structuredClone(currentProject.drafts.xhs),
+      csdn: structuredClone(currentProject.drafts.csdn),
+      douyin: structuredClone(currentProject.drafts.douyin),
+      youtube: structuredClone(currentProject.drafts.youtube),
+      kuaishou: structuredClone(currentProject.drafts.kuaishou)
+    };
     const preAcceptBackup = {
       id: `rev_manual_backup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       createdAt: savedAt,
       reason: `采纳 AI 候选稿前自动备份手稿（${platformLabel}）`,
       platform: platformId,
-      xhs: structuredClone(currentProject.drafts.xhs),
-      csdn: structuredClone(currentProject.drafts.csdn)
+      xhs: preAcceptDrafts.xhs,
+      csdn: preAcceptDrafts.csdn,
+      drafts: preAcceptDrafts
     };
 
-    const nextProject: ProjectDocumentV2 = {
+    const nextProject: ProjectDocumentV3 = {
       ...currentProject,
       drafts: {
         ...currentProject.drafts,

@@ -259,6 +259,190 @@ function buildLocalCsdnDraft(
   };
 }
 
+function normalizeSingleLineTitle(rawTitle: string, fallbackTitle: string, maxChars: number): string {
+  const cleaned = rawTitle.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const base = cleaned || fallbackTitle.replace(/[\r\n]+/g, ' ').trim() || '视频更新速览';
+  const chars = Array.from(base);
+  if (chars.length <= maxChars) {
+    return base;
+  }
+  return chars.slice(0, maxChars).join('').trim();
+}
+
+function stripAngleBrackets(text: string): string {
+  return text.replace(/[<>]/g, '');
+}
+
+function buildVideoTopics(parsed: ParsedMaterial, content: string, maxCount: number): string[] {
+  const pool = ['效率工具', '独立开发', '科技分享', '软件实测', '工作流'];
+  const extras: string[] = [];
+  if (/electron/i.test(content)) extras.push('Electron');
+  if (/windows/i.test(content)) extras.push('Windows');
+  if (/ai|模型|agent/i.test(content)) extras.push('AI工具');
+  if (/视频|剪辑|mp4/i.test(content)) extras.push('视频创作');
+
+  const combined = [...extras, ...pool];
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const t of combined) {
+    const k = t.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    deduped.push(t);
+    if (deduped.length >= maxCount) break;
+  }
+  return deduped;
+}
+
+function buildLocalDouyinDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const primaryVersion = parsed.versions[0] ?? '';
+  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const rawTitle = primaryVersion
+    ? `${cleanTitle.replace(primaryVersion, '').trim().slice(0, 16)} ${primaryVersion} 视频实测`.trim()
+    : `${cleanTitle} 实操演示`;
+  const title = normalizeSingleLineTitle(rawTitle, '新功能视频实测', 30);
+
+  const lines: string[] = [];
+  lines.push(
+    parsed.versions.length > 0
+      ? `一条视频讲清楚 ${parsed.title}（${parsed.versions.join(' / ')}）的核心体验与避坑点。`
+      : `一条视频带你看完 ${parsed.title} 的完整流程和实用亮点。`
+  );
+  if (parsed.highlights.length > 0) {
+    lines.push(parsed.highlights.slice(0, 3).map((h) => `• ${h}`).join('\n'));
+  }
+  if (parsed.commands.length > 0) {
+    lines.push(`常用命令：${parsed.commands.slice(0, 2).join(' / ')}`);
+  }
+  if (parsed.constraints.length > 0) {
+    lines.push(`注意：${parsed.constraints.slice(0, 2).join('；')}`);
+  }
+  if (instruction?.trim()) {
+    lines.push(`重点：${instruction.trim()}`);
+  }
+
+  return {
+    platform: 'douyin',
+    title,
+    body: lines.join('\n\n'),
+    topics: buildVideoTopics(parsed, material.content, 5),
+    imageIds: [],
+    videoAssetId: prevDraft?.videoAssetId ?? null,
+    coverAssetId: prevDraft?.coverAssetId ?? null,
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
+function buildLocalYouTubeDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const rawTitle = stripAngleBrackets(
+    parsed.versions[0] ? `${parsed.title} (${parsed.versions[0]}) Walkthrough` : `${parsed.title} Demo & Overview`
+  );
+  const title = normalizeSingleLineTitle(rawTitle, 'Video Walkthrough', 100);
+
+  const sections: string[] = [];
+  sections.push(stripAngleBrackets(`本次视频完整演示 ${parsed.title} 的核心功能与实操步骤。`));
+  if (instruction?.trim()) {
+    sections.push(stripAngleBrackets(`聚焦内容：${instruction.trim()}`));
+  }
+  if (parsed.highlights.length > 0) {
+    sections.push(`核心亮点：\n${parsed.highlights.map((h) => `- ${stripAngleBrackets(h)}`).join('\n')}`);
+  }
+  if (parsed.versions.length > 0) {
+    sections.push(`环境与版本：${stripAngleBrackets(parsed.versions.join(', '))}`);
+  }
+  if (parsed.commands.length > 0) {
+    sections.push(`参考命令：\n${parsed.commands.map((c) => `- ${stripAngleBrackets(c)}`).join('\n')}`);
+  }
+  if (parsed.constraints.length > 0) {
+    sections.push(`适用条件与说明：\n${parsed.constraints.map((c) => `- ${stripAngleBrackets(c)}`).join('\n')}`);
+  }
+
+  return {
+    platform: 'youtube',
+    title,
+    body: sections.join('\n\n'),
+    topics: buildVideoTopics(parsed, material.content, 6).map(stripAngleBrackets),
+    imageIds: [],
+    videoAssetId: prevDraft?.videoAssetId ?? null,
+    coverAssetId: prevDraft?.coverAssetId ?? null,
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
+function buildLocalKuaishouDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const title = normalizeSingleLineTitle(cleanTitle || '视频更新亮点', '视频实测分享', 36);
+
+  const lines: string[] = [];
+  lines.push(
+    parsed.versions.length > 0
+      ? `${parsed.title}（${parsed.versions[0]}）实操体验来了！`
+      : `${parsed.title} 核心亮点快速看！`
+  );
+  if (parsed.highlights.length > 0) {
+    lines.push(parsed.highlights.slice(0, 3).map((h) => `- ${h}`).join('\n'));
+  }
+  if (parsed.constraints.length > 0) {
+    lines.push(`提示：${parsed.constraints[0]}`);
+  }
+  if (instruction?.trim()) {
+    lines.push(instruction.trim());
+  }
+
+  return {
+    platform: 'kuaishou',
+    title,
+    body: lines.join('\n'),
+    topics: buildVideoTopics(parsed, material.content, 3),
+    imageIds: [],
+    videoAssetId: prevDraft?.videoAssetId ?? null,
+    coverAssetId: prevDraft?.coverAssetId ?? null,
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
+export function generateLocalDraftForPlatform(
+  platform: PlatformId,
+  material: ReleaseMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const parsed = parseMaterial(material);
+  switch (platform) {
+    case 'xhs':
+      return buildLocalXhsDraft(material, parsed, instruction);
+    case 'csdn':
+      return buildLocalCsdnDraft(material, parsed, instruction);
+    case 'douyin':
+      return buildLocalDouyinDraft(material, parsed, instruction, prevDraft);
+    case 'youtube':
+      return buildLocalYouTubeDraft(material, parsed, instruction, prevDraft);
+    case 'kuaishou':
+      return buildLocalKuaishouDraft(material, parsed, instruction, prevDraft);
+  }
+}
+
 function splitParagraphs(body: string): { paragraphs: string[]; separator: string } {
   const normalized = body.replace(/\r\n/g, '\n');
   const blockParagraphs = normalized
@@ -672,17 +856,18 @@ function rewriteLocalResult(
   const parsed = parseMaterial(req.material);
 
   if (req.paragraphIndex === null) {
-    const regenerated =
-      req.platform === 'xhs'
-        ? buildLocalXhsDraft(req.material, parsed, req.instruction)
-        : buildLocalCsdnDraft(req.material, parsed, req.instruction);
+    const regenerated = generateLocalDraftForPlatform(req.platform, req.material, req.instruction, req.draft);
 
     const updatedDraft: PlatformDraft = {
       ...regenerated,
       imageIds:
-        req.material.images.length > 0
-          ? req.material.images.map((img) => img.id)
-          : req.draft.imageIds
+        req.platform === 'xhs' || req.platform === 'csdn'
+          ? req.material.images.length > 0
+            ? req.material.images.map((img) => img.id)
+            : req.draft.imageIds
+          : req.draft.imageIds,
+      ...(req.draft.videoAssetId !== undefined ? { videoAssetId: req.draft.videoAssetId } : {}),
+      ...(req.draft.coverAssetId !== undefined ? { coverAssetId: req.draft.coverAssetId } : {})
     };
 
     return {
@@ -690,7 +875,8 @@ function rewriteLocalResult(
       modeUsed: 'structured-local',
       modelLabel: LOCAL_MODEL_LABEL,
       ...(notice ? { notice } : {}),
-      ...(req.platform === 'xhs' ? { xhs: updatedDraft } : { csdn: updatedDraft }),
+      draft: updatedDraft,
+      ...(req.platform === 'xhs' ? { xhs: updatedDraft } : req.platform === 'csdn' ? { csdn: updatedDraft } : {}),
       factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, updatedDraft)
     };
   }
@@ -729,7 +915,8 @@ function rewriteLocalResult(
     modeUsed: 'structured-local',
     modelLabel: LOCAL_MODEL_LABEL,
     ...(notice ? { notice } : {}),
-    ...(req.platform === 'xhs' ? { xhs: updatedDraft } : { csdn: updatedDraft }),
+    draft: updatedDraft,
+    ...(req.platform === 'xhs' ? { xhs: updatedDraft } : req.platform === 'csdn' ? { csdn: updatedDraft } : {}),
     factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, updatedDraft)
   };
 }
@@ -824,7 +1011,8 @@ export async function rewritePlatformDraft(
       ok: true,
       modeUsed: 'llm',
       modelLabel,
-      ...(req.platform === 'xhs' ? { xhs: updatedDraft } : { csdn: updatedDraft }),
+      draft: updatedDraft,
+      ...(req.platform === 'xhs' ? { xhs: updatedDraft } : req.platform === 'csdn' ? { csdn: updatedDraft } : {}),
       factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, updatedDraft)
     };
   } catch (err) {

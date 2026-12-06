@@ -8,7 +8,8 @@ import type {
   MaterialNote,
   NoteCanvasPosition,
   NoteCanvasUpdate,
-  ProjectDocumentV2
+  ProjectDocumentV2,
+  ProjectDocumentV3
 } from './creator-contract';
 import type {
   CreatorPanelStatePayload,
@@ -19,12 +20,23 @@ import type {
   NoteDropResult,
   WorkspaceGeometrySnapshot
 } from './creator-prototype';
+import type {
+  TextPlatformId,
+  VideoExportBundleResult,
+  VideoPlatformId,
+  WebVideoPlatformStatus,
+  YouTubeAuthStatus,
+  YouTubeDeliveryStatus,
+  YouTubeOAuthConfigInput,
+  YouTubeUploadResponse
+} from './video-adapters';
 
 export * from './creator-contract';
+export * from './video-adapters';
 
 import type { ConnectionInput, ConnectionTestSummary, ModelDiscoveryResult, ModelMode, ModelSettingsView } from './model-types';
 
-export type PlatformId = 'xhs' | 'csdn';
+export type PlatformId = TextPlatformId | VideoPlatformId;
 
 export type ModelSettingsAction =
   | { kind: 'mode'; mode: ModelMode }
@@ -57,6 +69,13 @@ export type AppMenuCommand =
   | 'tab-settings'
   | 'reload-xhs'
   | 'reload-csdn'
+  | 'reload-douyin'
+  | 'reload-kuaishou'
+  | 'toggle-platform-xhs'
+  | 'toggle-platform-csdn'
+  | 'toggle-platform-douyin'
+  | 'toggle-platform-youtube'
+  | 'toggle-platform-kuaishou'
   | 'theme-light'
   | 'theme-dark';
 
@@ -84,6 +103,10 @@ export interface PlatformDraft {
   body: string;
   topics: string[];
   imageIds: string[];
+  /** 视频平台绑定的视频素材 ID（对应 MaterialNote.id，kind === 'video'），每平台独立保存 */
+  videoAssetId?: string | null;
+  /** 视频平台可选封面素材 ID（对应 ImageAsset.id），每平台独立保存 */
+  coverAssetId?: string | null;
   updatedAt: string | null;
   generatedBy: 'manual' | 'structured-local' | 'llm';
   modelLabel: string;
@@ -93,9 +116,11 @@ export interface DraftRevision {
   id: string;
   createdAt: string;
   reason: string;
-  platform: PlatformId | 'both';
+  platform: PlatformId | 'both' | 'all';
   xhs: PlatformDraft;
   csdn: PlatformDraft;
+  /** v3 扩展：按平台保存全部快照，兼容旧版 xhs / csdn 字段 */
+  drafts?: Partial<Record<PlatformId, PlatformDraft>>;
 }
 
 export interface DeliveryStageStatus {
@@ -115,6 +140,9 @@ export interface DeliveryStageStatus {
   csdnDraftVerifiedAt: string | null;
   csdnDraftUrl: string | null;
   csdnVerifyMethod: 'none' | 'save-banner' | 'reopen-check' | 'manual';
+  douyin?: WebVideoPlatformStatus;
+  kuaishou?: WebVideoPlatformStatus;
+  youtube?: YouTubeDeliveryStatus;
 }
 
 export interface ProjectDocumentV1 {
@@ -129,7 +157,8 @@ export interface ProjectDocumentV1 {
   status: DeliveryStageStatus;
 }
 
-export type ProjectDocument = ProjectDocumentV2;
+export type ProjectDocument = ProjectDocumentV3;
+export type { ProjectDocumentV2, ProjectDocumentV3 };
 
 export interface AgentSettings {
   mode: 'auto' | 'llm' | 'structured-local';
@@ -178,6 +207,7 @@ export interface AgentGenerationResult {
   notice?: string;
   xhs?: PlatformDraft;
   csdn?: PlatformDraft;
+  draft?: PlatformDraft;
   factCheck: FactCheckReport;
   error?: string;
 }
@@ -199,6 +229,8 @@ export interface PlatformPageStatus {
   zoomFactor: number;
   bannerObserved?: boolean;
   bannerText?: string;
+  draftSupported?: boolean;
+  uploadState?: 'idle' | 'uploading' | 'completed' | 'failed';
 }
 
 export interface AdapterResult {
@@ -263,18 +295,20 @@ export interface GaoChuangApi {
   getBootstrapInfo: () => Promise<BootstrapInfo>;
   notifyUiFirstFrame: () => void;
 
-  // Project & material persistence (v2 with v1 migration & original-file protection)
+  // Project & material persistence (v3 with v1/v2 migration & original-file protection)
   loadProject: () => Promise<ProjectDocument>;
   getProjectMigrationMeta: () => Promise<{
     migratedFromVersion: number | null;
     warnings: string[];
     backupCreatedPath?: string;
+    legacyBackupPath?: string;
+    v1BackupPath?: string;
     readOnlyFutureVersion: boolean;
   }>;
   saveProject: (
     project: ProjectDocument,
     revisionReason?: string,
-    revisionPlatform?: PlatformId | 'both'
+    revisionPlatform?: PlatformId | 'both' | 'all'
   ) => Promise<{
     ok: boolean;
     savedAt: string;
@@ -284,7 +318,7 @@ export interface GaoChuangApi {
   }>;
   restoreRevisionForPlatform: (
     revisionId: string,
-    target: PlatformId | 'both'
+    target: PlatformId | 'both' | 'all'
   ) => Promise<{
     ok: boolean;
     project: ProjectDocument;
@@ -310,6 +344,8 @@ export interface GaoChuangApi {
   importImageFiles: () => Promise<{ canceled: boolean; images: ImageAsset[]; error?: string }>;
   importVideoFiles: () => Promise<{ noteIds: string[]; error?: string }>;
   previewMaterialVideo: (noteId: string) => Promise<boolean>;
+  getVideoPreviewUrl: (noteId: string) => Promise<{ ok: boolean; url?: string; fileName?: string; sizeBytes?: number; error?: string }>;
+  setPlatformCardOpen: (platform: PlatformId, open: boolean) => Promise<{ ok: boolean; openPlatforms: PlatformId[] }>;
   loadDemoAssets: () => Promise<{ ok: boolean; title: string; sourcePath: string; content: string; images: ImageAsset[]; error?: string }>;
 
   // Agent settings & legacy generation compatibility
@@ -360,6 +396,17 @@ export interface GaoChuangApi {
   savePlatformDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;
   verifyReopenedDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;
   probePlatformInputEcho: (platform: PlatformId) => Promise<AdapterResult>;
+  exportVideoPublishBundle: (platform: VideoPlatformId) => Promise<VideoExportBundleResult>;
+  openOfficialCreatorPage: (platform: VideoPlatformId) => Promise<boolean>;
+
+  // YouTube Desktop OAuth & Private Upload
+  getYouTubeAuthStatus: () => Promise<YouTubeAuthStatus>;
+  saveYouTubeOAuthConfig: (input: YouTubeOAuthConfigInput) => Promise<{ ok: boolean; status: YouTubeAuthStatus; error?: string }>;
+  startYouTubeOAuth: () => Promise<{ ok: boolean; status: YouTubeAuthStatus; canceled?: boolean; error?: string }>;
+  disconnectYouTube: () => Promise<{ ok: boolean; status: YouTubeAuthStatus }>;
+  uploadYouTubePrivate: (confirmed: boolean) => Promise<YouTubeUploadResponse>;
+  retryYouTubeThumbnail: () => Promise<YouTubeUploadResponse>;
+  openExternalUrl: (url: string) => Promise<boolean>;
 
   // Utilities, Native Menu & Recording
   popupAppMenu: (menuId: TitleMenuId, x: number, y: number, isRecording?: boolean) => void;
@@ -390,4 +437,6 @@ export interface GaoChuangApi {
   onCreatorEvent: (cb: (event: CreatorRunEvent) => void) => () => void;
   onCreatorRuntimeStateChanged: (cb: (state: CreatorRuntimeState) => void) => () => void;
   onOpenPlatformReview: (cb: (platformId: PlatformId) => void) => () => void;
+  onYouTubeAuthChanged: (cb: (status: YouTubeAuthStatus) => void) => () => void;
+  onPlatformCardToggleRequested: (cb: (payload: { platform: PlatformId; open: boolean }) => void) => () => void;
 }
