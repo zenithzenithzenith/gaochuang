@@ -1,0 +1,149 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  composeKuaishouCaption,
+  OFFICIAL_CREATOR_URLS,
+  PLATFORM_DISPLAY_NAMES,
+  type PlatformDraft,
+  type VideoDraftMedia,
+  type VideoExportBundleResult,
+  type VideoPlatformId
+} from '../../shared/types';
+
+function makeFolderTimestamp(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function sanitizeFileSegment(raw: string, fallback: string): string {
+  const cleaned = (raw || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+  return cleaned || fallback;
+}
+
+function buildUtf8CaptionText(
+  platform: VideoPlatformId,
+  draft: PlatformDraft,
+  videoFileName: string | null,
+  coverFileName: string | null
+): string {
+  const tags = Array.isArray(draft.topics)
+    ? draft.topics.map((t) => t.replace(/^#+/, '').trim()).filter(Boolean)
+    : [];
+  const tagLine = tags.map((t) => `#${t}`).join(' ');
+  const lines: string[] = [
+    `平台：${PLATFORM_DISPLAY_NAMES[platform]} (${platform})`,
+    `官方创作页：${OFFICIAL_CREATOR_URLS[platform]}`,
+    `视频文件：${videoFileName || '（未绑定本地视频）'}`,
+    `封面文件：${coverFileName || '（未绑定自定义封面）'}`,
+    ''
+  ];
+
+  if (platform === 'kuaishou') {
+    const merged = composeKuaishouCaption(draft.title, draft.body);
+    const fullCaption = tagLine ? `${merged}\n${tagLine}`.trim() : merged;
+    lines.push('=== 快手合并文案（可直接整段粘贴至快手「描述」框） ===');
+    lines.push(fullCaption);
+    lines.push('');
+  }
+
+  lines.push('=== 标题 ===');
+  lines.push(draft.title || '');
+  lines.push('');
+  lines.push('=== 简介 / 正文 ===');
+  lines.push(draft.body || '');
+  lines.push('');
+  lines.push('=== 话题 / 标签 ===');
+  lines.push(tagLine);
+  lines.push('');
+  return lines.join('\n');
+}
+
+/**
+ * Exports a self-contained fallback publish bundle (video + optional cover + UTF-8 caption + manifest.json)
+ * so authors can complete publishing on the official creator page whenever embedded login or auto-fill is unavailable.
+ */
+export async function exportVideoPublishBundle(
+  platform: VideoPlatformId,
+  draft: PlatformDraft,
+  media: VideoDraftMedia,
+  exportsRootDir: string
+): Promise<VideoExportBundleResult> {
+  try {
+    const titlePart = sanitizeFileSegment(draft.title, platform);
+    const bundleName = `${platform}-${makeFolderTimestamp()}-${titlePart}`;
+    const bundleDir = path.join(path.resolve(exportsRootDir), bundleName);
+    await fs.promises.mkdir(bundleDir, { recursive: true });
+
+    let exportedVideoPath: string | undefined;
+    let exportedVideoName: string | null = null;
+    if (media.videoPath && fs.existsSync(media.videoPath)) {
+      const targetName = sanitizeFileSegment(
+        media.videoName || path.basename(media.videoPath),
+        `video${path.extname(media.videoPath) || '.mp4'}`
+      );
+      const ext = path.extname(media.videoPath);
+      const finalName = ext && !targetName.toLowerCase().endsWith(ext.toLowerCase()) ? `${targetName}${ext}` : targetName;
+      exportedVideoPath = path.join(bundleDir, finalName);
+      await fs.promises.copyFile(media.videoPath, exportedVideoPath);
+      exportedVideoName = finalName;
+    }
+
+    let exportedCoverPath: string | undefined;
+    let exportedCoverName: string | null = null;
+    if (media.coverPath && fs.existsSync(media.coverPath)) {
+      const targetName = sanitizeFileSegment(
+        media.coverName || path.basename(media.coverPath),
+        `cover${path.extname(media.coverPath) || '.png'}`
+      );
+      const ext = path.extname(media.coverPath);
+      const finalName = ext && !targetName.toLowerCase().endsWith(ext.toLowerCase()) ? `${targetName}${ext}` : targetName;
+      exportedCoverPath = path.join(bundleDir, finalName);
+      await fs.promises.copyFile(media.coverPath, exportedCoverPath);
+      exportedCoverName = finalName;
+    }
+
+    const captionFilePath = path.join(bundleDir, 'caption.txt');
+    const captionText = buildUtf8CaptionText(platform, draft, exportedVideoName, exportedCoverName);
+    await fs.promises.writeFile(captionFilePath, captionText, 'utf8');
+
+    const manifestFilePath = path.join(bundleDir, 'manifest.json');
+    const manifest = {
+      platform,
+      platformDisplayName: PLATFORM_DISPLAY_NAMES[platform],
+      officialCreatorUrl: OFFICIAL_CREATOR_URLS[platform],
+      exportedAt: new Date().toISOString(),
+      publishMode: 'manual_by_author',
+      title: draft.title || '',
+      description: draft.body || '',
+      ...(platform === 'kuaishou' ? { mergedCaption: composeKuaishouCaption(draft.title, draft.body) } : {}),
+      tags: Array.isArray(draft.topics) ? draft.topics : [],
+      videoFile: exportedVideoName,
+      coverFile: exportedCoverName,
+      captionFile: 'caption.txt'
+    };
+    await fs.promises.writeFile(manifestFilePath, JSON.stringify(manifest, null, 2), 'utf8');
+
+    return {
+      ok: true,
+      platform,
+      bundleDir,
+      captionFilePath,
+      manifestFilePath,
+      ...(exportedVideoPath ? { videoFilePath: exportedVideoPath } : {}),
+      ...(exportedCoverPath ? { coverFilePath: exportedCoverPath } : {}),
+      message: `已导出${PLATFORM_DISPLAY_NAMES[platform]}发布包至 ${bundleDir}（含${exportedVideoName ? '视频、' : ''}${exportedCoverName ? '封面、' : ''}UTF-8 文案与清单）。`
+    };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      platform,
+      message: `导出${PLATFORM_DISPLAY_NAMES[platform]}发布包失败：${reason}`,
+      error: reason
+    };
+  }
+}

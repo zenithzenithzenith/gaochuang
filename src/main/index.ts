@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import {
   app,
   BaseWindow,
@@ -11,6 +12,7 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  protocol,
   safeStorage,
   screen,
   session,
@@ -46,13 +48,22 @@ import type {
   ProjectDocument,
   ThemeMode,
   TitleMenuId,
-  WorkspacePlatformCard
+  VideoDraftMedia,
+  VideoPlatformId,
+  WorkspacePlatformCard,
+  YouTubeOAuthConfigInput
 } from '../shared/types';
 import {
+  createDefaultWebVideoStatus,
+  createDefaultYouTubeStatus,
   isPlatformId,
+  isVideoPlatformId,
+  KNOWN_PLATFORM_IDS,
   normalizeMaterialNoteKind,
+  OFFICIAL_CREATOR_URLS,
+  PLATFORM_CARD_MODE,
   PLATFORM_DISPLAY_NAMES
-} from '../shared/creator-contract';
+} from '../shared/types';
 import {
   applyNoteCanvasDrop,
   applyNoteCanvasUpdates,
@@ -102,6 +113,36 @@ import {
   verifyXhsReopenedDraft,
   XHS_IMAGE_URL
 } from './adapters/xhs';
+import {
+  DOUYIN_UPLOAD_URL,
+  fillDouyinDraft,
+  inspectDouyinPage,
+  saveDouyinDraft,
+  snapshotDouyinDom,
+  verifyDouyinReopenedDraft
+} from './adapters/douyin';
+import {
+  fillKuaishouDraft,
+  inspectKuaishouPage,
+  KUAISHOU_UPLOAD_URL,
+  saveKuaishouDraft,
+  snapshotKuaishouDom,
+  verifyKuaishouReopenedDraft
+} from './adapters/kuaishou';
+import { exportVideoPublishBundle } from './adapters/video-export';
+import { YouTubeDesktopService } from './services/youtube-service';
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'gaochuang-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true
+    }
+  }
+]);
 
 interface LaunchOptions {
   pages: 'dual' | 'xhs' | 'csdn';
@@ -162,11 +203,42 @@ fs.mkdirSync(options.workspaceStoreDir, { recursive: true });
 fs.mkdirSync(options.recordingsDir, { recursive: true });
 app.setPath('userData', options.userDataDir);
 
-const PARTITION = 'persist:gaochuang-prod';
-const PLATFORM_INITIAL_URLS: Record<PlatformId, string> = {
-  xhs: XHS_IMAGE_URL,
-  csdn: CSDN_EDITOR_URL
+type WebViewPlatformId = 'xhs' | 'csdn' | 'douyin' | 'kuaishou';
+
+function isWebViewPlatform(platform: PlatformId): platform is WebViewPlatformId {
+  return PLATFORM_CARD_MODE[platform] === 'webview';
+}
+
+const PLATFORM_PARTITIONS: Record<WebViewPlatformId, string> = {
+  xhs: 'persist:gaochuang-prod',
+  csdn: 'persist:gaochuang-prod',
+  douyin: 'persist:gaochuang-douyin',
+  kuaishou: 'persist:gaochuang-kuaishou'
 };
+
+const PLATFORM_INITIAL_URLS: Record<WebViewPlatformId, string> = {
+  xhs: XHS_IMAGE_URL,
+  csdn: CSDN_EDITOR_URL,
+  douyin: DOUYIN_UPLOAD_URL,
+  kuaishou: KUAISHOU_UPLOAD_URL
+};
+
+function resolveVideoDraftMedia(project: ProjectDocument, draft: PlatformDraft): VideoDraftMedia {
+  const videoNote = draft.videoAssetId
+    ? project.notes.find((n) => n.id === draft.videoAssetId && n.kind === 'video')
+    : undefined;
+  const coverImage = draft.coverAssetId
+    ? project.material.images.find((img) => img.id === draft.coverAssetId)
+    : undefined;
+  return {
+    videoAssetId: videoNote?.id ?? draft.videoAssetId ?? null,
+    videoPath: videoNote?.sourcePath ?? null,
+    videoName: videoNote?.title ?? null,
+    coverAssetId: coverImage?.id ?? draft.coverAssetId ?? null,
+    coverPath: coverImage?.path ?? null,
+    coverName: coverImage?.name ?? null
+  };
+}
 
 const store = new LocalStore(options.workspaceStoreDir);
 const UI_PREFS_PATH = path.join(options.workspaceStoreDir, 'ui-prefs.json');
@@ -628,7 +700,7 @@ function restoreFocusAfterCreatorClose(): FocusRestoreTarget {
     return false;
   };
 
-  if (lastNonCreatorFocus === 'xhs' || lastNonCreatorFocus === 'csdn') {
+  if (isPlatformId(lastNonCreatorFocus)) {
     if (tryFocusPlatform(lastNonCreatorFocus)) {
       return lastNonCreatorFocus;
     }
@@ -698,6 +770,12 @@ function ensureDragOverlayView(): WebContentsView {
     .card-hit-badge{position:absolute;top:12px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:999px;font-size:12px;font-weight:700;color:#fff;background:#1e293b;box-shadow:0 8px 24px rgba(0,0,0,0.28);white-space:nowrap;}
     .card-hit-frame.is-xhs .card-hit-badge{background:#e11d48;}
     .card-hit-frame.is-csdn .card-hit-badge{background:#2563eb;}
+    .card-hit-frame.is-douyin{border-color:#fe2c55;background:rgba(254,44,85,0.12);box-shadow:0 0 0 4px rgba(254,44,85,0.22),inset 0 0 24px rgba(254,44,85,0.12);}
+    .card-hit-frame.is-douyin .card-hit-badge{background:#111827;}
+    .card-hit-frame.is-youtube{border-color:#dc2626;background:rgba(220,38,38,0.12);box-shadow:0 0 0 4px rgba(220,38,38,0.22),inset 0 0 24px rgba(220,38,38,0.12);}
+    .card-hit-frame.is-youtube .card-hit-badge{background:#dc2626;}
+    .card-hit-frame.is-kuaishou{border-color:#ff4906;background:rgba(255,73,6,0.12);box-shadow:0 0 0 4px rgba(255,73,6,0.22),inset 0 0 24px rgba(255,73,6,0.12);}
+    .card-hit-frame.is-kuaishou .card-hit-badge{background:#ff4906;}
     .canvas-reticle{position:absolute;width:20px;height:20px;margin-left:-10px;margin-top:-10px;border-radius:50%;border:2px solid #059669;background:rgba(16,185,129,0.24);box-shadow:0 0 0 6px rgba(16,185,129,0.16);display:none;pointer-events:none;}
     .canvas-coord-badge{position:absolute;padding:5px 10px;border-radius:8px;background:#065f46;color:#ecfdf5;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:0 8px 20px rgba(0,0,0,0.24);display:none;pointer-events:none;}
     .outside-banner{position:fixed;top:46px;left:50%;transform:translateX(-50%);padding:7px 16px;border-radius:999px;background:rgba(220,38,38,0.94);color:#fff;font-size:12px;font-weight:700;box-shadow:0 10px 26px rgba(220,38,38,0.34);display:none;pointer-events:none;}
@@ -1498,7 +1576,7 @@ function startDomVisibilityPolling(platform: PlatformId, runtime: PlatformRuntim
             runtime.pollTimer = null;
           }
         }
-      } else {
+      } else if (platform === 'csdn') {
         const snap = await snapshotCsdnDom(wc);
         runtime.lastStatus = {
           platform: 'csdn',
@@ -1514,6 +1592,34 @@ function startDomVisibilityPolling(platform: PlatformId, runtime: PlatformRuntim
             event: 'editor_dom_visible',
             host: 'gaochuang-electron',
             platform: 'csdn',
+            state: snap.state,
+            elapsed_ms: Math.max(0, Date.now() - options.launchEpochMs),
+            url: snap.url,
+            timestamp_ms: Date.now()
+          });
+          if (runtime.pollTimer) {
+            clearInterval(runtime.pollTimer);
+            runtime.pollTimer = null;
+          }
+        }
+      } else if (platform === 'douyin' || platform === 'kuaishou') {
+        const snap = platform === 'douyin' ? await snapshotDouyinDom(wc) : await snapshotKuaishouDom(wc);
+        runtime.lastStatus = {
+          platform,
+          url: snap.url,
+          state: snap.state,
+          zoomFactor: wc.getZoomFactor(),
+          draftSupported: snap.hasDraftButton,
+          uploadState: snap.uploadState
+        };
+        sendCardStatus(runtime.lastStatus);
+
+        if (!runtime.domVisibleReported && (snap.state === 'editor_ready' || snap.state === 'login_required')) {
+          runtime.domVisibleReported = true;
+          emitPerfEvent({
+            event: 'editor_dom_visible',
+            host: 'gaochuang-electron',
+            platform,
             state: snap.state,
             elapsed_ms: Math.max(0, Date.now() - options.launchEpochMs),
             url: snap.url,
@@ -1547,13 +1653,23 @@ async function refreshPlatformStatusOnce(platform: PlatformId): Promise<void> {
       bannerObserved: snap.bannerObserved,
       bannerText: snap.bannerText
     };
-  } else {
+  } else if (platform === 'csdn') {
     const snap = await snapshotCsdnDom(wc);
     runtime.lastStatus = {
       platform: 'csdn',
       url: snap.url,
       state: snap.state,
       zoomFactor: wc.getZoomFactor()
+    };
+  } else if (platform === 'douyin' || platform === 'kuaishou') {
+    const snap = platform === 'douyin' ? await snapshotDouyinDom(wc) : await snapshotKuaishouDom(wc);
+    runtime.lastStatus = {
+      platform,
+      url: snap.url,
+      state: snap.state,
+      zoomFactor: wc.getZoomFactor(),
+      draftSupported: snap.hasDraftButton,
+      uploadState: snap.uploadState
     };
   }
   sendCardStatus(runtime.lastStatus);
@@ -1604,14 +1720,20 @@ function installCsdnEditorBackBridge(wc: Electron.WebContents): void {
   })()`, true).catch(() => null);
 }
 
-function createPlatformView(platform: PlatformId): WebContentsView {
+function createPlatformView(platform: WebViewPlatformId): WebContentsView {
+  const existing = platforms.get(platform);
+  if (existing && !existing.view.webContents.isDestroyed()) {
+    return existing.view;
+  }
+
+  const partition = PLATFORM_PARTITIONS[platform];
   // Strictly sandboxed & context-isolated; platform-preload exposes ZERO globals to remote sites
   // and only forwards double-click screen coordinates for frameless board collapse/selection.
   // Default Electron User-Agent is intentionally preserved (no UA spoofing).
   const view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'platform-preload.js'),
-      partition: PARTITION,
+      partition,
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false
@@ -1640,8 +1762,8 @@ function createPlatformView(platform: PlatformId): WebContentsView {
 
   const wc = view.webContents;
 
-  // Smart window-open routing: CSDN draft-box "编辑" returns into the same CSDN card;
-  // OAuth / QR login popups open a parented child window sharing the same partition.
+  // Smart window-open routing: same-site creator links stay in-card;
+  // OAuth / QR login popups open a parented child window sharing THIS platform's independent partition.
   wc.setWindowOpenHandler((details) => {
     const route = classifyWindowOpen(platform, details.url, details.features || '');
     if (route === 'in-card') {
@@ -1660,7 +1782,7 @@ function createPlatformView(platform: PlatformId): WebContentsView {
         parent: mainWindow || undefined,
         autoHideMenuBar: true,
         webPreferences: {
-          partition: PARTITION,
+          partition,
           contextIsolation: true,
           sandbox: true,
           nodeIntegration: false
@@ -1747,10 +1869,31 @@ function createPlatformView(platform: PlatformId): WebContentsView {
   (canvasClipView || mainWindow!.contentView).addChildView(view);
   view.setBounds({ x: 380, y: 24, width: 480, height: 620 });
   wc.loadURL(PLATFORM_INITIAL_URLS[platform]).catch(() => null);
+  raiseTopmostViews();
   return view;
 }
 
-function registerIpcHandlers(modelHost: ModelHost): void {
+function destroyPlatformView(platform: PlatformId): void {
+  const runtime = platforms.get(platform);
+  if (!runtime) return;
+  if (runtime.pollTimer) {
+    clearInterval(runtime.pollTimer);
+    runtime.pollTimer = null;
+  }
+  platforms.delete(platform);
+  try {
+    runtime.view.setVisible(false);
+    runtime.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    (canvasClipView || mainWindow?.contentView)?.removeChildView(runtime.view);
+    if (!runtime.view.webContents.isDestroyed()) {
+      runtime.view.webContents.close();
+    }
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
+function registerIpcHandlers(modelHost: ModelHost, youtubeService: YouTubeDesktopService): void {
   ipcMain.handle('app:get-bootstrap-info', (): BootstrapInfo => {
     const contentBounds = mainWindow ? mainWindow.getContentBounds() : { x: 0, y: 0, width: 1500, height: 920 };
     return {
@@ -1799,7 +1942,7 @@ function registerIpcHandlers(modelHost: ModelHost): void {
     'project:save',
     (
       _event,
-      payload: { project: ProjectDocument; revisionReason?: string; revisionPlatform?: PlatformId | 'both' }
+      payload: { project: ProjectDocument; revisionReason?: string; revisionPlatform?: PlatformId | 'both' | 'all' }
     ) => {
       const saved = store.saveProject(payload.project, payload.revisionReason, payload.revisionPlatform);
       if (saved.ok) {
@@ -1818,12 +1961,14 @@ function registerIpcHandlers(modelHost: ModelHost): void {
 
   ipcMain.handle(
     'project:restore-revision',
-    (_event, payload: { revisionId: string; target: PlatformId | 'both' }) => {
+    (_event, payload: { revisionId: string; target: PlatformId | 'both' | 'all' }) => {
       const cur = ensureProjectLoaded();
       const restored = store.restoreRevisionForPlatform(cur, payload.revisionId, payload.target);
       if (restored.ok) {
         currentProject = restored.project;
-        if (payload.target === 'both') {
+        if (payload.target === 'all') {
+          for (const pid of KNOWN_PLATFORM_IDS) creatorOrchestrator.markDraftEdited(pid);
+        } else if (payload.target === 'both') {
           creatorOrchestrator.markDraftEdited('xhs');
           creatorOrchestrator.markDraftEdited('csdn');
         } else {
@@ -1978,7 +2123,13 @@ function registerIpcHandlers(modelHost: ModelHost): void {
   });
 
   ipcMain.handle('material:import-videos', async (event) => {
-    if (event.sender !== dockView?.webContents && event.sender !== creatorPanelView?.webContents) return { noteIds: [] };
+    if (
+      event.sender !== dockView?.webContents &&
+      event.sender !== creatorPanelView?.webContents &&
+      event.sender !== uiView?.webContents
+    ) {
+      return { noteIds: [] };
+    }
     if (store.getMigrationMeta().readOnlyFutureVersion) return { noteIds: [], error: '当前项目为只读。' };
     const picker: Electron.OpenDialogOptions = {
       title: '导入视频素材',
@@ -2016,13 +2167,68 @@ function registerIpcHandlers(modelHost: ModelHost): void {
   });
 
   ipcMain.handle('material:preview-video', async (event, noteId: string) => {
-    if (event.sender !== dockView?.webContents) return false;
-    const note = store.loadProject().notes.find((item) => item.id === noteId && item.kind === 'video');
+    if (event.sender !== dockView?.webContents && event.sender !== uiView?.webContents) return false;
+    const note = ensureProjectLoaded().notes.find((item) => item.id === noteId && item.kind === 'video');
     if (!note?.sourcePath) return false;
-    const dir = path.join(options.workspaceStoreDir, 'assets', 'videos');
     const filePath = path.resolve(note.sourcePath);
-    if (path.dirname(filePath) !== dir || !/^video_[0-9a-f-]+\.(mp4|webm|mov|m4v|mkv)$/i.test(path.basename(filePath))) return false;
+    if (!fs.existsSync(filePath)) return false;
     return (await shell.openPath(filePath)) === '';
+  });
+
+  ipcMain.handle('material:get-video-preview-url', (_event, noteId: string) => {
+    if (typeof noteId !== 'string' || !noteId.trim()) {
+      return { ok: false, error: '无效的视频素材 ID。' };
+    }
+    const note = ensureProjectLoaded().notes.find((item) => item.id === noteId && item.kind === 'video');
+    if (!note?.sourcePath) {
+      return { ok: false, error: '未找到该视频素材。' };
+    }
+    const filePath = path.resolve(note.sourcePath);
+    if (!fs.existsSync(filePath)) {
+      return { ok: false, error: `视频文件不存在：${filePath}` };
+    }
+    const stat = fs.statSync(filePath);
+    return {
+      ok: true,
+      url: `gaochuang-media://video/${encodeURIComponent(note.id)}`,
+      fileName: note.title || path.basename(filePath),
+      sizeBytes: stat.size
+    };
+  });
+
+  ipcMain.handle('cards:set-open', (_event, payload: { platform: PlatformId; open: boolean }) => {
+    if (!isPlatformId(payload?.platform)) {
+      return { ok: false, openPlatforms: ensureProjectLoaded().openPlatforms };
+    }
+    const platform = payload.platform;
+    const open = Boolean(payload.open);
+    const cur = ensureProjectLoaded();
+
+    if (open) {
+      if (isWebViewPlatform(platform) && mainWindow && !mainWindow.isDestroyed()) {
+        createPlatformView(platform);
+      }
+    } else if (isWebViewPlatform(platform)) {
+      destroyPlatformView(platform);
+    }
+
+    const nextOpenPlatforms = open
+      ? cur.openPlatforms.includes(platform)
+        ? cur.openPlatforms
+        : [...cur.openPlatforms, platform]
+      : cur.openPlatforms.filter((id) => id !== platform);
+
+    const nextProject: ProjectDocument = {
+      ...cur,
+      openPlatforms: nextOpenPlatforms
+    };
+    const saved = store.saveProject(nextProject);
+    currentProject = saved.ok ? saved.project : nextProject;
+    broadcastToUiViews('project:updated', currentProject);
+    broadcastToUiViews('cards:toggle-requested', { platform, open });
+    broadcastCreatorPanelState(null);
+    broadcastCreatorRuntimeState();
+    return { ok: true, openPlatforms: currentProject.openPlatforms };
   });
 
   ipcMain.handle('material:load-demo', () => {
@@ -2392,8 +2598,20 @@ function registerIpcHandlers(modelHost: ModelHost): void {
     }
   });
 
-  // Platform Adapters (NEVER click Publish; strictly draft boundary)
+  // Platform Adapters (NEVER click Publish; strictly draft / fill-only boundary)
   ipcMain.handle('adapter:inspect', async (_event, payload: { platform: PlatformId }) => {
+    if (payload.platform === 'youtube') {
+      const auth = await youtubeService.getAuthStatus();
+      return {
+        ok: auth.authorized,
+        platform: 'youtube',
+        status: auth.authorized ? 'editor_ready' : 'login_required',
+        message: auth.authorized
+          ? `YouTube 已授权频道：${auth.channelTitle || auth.channelId || '未知频道'}（仅私密上传）。`
+          : 'YouTube 尚未完成系统浏览器桌面授权。',
+        details: auth as unknown as Record<string, unknown>
+      };
+    }
     const runtime = platforms.get(payload.platform);
     if (!runtime || runtime.view.webContents.isDestroyed()) {
       return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
@@ -2401,7 +2619,11 @@ function registerIpcHandlers(modelHost: ModelHost): void {
     const res =
       payload.platform === 'xhs'
         ? await inspectXhsPage(runtime.view.webContents)
-        : await inspectCsdnPage(runtime.view.webContents);
+        : payload.platform === 'csdn'
+          ? await inspectCsdnPage(runtime.view.webContents)
+          : payload.platform === 'douyin'
+            ? await inspectDouyinPage(runtime.view.webContents)
+            : await inspectKuaishouPage(runtime.view.webContents);
     await refreshPlatformStatusOnce(payload.platform);
     return res;
   });
@@ -2409,14 +2631,27 @@ function registerIpcHandlers(modelHost: ModelHost): void {
   ipcMain.handle(
     'adapter:fill',
     async (_event, payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }) => {
+      if (payload.platform === 'youtube') {
+        return {
+          ok: false,
+          platform: 'youtube',
+          status: 'use_youtube_upload',
+          message: 'YouTube 通过稿窗内「确认并私密上传」流程交付，不使用网页填表。'
+        };
+      }
       const runtime = platforms.get(payload.platform);
       if (!runtime || runtime.view.webContents.isDestroyed()) {
         return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
       }
+      const curProj = ensureProjectLoaded();
       const res =
         payload.platform === 'xhs'
           ? await fillXhsDraft(runtime.view.webContents, payload.draft, payload.images)
-          : await fillCsdnDraft(runtime.view.webContents, payload.draft, payload.images);
+          : payload.platform === 'csdn'
+            ? await fillCsdnDraft(runtime.view.webContents, payload.draft, payload.images)
+            : payload.platform === 'douyin'
+              ? await fillDouyinDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              : await fillKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       if (res.ok && !runtime.inputEchoReported) {
         runtime.inputEchoReported = true;
         emitPerfEvent({
@@ -2437,14 +2672,22 @@ function registerIpcHandlers(modelHost: ModelHost): void {
   ipcMain.handle(
     'adapter:save-draft',
     async (_event, payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }) => {
+      if (payload.platform === 'youtube') {
+        return { ok: false, platform: 'youtube', status: 'unsupported', message: 'YouTube 请使用私密上传。' };
+      }
       const runtime = platforms.get(payload.platform);
       if (!runtime || runtime.view.webContents.isDestroyed()) {
         return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
       }
+      const curProj = ensureProjectLoaded();
       const res =
         payload.platform === 'xhs'
           ? await saveXhsDraft(runtime.view.webContents, payload.draft, payload.images)
-          : await saveCsdnDraft(runtime.view.webContents, payload.draft);
+          : payload.platform === 'csdn'
+            ? await saveCsdnDraft(runtime.view.webContents, payload.draft)
+            : payload.platform === 'douyin'
+              ? await saveDouyinDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              : await saveKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       await refreshPlatformStatusOnce(payload.platform);
       return res;
     }
@@ -2453,14 +2696,22 @@ function registerIpcHandlers(modelHost: ModelHost): void {
   ipcMain.handle(
     'adapter:verify-reopened',
     async (_event, payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }) => {
+      if (payload.platform === 'youtube') {
+        return { ok: false, platform: 'youtube', status: 'unsupported', message: 'YouTube 请在 YouTube Studio 核对私密状态。' };
+      }
       const runtime = platforms.get(payload.platform);
       if (!runtime || runtime.view.webContents.isDestroyed()) {
         return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
       }
+      const curProj = ensureProjectLoaded();
       const res =
         payload.platform === 'xhs'
           ? await verifyXhsReopenedDraft(runtime.view.webContents, payload.draft, payload.images)
-          : await verifyCsdnReopenedDraft(runtime.view.webContents, payload.draft, payload.images);
+          : payload.platform === 'csdn'
+            ? await verifyCsdnReopenedDraft(runtime.view.webContents, payload.draft, payload.images)
+            : payload.platform === 'douyin'
+              ? await verifyDouyinReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              : await verifyKuaishouReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       await refreshPlatformStatusOnce(payload.platform);
       return res;
     }
@@ -2471,9 +2722,140 @@ function registerIpcHandlers(modelHost: ModelHost): void {
     if (!runtime || runtime.view.webContents.isDestroyed()) {
       return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
     }
-    return payload.platform === 'xhs'
-      ? probeXhsInputEcho(runtime.view.webContents)
-      : probeCsdnInputEcho(runtime.view.webContents);
+    if (payload.platform === 'xhs') return probeXhsInputEcho(runtime.view.webContents);
+    if (payload.platform === 'csdn') return probeCsdnInputEcho(runtime.view.webContents);
+    return payload.platform === 'douyin'
+      ? inspectDouyinPage(runtime.view.webContents)
+      : inspectKuaishouPage(runtime.view.webContents);
+  });
+
+  ipcMain.handle('video:export-bundle', async (_event, payload: { platform: VideoPlatformId }) => {
+    if (!isVideoPlatformId(payload?.platform)) {
+      return { ok: false, platform: 'douyin' as VideoPlatformId, message: '无效的视频平台 ID。' };
+    }
+    const curProj = ensureProjectLoaded();
+    const draft = curProj.drafts[payload.platform];
+    const media = resolveVideoDraftMedia(curProj, draft);
+    const exportsDir = path.join(options.workspaceStoreDir, 'exports');
+    const result = await exportVideoPublishBundle(payload.platform, draft, media, exportsDir);
+    if (result.ok && result.bundleDir) {
+      if (payload.platform === 'douyin' || payload.platform === 'kuaishou') {
+        const prev = curProj.status[payload.platform] ?? createDefaultWebVideoStatus();
+        const nextProject: ProjectDocument = {
+          ...curProj,
+          status: {
+            ...curProj.status,
+            [payload.platform]: {
+              ...prev,
+              stage: prev.stage === 'draft_verified' ? 'draft_verified' : 'fallback_exported',
+              lastExportDir: result.bundleDir
+            }
+          }
+        };
+        const saved = store.saveProject(nextProject);
+        currentProject = saved.ok ? saved.project : nextProject;
+        broadcastToUiViews('project:updated', currentProject);
+      }
+      shell.openPath(result.bundleDir).catch(() => null);
+    }
+    return result;
+  });
+
+  ipcMain.handle('video:open-official-page', async (_event, payload: { platform: VideoPlatformId }) => {
+    if (!isVideoPlatformId(payload?.platform)) return false;
+    await shell.openExternal(OFFICIAL_CREATOR_URLS[payload.platform]);
+    return true;
+  });
+
+  ipcMain.handle('youtube:get-auth-status', () => youtubeService.getAuthStatus());
+
+  ipcMain.handle('youtube:save-oauth-config', (_event, input: YouTubeOAuthConfigInput) =>
+    youtubeService.saveOAuthConfig(input)
+  );
+
+  ipcMain.handle('youtube:start-oauth', async () => {
+    const res = await youtubeService.startDesktopOAuth();
+    if (res.ok) {
+      const curProj = ensureProjectLoaded();
+      const prevYt = curProj.status.youtube ?? createDefaultYouTubeStatus();
+      const nextProj: ProjectDocument = {
+        ...curProj,
+        status: {
+          ...curProj.status,
+          youtube: {
+            ...prevYt,
+            channelId: res.status.channelId,
+            channelTitle: res.status.channelTitle
+          }
+        }
+      };
+      const saved = store.saveProject(nextProj);
+      currentProject = saved.ok ? saved.project : nextProj;
+      broadcastToUiViews('project:updated', currentProject);
+    }
+    return res;
+  });
+
+  ipcMain.handle('youtube:disconnect', () => youtubeService.disconnect());
+
+  ipcMain.handle('youtube:upload-private', async (_event, payload: { confirmed: boolean }) => {
+    const curProj = ensureProjectLoaded();
+    const draft = curProj.drafts.youtube;
+    const media = resolveVideoDraftMedia(curProj, draft);
+    return youtubeService.uploadPrivateVideo({
+      confirmed: Boolean(payload?.confirmed),
+      draft,
+      media,
+      onStatusUpdate: async (nextYtStatus) => {
+        const latest = ensureProjectLoaded();
+        const nextProj: ProjectDocument = {
+          ...latest,
+          status: {
+            ...latest.status,
+            youtube: nextYtStatus
+          }
+        };
+        const saved = store.saveProject(nextProj);
+        currentProject = saved.ok ? saved.project : nextProj;
+        broadcastToUiViews('project:updated', currentProject);
+      }
+    });
+  });
+
+  ipcMain.handle('youtube:retry-thumbnail', async () => {
+    const curProj = ensureProjectLoaded();
+    const draft = curProj.drafts.youtube;
+    const media = resolveVideoDraftMedia(curProj, draft);
+    const currentStatus = curProj.status.youtube ?? createDefaultYouTubeStatus();
+    return youtubeService.retryThumbnailForVideo({
+      currentStatus,
+      coverPath: media.coverPath,
+      onStatusUpdate: async (nextYtStatus) => {
+        const latest = ensureProjectLoaded();
+        const nextProj: ProjectDocument = {
+          ...latest,
+          status: {
+            ...latest.status,
+            youtube: nextYtStatus
+          }
+        };
+        const saved = store.saveProject(nextProj);
+        currentProject = saved.ok ? saved.project : nextProj;
+        broadcastToUiViews('project:updated', currentProject);
+      }
+    });
+  });
+
+  ipcMain.handle('util:open-external', async (_event, rawUrl: string) => {
+    if (typeof rawUrl !== 'string') return false;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+      await shell.openExternal(parsed.toString());
+      return true;
+    } catch {
+      return false;
+    }
   });
 
   // Utilities, Native Chinese Menu Popup & Recording
@@ -2530,6 +2912,12 @@ function registerIpcHandlers(modelHost: ModelHost): void {
           { type: 'separator' },
           { label: '刷新小红书页面', click: () => sendMenuCommand('reload-xhs') },
           { label: '刷新 CSDN 页面', click: () => sendMenuCommand('reload-csdn') },
+          { label: '刷新抖音页面', click: () => sendMenuCommand('reload-douyin') },
+          { label: '刷新快手页面', click: () => sendMenuCommand('reload-kuaishou') },
+          { type: 'separator' },
+          { label: '切换「抖音」视频卡片', click: () => sendMenuCommand('toggle-platform-douyin') },
+          { label: '切换「YouTube」视频卡片', click: () => sendMenuCommand('toggle-platform-youtube') },
+          { label: '切换「快手」视频卡片', click: () => sendMenuCommand('toggle-platform-kuaishou') },
           { type: 'separator' },
           {
             label: '浅色主题',
@@ -2793,11 +3181,18 @@ function createMainWindow(): void {
     uiView.webContents.loadFile(path.resolve(__dirname, '../../dist-renderer/index.html')).catch(() => null);
   }
 
+  const initialProject = ensureProjectLoaded();
   if (options.pages === 'dual' || options.pages === 'xhs') {
     createPlatformView('xhs');
   }
   if (options.pages === 'dual' || options.pages === 'csdn') {
     createPlatformView('csdn');
+  }
+  if (initialProject.openPlatforms.includes('douyin')) {
+    createPlatformView('douyin');
+  }
+  if (initialProject.openPlatforms.includes('kuaishou')) {
+    createPlatformView('kuaishou');
   }
   createDockView();
   createCreatorPanelView();
@@ -2900,11 +3295,82 @@ function createMainWindow(): void {
 app.whenReady().then(async () => {
   nativeTheme.themeSource = currentTheme;
   Menu.setApplicationMenu(null);
+
+  // Local media streaming protocol for YouTube native card <video> preview (Range supported, scoped to project video notes)
+  protocol.handle('gaochuang-media', (request) => {
+    try {
+      const parsed = new URL(request.url);
+      if (parsed.hostname !== 'video') {
+        return new Response('Not Found', { status: 404 });
+      }
+      const noteId = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+      const note = ensureProjectLoaded().notes.find((item) => item.id === noteId && item.kind === 'video');
+      if (!note?.sourcePath) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const filePath = path.resolve(note.sourcePath);
+      if (!fs.existsSync(filePath)) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const stat = fs.statSync(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const mime =
+        ext === '.webm'
+          ? 'video/webm'
+          : ext === '.mov'
+            ? 'video/quicktime'
+            : ext === '.mkv'
+              ? 'video/x-matroska'
+              : 'video/mp4';
+
+      const rangeHeader = request.headers.get('range');
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+        if (match) {
+          const start = match[1] ? parseInt(match[1], 10) : 0;
+          const end = match[2] ? Math.min(parseInt(match[2], 10), stat.size - 1) : stat.size - 1;
+          if (start <= end && start < stat.size) {
+            const chunkSize = end - start + 1;
+            const stream = fs.createReadStream(filePath, { start, end });
+            return new Response(Readable.toWeb(stream) as ReadableStream, {
+              status: 206,
+              headers: {
+                'Content-Type': mime,
+                'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+                'Accept-Ranges': 'bytes',
+                'Content-Length': String(chunkSize)
+              }
+            });
+          }
+        }
+      }
+
+      const stream = fs.createReadStream(filePath);
+      return new Response(Readable.toWeb(stream) as ReadableStream, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(stat.size)
+        }
+      });
+    } catch {
+      return new Response('Internal Error', { status: 500 });
+    }
+  });
+
   const modelSession = session.fromPartition('gaochuang-model-requests');
   const modelHost = await createModelHost({
     settingsDir: options.workspaceStoreDir,
     safeStorage,
     fetchImpl: (url, init) => modelSession.fetch(url, init)
+  });
+  const youtubeService = new YouTubeDesktopService({
+    settingsDir: options.workspaceStoreDir,
+    safeStorage,
+    fetchImpl: (url, init) => modelSession.fetch(url, init),
+    openExternal: (url) => shell.openExternal(url),
+    onAuthChanged: (status) => broadcastToUiViews('youtube:auth-changed', status)
   });
   creatorOrchestrator.setExecutor((input) =>
     modelHost.executePlatform({
@@ -2929,7 +3395,7 @@ app.whenReady().then(async () => {
       return { availableImageIds: input.availableImageIds, selectedImageIds, images };
     })
   );
-  registerIpcHandlers(modelHost);
+  registerIpcHandlers(modelHost, youtubeService);
   createMainWindow();
 });
 

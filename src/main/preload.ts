@@ -31,7 +31,10 @@ import type {
   ProjectDocument,
   ShieldPointerEvent,
   ThemeMode,
-  TitleMenuId
+  TitleMenuId,
+  VideoPlatformId,
+  YouTubeAuthStatus,
+  YouTubeOAuthConfigInput
 } from '../shared/types';
 
 const api: GaoChuangApi = {
@@ -40,9 +43,9 @@ const api: GaoChuangApi = {
 
   loadProject: () => ipcRenderer.invoke('project:load'),
   getProjectMigrationMeta: () => ipcRenderer.invoke('project:get-migration-meta'),
-  saveProject: (project: ProjectDocument, revisionReason?: string, revisionPlatform?: PlatformId | 'both') =>
+  saveProject: (project: ProjectDocument, revisionReason?: string, revisionPlatform?: PlatformId | 'both' | 'all') =>
     ipcRenderer.invoke('project:save', { project, revisionReason, revisionPlatform }),
-  restoreRevisionForPlatform: (revisionId: string, target: PlatformId | 'both') =>
+  restoreRevisionForPlatform: (revisionId: string, target: PlatformId | 'both' | 'all') =>
     ipcRenderer.invoke('project:restore-revision', { revisionId, target }),
   upsertNote: (note: MaterialNote) => ipcRenderer.invoke('notes:upsert', { note }),
   deleteNote: (noteId: string) => ipcRenderer.invoke('notes:delete', { noteId }),
@@ -57,6 +60,9 @@ const api: GaoChuangApi = {
   importImageFiles: () => ipcRenderer.invoke('material:import-images'),
   importVideoFiles: () => ipcRenderer.invoke('material:import-videos'),
   previewMaterialVideo: (noteId) => ipcRenderer.invoke('material:preview-video', noteId),
+  getVideoPreviewUrl: (noteId) => ipcRenderer.invoke('material:get-video-preview-url', noteId),
+  setPlatformCardOpen: (platform: PlatformId, open: boolean) =>
+    ipcRenderer.invoke('cards:set-open', { platform, open }),
   loadDemoAssets: () => ipcRenderer.invoke('material:load-demo'),
 
   getModelSettings: () => ipcRenderer.invoke('models:get'),
@@ -109,6 +115,16 @@ const api: GaoChuangApi = {
   verifyReopenedDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) =>
     ipcRenderer.invoke('adapter:verify-reopened', { platform, draft, images }),
   probePlatformInputEcho: (platform: PlatformId) => ipcRenderer.invoke('adapter:probe-input-echo', { platform }),
+  exportVideoPublishBundle: (platform: VideoPlatformId) => ipcRenderer.invoke('video:export-bundle', { platform }),
+  openOfficialCreatorPage: (platform: VideoPlatformId) => ipcRenderer.invoke('video:open-official-page', { platform }),
+
+  getYouTubeAuthStatus: () => ipcRenderer.invoke('youtube:get-auth-status'),
+  saveYouTubeOAuthConfig: (input: YouTubeOAuthConfigInput) => ipcRenderer.invoke('youtube:save-oauth-config', input),
+  startYouTubeOAuth: () => ipcRenderer.invoke('youtube:start-oauth'),
+  disconnectYouTube: () => ipcRenderer.invoke('youtube:disconnect'),
+  uploadYouTubePrivate: (confirmed: boolean) => ipcRenderer.invoke('youtube:upload-private', { confirmed }),
+  retryYouTubeThumbnail: () => ipcRenderer.invoke('youtube:retry-thumbnail'),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('util:open-external', url),
 
   popupAppMenu: (menuId: TitleMenuId, x: number, y: number, isRecording?: boolean) =>
     ipcRenderer.send('app:popup-menu', { menuId, x, y, isRecording }),
@@ -220,6 +236,16 @@ const api: GaoChuangApi = {
     const handler = (_e: Electron.IpcRendererEvent, platformId: PlatformId) => cb(platformId);
     ipcRenderer.on('creator:open-platform-review', handler);
     return () => ipcRenderer.removeListener('creator:open-platform-review', handler);
+  },
+  onYouTubeAuthChanged: (cb: (status: YouTubeAuthStatus) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, status: YouTubeAuthStatus) => cb(status);
+    ipcRenderer.on('youtube:auth-changed', handler);
+    return () => ipcRenderer.removeListener('youtube:auth-changed', handler);
+  },
+  onPlatformCardToggleRequested: (cb: (payload: { platform: PlatformId; open: boolean }) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: { platform: PlatformId; open: boolean }) => cb(payload);
+    ipcRenderer.on('cards:toggle-requested', handler);
+    return () => ipcRenderer.removeListener('cards:toggle-requested', handler);
   }
 };
 
