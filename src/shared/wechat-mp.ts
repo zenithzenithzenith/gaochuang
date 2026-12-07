@@ -88,7 +88,8 @@ export type WechatMpLocalErrcode =
   | 'local_timeout'
   | 'local_invalid_cover'
   | 'local_readback_mismatch'
-  | 'local_missing_asset';
+  | 'local_missing_asset'
+  | 'local_save_in_flight';
 
 export type WechatMpBridgeErrcode =
   | 'WECHAT_PERMISSION_DENIED'
@@ -122,6 +123,7 @@ export interface WechatMpGetDraftResponse {
   article?: WechatMpDraftArticleView;
   message: string;
   pendingVerification?: boolean;
+  warning?: string;
   errcode?: number | WechatMpLocalErrcode | WechatMpBridgeErrcode;
 }
 

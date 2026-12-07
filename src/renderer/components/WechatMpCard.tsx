@@ -38,6 +38,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
   const [tokenInput, setTokenInput] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [readbackHint, setReadbackHint] = useState<string | null>(null);
+  const [readbackHintTone, setReadbackHintTone] = useState<'is-ok' | 'is-warn'>('is-ok');
 
   const dialogTitleId = useRef(`wxmp-confirm-${Math.random().toString(36).slice(2)}`).current;
   const baseUrlFieldId = useRef(`wxmp-baseurl-${Math.random().toString(36).slice(2)}`).current;
@@ -104,6 +105,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
   };
 
   const openSaveDialog = () => {
+    if (busy) return;
     const dlg = confirmDialogRef.current;
     if (!dlg || dlg.open) return;
     dlg.returnValue = '';
@@ -115,7 +117,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
     if (!dlg) return;
     const choice = dlg.returnValue;
     dlg.returnValue = '';
-    if (choice !== 'confirm' || !draft) return;
+    if (choice !== 'confirm' || !draft || busy) return;
     if (!draft.title.trim()) {
       onShowToast('请先填写公众号标题');
       return;
@@ -127,6 +129,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
 
     setBusy('save-draft');
     setReadbackHint(null);
+    setReadbackHintTone('is-ok');
     try {
       const res = await window.gaoChuangApi.wechatMpSaveDraft({
         ...(mpStatus.mediaId ? { mediaId: mpStatus.mediaId } : {}),
@@ -135,16 +138,22 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
         bodyImageIds: draft.imageIds ?? [],
         coverAssetId: draft.coverAssetId
       });
-      if (res.stage === 'saved_verified') {
+      if (res.warning) {
+        setReadbackHint(res.message || res.warning);
+        setReadbackHintTone('is-warn');
+      } else if (res.stage === 'saved_verified') {
         setReadbackHint(
           `读回核对通过：草稿 ID ${res.mediaId ?? '—'}，封面素材 ID ${res.coverMediaId ?? '—'}。发布请由作者本人到官方后台操作。`
         );
+        setReadbackHintTone('is-ok');
       } else if (res.pendingVerification) {
         setReadbackHint(
           `已保留已知草稿 ID ${res.mediaId ?? mpStatus.mediaId ?? '未知'}，当前标记为待核对。请先到公众号草稿箱核对，确认前不要重复新建。`
         );
+        setReadbackHintTone('is-warn');
       } else {
         setReadbackHint(res.message);
+        setReadbackHintTone('is-warn');
       }
       onShowToast(res.message || '已请求存入公众号草稿箱。');
     } finally {
@@ -347,12 +356,18 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
           )}
 
           {readbackHint && (
-            <div className={`wxmp-inline-alert ${stage === 'saved_verified' ? 'is-ok' : 'is-warn'}`} role="status">
+            <div className={`wxmp-inline-alert ${readbackHintTone}`} role="status">
               {readbackHint}
             </div>
           )}
 
-          {mpStatus.lastSummary && !readbackHint && (
+          {mpStatus.stage === 'saved_verified' && mpStatus.lastError && !readbackHint && (
+            <div className="wxmp-inline-alert is-warn" role="status">
+              {mpStatus.lastError}
+            </div>
+          )}
+
+          {mpStatus.lastSummary && !readbackHint && !(mpStatus.stage === 'saved_verified' && mpStatus.lastError) && (
             <div className={`wxmp-inline-alert ${tone === 'is-muted' ? 'is-muted' : tone}`} role="status">
               {mpStatus.lastSummary}
             </div>

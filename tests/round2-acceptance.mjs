@@ -233,9 +233,10 @@ async function runSimulation() {
     'tests/round2-regression.test.mjs',
     'tests/bilibili-adapter.test.mjs',
     'tests/wechat-draft-bridge.test.mjs',
-    'tests/wechat-draft-bridge-config.test.mjs'
+    'tests/wechat-draft-bridge-config.test.mjs',
+    'tests/wechat-mp-receipt.test.mjs'
   ];
-  const res = spawnSync(process.execPath, ['--test', ...files], {
+  const res = spawnSync(process.execPath, ['--test', '--test-reporter', 'tap', ...files], {
     cwd: PROJECT_ROOT,
     encoding: 'utf8',
     maxBuffer: 20 * 1024 * 1024
@@ -499,6 +500,8 @@ async function runWindows() {
     wechat: {
       configured: false,
       firstSave: null,
+      parallelFirstSaveBlocked: null,
+      ordinarySavePreservedReceipt: null,
       update: null,
       sameImage: null,
       concurrentEdit: null,
@@ -545,12 +548,73 @@ async function runWindows() {
       }
       result.wechat.configured = true;
 
-      // 第一次保存：带正文图 + 封面，走 draft/add。
+      // 第一次保存：带正文图 + 封面，走 draft/add；
+      // 刻意卡住首次保存的 draft/get：
+      // 1) 触发一次并行首次保存，确认主进程直接拦住、不产生第二次 draft/add；
+      // 2) 修改「发布说明标题」（material.title）并保存项目；
+      // 3) 放行 draft/get，确认发布说明标题与草稿 mediaId 同时保留；
+      // 4) 再用 mediaId=null 的旧快照做一次普通项目保存，确认主进程保留已记录的回执。
+      let releaseFirstReadback;
+      let markFirstReadbackStarted;
+      const firstReadbackRelease = new Promise((resolve) => {
+        releaseFirstReadback = resolve;
+      });
+      const firstReadbackStarted = new Promise((resolve) => {
+        markFirstReadbackStarted = resolve;
+      });
+      fake.options.readbackHold = { started: markFirstReadbackStarted, release: firstReadbackRelease };
+
       const firstClick = await cdp.evaluate(SAVE_WECHAT);
       if (!firstClick?.ok) throw new Error(`first save click failed: ${JSON.stringify(firstClick)}`);
       await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'first confirm dialog');
       const firstConfirm = await cdp.evaluate(CONFIRM_WECHAT);
       if (!firstConfirm?.ok) throw new Error(`first confirm failed: ${JSON.stringify(firstConfirm)}`);
+      await Promise.race([
+        firstReadbackStarted,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('first draft/get was not held')), 15000))
+      ]);
+
+      // 并行首次保存必须被主进程拦住，且 draft/add 仍为 1 次
+      const parallelFirstResp = await cdp.evaluate(
+        `window.gaoChuangApi.wechatMpSaveDraft(${JSON.stringify({
+          title: '并行首次保存应被拦住',
+          body: '<p>并行首次保存</p>',
+          bodyImageIds: ['img_round2_body'],
+          coverAssetId: 'img_round2_cover'
+        })})`
+      );
+      result.wechat.parallelFirstSaveBlocked = {
+        errcode: parallelFirstResp?.errcode ?? null,
+        stage: parallelFirstResp?.stage ?? null,
+        message: parallelFirstResp?.message ?? null,
+        draftAddsWhileHeld: fake.state.requests.filter((r) => r.path.endsWith('/draft/add')).length
+      };
+      if (parallelFirstResp?.errcode !== 'local_save_in_flight') {
+        throw new Error(`parallel first save was not blocked: ${JSON.stringify(parallelFirstResp)}`);
+      }
+      if (result.wechat.parallelFirstSaveBlocked.draftAddsWhileHeld !== 1) {
+        throw new Error(`parallel first save triggered extra draft/add: ${result.wechat.parallelFirstSaveBlocked.draftAddsWhileHeld}`);
+      }
+
+      // 等待首次 draft/get 期间修改「发布说明标题」并落盘
+      const editedReleaseTitle = '首次存稿等待期间修改的发布说明标题';
+      const firstParallelProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      firstParallelProject.material.title = editedReleaseTitle;
+      const firstParallelSaved = await cdp.evaluate(
+        `window.gaoChuangApi.saveProject(${JSON.stringify(firstParallelProject)})`
+      );
+      if (!firstParallelSaved?.ok) {
+        throw new Error(`parallel release-title save failed: ${JSON.stringify(firstParallelSaved)}`);
+      }
+      await poll(
+        async () => JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8')).material.title === editedReleaseTitle,
+        8000,
+        'edited release title on disk during first draft/get'
+      );
+
+      releaseFirstReadback();
+      fake.options.readbackHold = null;
+
       try {
         await poll(async () => {
           const p = await cdp.evaluate(UI_PROBE);
@@ -564,19 +628,57 @@ async function runWindows() {
       await poll(async () => fake.state.drafts.size === 1, 10000, 'fake WeChat draft created');
       const firstProbe = await cdp.evaluate(UI_PROBE);
       const firstDraftId = [...fake.state.drafts.keys()][0];
+      const diskAfterFirst = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
       result.wechat.firstSave = {
         stage: firstProbe.wxStage,
         mediaIdShown: firstProbe.wxMediaId,
         coverMediaIdShown: firstProbe.wxCoverMediaId,
         fakeMediaId: firstDraftId,
+        persistedMediaId: diskAfterFirst.status.wechatMp.mediaId,
+        releaseTitleOnDisk: diskAfterFirst.material.title,
         requestPaths: fake.state.requests.map((r) => r.path),
         bodyUploads: fake.state.requests.filter((r) => r.path.endsWith('/media/uploadimg')).length,
         coverUploads: fake.state.requests.filter((r) => r.path.endsWith('/material/add_material')).length,
         draftAdds: fake.state.requests.filter((r) => r.path.endsWith('/draft/add')).length
       };
       if (firstProbe.wxStage !== '已核对') throw new Error('first save did not reach 已核对');
+      if (diskAfterFirst.material.title !== editedReleaseTitle) {
+        throw new Error(`edited release title lost after first readback: ${diskAfterFirst.material.title}`);
+      }
+      if (diskAfterFirst.status.wechatMp.mediaId !== firstDraftId) {
+        throw new Error(`first save lost mediaId after release title edit: ${diskAfterFirst.status.wechatMp.mediaId}`);
+      }
       if (!firstProbe.wxMediaId || firstProbe.wxMediaId === firstProbe.wxCoverMediaId) {
         throw new Error('draft id and cover media id must be distinct');
+      }
+
+      // 普通项目保存携带旧的空回执（mediaId: null, stage: idle），主进程必须保留已记录的回执。
+      const staleOrdinaryProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      const ordinaryTitle = '普通项目保存保留回执验证标题';
+      staleOrdinaryProject.material.title = ordinaryTitle;
+      staleOrdinaryProject.status.wechatMp = {
+        ...staleOrdinaryProject.status.wechatMp,
+        stage: 'idle',
+        mediaId: null,
+        coverMediaId: null,
+        lastSavedAt: null,
+        lastVerifiedAt: null
+      };
+      const ordinarySaved = await cdp.evaluate(
+        `window.gaoChuangApi.saveProject(${JSON.stringify(staleOrdinaryProject)})`
+      );
+      if (!ordinarySaved?.ok) throw new Error(`ordinary stale save failed: ${JSON.stringify(ordinarySaved)}`);
+      const diskAfterOrdinary = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      result.wechat.ordinarySavePreservedReceipt = {
+        releaseTitleOnDisk: diskAfterOrdinary.material.title,
+        persistedMediaId: diskAfterOrdinary.status.wechatMp.mediaId,
+        persistedStage: diskAfterOrdinary.status.wechatMp.stage
+      };
+      if (diskAfterOrdinary.material.title !== ordinaryTitle) {
+        throw new Error('ordinary project save did not persist updated release title');
+      }
+      if (diskAfterOrdinary.status.wechatMp.mediaId !== firstDraftId) {
+        throw new Error(`ordinary project save dropped recorded mediaId: ${diskAfterOrdinary.status.wechatMp.mediaId}`);
       }
 
       // 同稿更新：直接通过项目保存改标题/正文，再点“更新同一公众号草稿”。
@@ -794,7 +896,11 @@ async function runWindows() {
     stopProcessTree(child.pid);
     bridge.child.kill();
     await fake.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    try {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    } catch {
+      // Windows Electron subprocesses can briefly hold temp handles after taskkill
+    }
   }
   return result;
 }

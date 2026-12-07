@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import {
@@ -52,16 +52,12 @@ import type {
   VideoPlatformId,
   WechatMpAuthStatusView,
   WechatMpConfigInput,
-  WechatMpDeliveryStatus,
-  WechatMpBridgeErrcode,
   WechatMpSaveDraftRequest,
-  WechatMpStage,
   WorkspacePlatformCard,
   YouTubeOAuthConfigInput
 } from '../shared/types';
 import {
   createDefaultWebVideoStatus,
-  createDefaultWechatMpStatus,
   createDefaultYouTubeStatus,
   isPlatformId,
   isVideoPlatformId,
@@ -153,6 +149,10 @@ import {
   type WechatDraftBridgeManager
 } from './services/wechat-draft-bridge-config';
 import type { WechatDraftImage, WechatDraftSaveInput } from './services/wechat-draft-client';
+import {
+  createWechatMpSessionController,
+  type WechatMpSessionController
+} from './services/wechat-mp-receipt';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -267,12 +267,35 @@ function resolveVideoDraftMedia(project: ProjectDocument, draft: PlatformDraft):
 const store = new LocalStore(options.workspaceStoreDir);
 const UI_PREFS_PATH = path.join(options.workspaceStoreDir, 'ui-prefs.json');
 let currentProject: ProjectDocument | null = null;
+let wechatSession: WechatMpSessionController | null = null;
 
 function ensureProjectLoaded(): ProjectDocument {
   if (!currentProject) {
     currentProject = store.loadProject();
   }
   return currentProject;
+}
+
+function saveProjectPreservingWechatReceipt(
+  project: ProjectDocument,
+  revisionReason?: string,
+  revisionPlatform?: PlatformId | 'both' | 'all'
+) {
+  const prepared = wechatSession ? wechatSession.prepareOrdinaryProjectSave(project) : project;
+  try {
+    const saved = store.saveProject(prepared, revisionReason, revisionPlatform);
+    if (saved.ok && wechatSession) {
+      wechatSession.syncSavedProject(saved.project);
+    }
+    return saved;
+  } catch (err) {
+    return {
+      ok: false,
+      savedAt: '',
+      project: prepared,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
 }
 
 function loadThemePref(): ThemeMode {
@@ -602,7 +625,7 @@ const creatorOrchestrator = new CreatorOrchestrator({
   getOpenPlatforms: () => getOpenPlatformCards(),
   getProject: () => ensureProjectLoaded(),
   saveProject: (project, revisionReason, revisionPlatform) => {
-    const saved = store.saveProject(project, revisionReason, revisionPlatform);
+    const saved = saveProjectPreservingWechatReceipt(project, revisionReason, revisionPlatform);
     currentProject = saved.ok ? saved.project : project;
     return saved;
   },
@@ -1123,7 +1146,7 @@ function finishNoteDragSession(pointer?: NoteDragPointerPayload): void {
       ? applyNotePlatformBind(proj, note.noteId, target.platformId, timestamp)
       : applyNoteCanvasDrop(proj, note.noteId, { canvasX: target.canvasX, canvasY: target.canvasY }, timestamp);
   if (nextProj !== proj) {
-    const saved = store.saveProject(nextProj);
+    const saved = saveProjectPreservingWechatReceipt(nextProj);
     currentProject = saved.ok ? saved.project : nextProj;
     broadcastToUiViews('project:updated', currentProject);
   }
@@ -1972,7 +1995,11 @@ function registerIpcHandlers(
       _event,
       payload: { project: ProjectDocument; revisionReason?: string; revisionPlatform?: PlatformId | 'both' | 'all' }
     ) => {
-      const saved = store.saveProject(payload.project, payload.revisionReason, payload.revisionPlatform);
+      const saved = saveProjectPreservingWechatReceipt(
+        payload.project,
+        payload.revisionReason,
+        payload.revisionPlatform
+      );
       if (saved.ok) {
         currentProject = saved.project;
         broadcastToUiViews('project:updated', currentProject);
@@ -2024,7 +2051,7 @@ function registerIpcHandlers(
       boundPlatformIds: Array.from(new Set((payload.note.boundPlatformIds || []).filter(isPlatformId)))
     };
     const nextProj = upsertMaterialNote(cur, cleanNote);
-    const saved = store.saveProject(nextProj);
+    const saved = saveProjectPreservingWechatReceipt(nextProj);
     currentProject = saved.ok ? saved.project : nextProj;
     broadcastToUiViews('project:updated', currentProject);
     return { ok: saved.ok, project: currentProject, error: saved.error };
@@ -2033,7 +2060,7 @@ function registerIpcHandlers(
   ipcMain.handle('notes:delete', (_event, payload: { noteId: string }) => {
     const cur = ensureProjectLoaded();
     const nextProj = deleteMaterialNote(cur, payload?.noteId || '');
-    const saved = store.saveProject(nextProj);
+    const saved = saveProjectPreservingWechatReceipt(nextProj);
     currentProject = saved.ok ? saved.project : nextProj;
     broadcastToUiViews('project:updated', currentProject);
     return { ok: saved.ok, project: currentProject, error: saved.error };
@@ -2044,7 +2071,7 @@ function registerIpcHandlers(
     (_event, payload: { noteId: string; position: NoteCanvasPosition | null }) => {
       const cur = ensureProjectLoaded();
       const nextProj = applyNoteCanvasDrop(cur, payload?.noteId || '', payload?.position ?? null);
-      const saved = store.saveProject(nextProj);
+      const saved = saveProjectPreservingWechatReceipt(nextProj);
       currentProject = saved.ok ? saved.project : nextProj;
       broadcastToUiViews('project:updated', currentProject);
       return { ok: saved.ok, project: currentProject, error: saved.error };
@@ -2058,7 +2085,7 @@ function registerIpcHandlers(
     const cur = ensureProjectLoaded();
     const nextProject = applyNoteCanvasUpdates(cur, updates);
     if (cur === nextProject) return { ok: true };
-    const saved = store.saveProject(nextProject);
+    const saved = saveProjectPreservingWechatReceipt(nextProject);
     if (!saved.ok) return { ok: false, error: saved.error };
     currentProject = saved.project;
     broadcastToUiViews('project:updated', currentProject);
@@ -2073,7 +2100,7 @@ function registerIpcHandlers(
         return { ok: false, project: cur, error: '无效的平台 ID。' };
       }
       const nextProj = applyNotePlatformBind(cur, payload.noteId, payload.platformId);
-      const saved = store.saveProject(nextProj);
+      const saved = saveProjectPreservingWechatReceipt(nextProj);
       currentProject = saved.ok ? saved.project : nextProj;
       broadcastToUiViews('project:updated', currentProject);
       return { ok: saved.ok, project: currentProject, error: saved.error };
@@ -2088,7 +2115,7 @@ function registerIpcHandlers(
         return { ok: false, project: cur, error: '无效的平台 ID。' };
       }
       const nextProj = applyNotePlatformUnbind(cur, payload.noteId, payload.platformId);
-      const saved = store.saveProject(nextProj);
+      const saved = saveProjectPreservingWechatReceipt(nextProj);
       currentProject = saved.ok ? saved.project : nextProj;
       broadcastToUiViews('project:updated', currentProject);
       return { ok: saved.ok, project: currentProject, error: saved.error };
@@ -2183,7 +2210,7 @@ function registerIpcHandlers(
         });
       }
       const project = currentProject ?? store.loadProject();
-      const result = store.saveProject({ ...project, notes: [...project.notes, ...notes] });
+      const result = saveProjectPreservingWechatReceipt({ ...project, notes: [...project.notes, ...notes] });
       if (!result.ok) throw new Error('video project save failed');
       currentProject = result.project;
       broadcastToUiViews('project:updated', currentProject);
@@ -2250,7 +2277,7 @@ function registerIpcHandlers(
       ...cur,
       openPlatforms: nextOpenPlatforms
     };
-    const saved = store.saveProject(nextProject);
+    const saved = saveProjectPreservingWechatReceipt(nextProject);
     currentProject = saved.ok ? saved.project : nextProject;
     broadcastToUiViews('project:updated', currentProject);
     broadcastToUiViews('cards:toggle-requested', { platform, open });
@@ -2776,11 +2803,12 @@ function registerIpcHandlers(
     const result = await exportVideoPublishBundle(payload.platform, draft, media, exportsDir);
     if (result.ok && result.bundleDir) {
       if (payload.platform === 'douyin' || payload.platform === 'kuaishou' || payload.platform === 'bilibili') {
-        const prev = curProj.status[payload.platform] ?? createDefaultWebVideoStatus();
+        const latestProj = ensureProjectLoaded();
+        const prev = latestProj.status[payload.platform] ?? createDefaultWebVideoStatus();
         const nextProject: ProjectDocument = {
-          ...curProj,
+          ...latestProj,
           status: {
-            ...curProj.status,
+            ...latestProj.status,
             [payload.platform]: {
               ...prev,
               stage: prev.stage === 'draft_text_verified' || prev.stage === 'draft_save_requested'
@@ -2790,7 +2818,7 @@ function registerIpcHandlers(
             }
           }
         };
-        const saved = store.saveProject(nextProject);
+        const saved = saveProjectPreservingWechatReceipt(nextProject);
         currentProject = saved.ok ? saved.project : nextProject;
         broadcastToUiViews('project:updated', currentProject);
       }
@@ -2827,7 +2855,7 @@ function registerIpcHandlers(
           }
         }
       };
-      const saved = store.saveProject(nextProj);
+      const saved = saveProjectPreservingWechatReceipt(nextProj);
       currentProject = saved.ok ? saved.project : nextProj;
       broadcastToUiViews('project:updated', currentProject);
     }
@@ -2853,7 +2881,7 @@ function registerIpcHandlers(
             youtube: nextYtStatus
           }
         };
-        const saved = store.saveProject(nextProj);
+        const saved = saveProjectPreservingWechatReceipt(nextProj);
         currentProject = saved.ok ? saved.project : nextProj;
         broadcastToUiViews('project:updated', currentProject);
       }
@@ -2877,7 +2905,7 @@ function registerIpcHandlers(
             youtube: nextYtStatus
           }
         };
-        const saved = store.saveProject(nextProj);
+        const saved = saveProjectPreservingWechatReceipt(nextProj);
         currentProject = saved.ok ? saved.project : nextProj;
         broadcastToUiViews('project:updated', currentProject);
       }
@@ -2892,35 +2920,6 @@ function registerIpcHandlers(
     if (ext === '.gif') return 'image/gif';
     if (ext === '.bmp') return 'image/bmp';
     return null;
-  }
-
-  function wechatBridgeErrorCode(
-    code: string
-  ): 'local_no_config' | 'local_no_bridge' | 'local_network_error' | 'local_timeout' | WechatMpBridgeErrcode {
-    if (code === 'INVALID_CONFIG' || code === 'INSECURE_ENDPOINT') return 'local_no_config';
-    if (code === 'TIMEOUT') return 'local_timeout';
-    if (code === 'NETWORK_ERROR') return 'local_network_error';
-    const bridgeCodes: readonly WechatMpBridgeErrcode[] = [
-      'WECHAT_PERMISSION_DENIED',
-      'WECHAT_IP_NOT_ALLOWED',
-      'WECHAT_TIMEOUT',
-      'WECHAT_API_ERROR',
-      'TITLE_TOO_LONG',
-      'COVER_MISSING',
-      'IMAGE_MISSING',
-      'IMAGE_INVALID',
-      'UNSUPPORTED_IMAGE_TYPE',
-      'CONTENT_TOO_LONG',
-      'CONTENT_TOO_LARGE',
-      'UNAUTHORIZED'
-    ];
-    return bridgeCodes.includes(code as WechatMpBridgeErrcode)
-      ? (code as WechatMpBridgeErrcode)
-      : 'local_no_bridge';
-  }
-
-  function wechatContentHash(html: string): string {
-    return createHash('sha256').update(String(html ?? ''), 'utf8').digest('hex');
   }
 
   function buildWechatDraftBridgeInput(
@@ -2993,29 +2992,20 @@ function registerIpcHandlers(
     };
   }
 
-  function persistWechatStatus(projectSnapshot: ProjectDocument, status: WechatMpDeliveryStatus): boolean {
-    // 异步存稿/回读期间作者可能继续编辑并保存。这里必须重新取当前项目再合并，
-    // 不能用请求开始时的整份快照写盘，否则会覆盖等待期间的新标题、正文或便签移动。
-    const latest = currentProject ?? store.loadProject();
-    const identity = (project: ProjectDocument): string =>
-      [
-        project.material.importedAt ?? '',
-        project.material.title ?? '',
-        project.status.localFilePath ?? ''
-      ].join('\u0000');
-    if (identity(latest) !== identity(projectSnapshot)) {
-      // 项目已切换：本次回执只属于发起请求的原项目，不能写进当前打开的另一项目。
-      return false;
-    }
-    const nextProj: ProjectDocument = {
-      ...latest,
-      status: { ...latest.status, wechatMp: status }
-    };
-    const saved = store.saveProject(nextProj);
-    currentProject = saved.ok ? saved.project : nextProj;
-    broadcastToUiViews('project:updated', currentProject);
-    return true;
-  }
+  wechatSession = createWechatMpSessionController({
+    getStoreArchivePath: () => store.projectFilePath,
+    getCurrentProject: () => ensureProjectLoaded(),
+    setCurrentProject: (nextProj) => {
+      currentProject = nextProj;
+    },
+    saveProjectToDisk: (nextProj, revisionReason, revisionPlatform) =>
+      store.saveProject(nextProj, revisionReason, revisionPlatform),
+    broadcastProjectUpdated: (nextProj) => {
+      broadcastToUiViews('project:updated', nextProj);
+    },
+    wechatBridge,
+    buildBridgeInput: buildWechatDraftBridgeInput
+  });
 
   ipcMain.handle('wechat-mp:get-auth-status', async (): Promise<WechatMpAuthStatusView> => {
     return wechatBridge.getStatus();
@@ -3049,192 +3039,11 @@ function registerIpcHandlers(
   );
 
   ipcMain.handle('wechat-mp:save-draft', async (_event, req: WechatMpSaveDraftRequest) => {
-    const curProj = ensureProjectLoaded();
-    const prev = curProj.status.wechatMp ?? createDefaultWechatMpStatus();
-    const knownMediaId = (typeof req.mediaId === 'string' && req.mediaId.trim()) || prev.mediaId || undefined;
-
-    let bridgeInput: WechatDraftSaveInput;
-    try {
-      bridgeInput = buildWechatDraftBridgeInput(
-        curProj,
-        knownMediaId ? { ...req, mediaId: knownMediaId } : req
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const nextStatus: WechatMpDeliveryStatus = {
-        ...prev,
-        stage: 'failed',
-        mediaId: knownMediaId ?? prev.mediaId,
-        lastError: message,
-        lastSummary: `${message}；本地稿件已保留。`,
-        pendingVerification: Boolean(knownMediaId ?? prev.mediaId)
-      };
-      persistWechatStatus(curProj, nextStatus);
-      return {
-        stage: 'failed',
-        mediaId: nextStatus.mediaId ?? undefined,
-        coverMediaId: nextStatus.coverMediaId ?? undefined,
-        message: nextStatus.lastSummary,
-        pendingVerification: nextStatus.pendingVerification,
-        errcode: 'local_missing_asset' as const
-      };
-    }
-
-    let result: Awaited<ReturnType<WechatDraftBridgeManager['saveDraft']>>;
-    try {
-      result = await wechatBridge.saveDraft(bridgeInput);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const nextStatus: WechatMpDeliveryStatus = {
-        ...prev,
-        stage: 'failed',
-        mediaId: knownMediaId ?? prev.mediaId,
-        lastError: message,
-        lastSummary: `${message}；本地稿件已保留，未触发发布。`,
-        pendingVerification: Boolean(knownMediaId ?? prev.mediaId)
-      };
-      persistWechatStatus(curProj, nextStatus);
-      return {
-        stage: 'failed',
-        mediaId: nextStatus.mediaId ?? undefined,
-        coverMediaId: nextStatus.coverMediaId ?? undefined,
-        message: nextStatus.lastSummary,
-        pendingVerification: nextStatus.pendingVerification,
-        errcode: 'local_no_config' as const
-      };
-    }
-
-    if (result.ok) {
-      const verified = result.pendingVerification !== true;
-      const nextStatus: WechatMpDeliveryStatus = {
-        ...prev,
-        stage: verified ? 'saved_verified' : 'saved_pending_verify',
-        mediaId: result.mediaId,
-        coverMediaId: result.thumbMediaId || prev.coverMediaId,
-        titleSnapshot: result.title || bridgeInput.title,
-        contentHash: verified ? wechatContentHash(result.contentHtml) : prev.contentHash,
-        lastSavedAt: new Date().toISOString(),
-        lastVerifiedAt: verified ? new Date().toISOString() : prev.lastVerifiedAt,
-        lastError: verified ? prev.lastError : result.warning || '回读内容与提交内容不一致，待人工核对。',
-        lastSummary: verified
-          ? `已存入公众号草稿箱并读回核对：草稿 ID ${result.mediaId}，封面素材 ID ${result.thumbMediaId || '未回传'}。`
-          : result.warning || `草稿已保存（ID ${result.mediaId}），但回读未通过，请到公众号草稿箱核对。`,
-        pendingVerification: !verified
-      };
-      persistWechatStatus(curProj, nextStatus);
-      return {
-        stage: nextStatus.stage,
-        mediaId: nextStatus.mediaId ?? undefined,
-        coverMediaId: nextStatus.coverMediaId ?? undefined,
-        article: { title: nextStatus.titleSnapshot, content: result.contentHtml },
-        message: nextStatus.lastSummary,
-        pendingVerification: nextStatus.pendingVerification,
-        ...(result.warning ? { warning: result.warning } : {})
-      };
-    }
-
-    const mediaId = result.mediaId ?? knownMediaId ?? prev.mediaId ?? null;
-    const pending = Boolean(mediaId);
-    const stage: WechatMpStage = pending ? 'saved_pending_verify' : 'failed';
-    const message = result.guidance || result.error.message;
-    const nextStatus: WechatMpDeliveryStatus = {
-      ...prev,
-      stage,
-      mediaId,
-      lastError: message,
-      lastSummary: pending
-        ? `${message} 已知草稿 ID ${mediaId}，请先在公众号草稿箱核对，不要重复新建。`
-        : `${message} 本地稿件已保留，未触发发布。`,
-      pendingVerification: pending
-    };
-    persistWechatStatus(curProj, nextStatus);
-    return {
-      stage,
-      mediaId: mediaId ?? undefined,
-      coverMediaId: nextStatus.coverMediaId ?? undefined,
-      message: nextStatus.lastSummary,
-      pendingVerification: pending,
-      errcode: wechatBridgeErrorCode(result.error.code)
-    };
+    return wechatSession!.saveDraft(req);
   });
 
   ipcMain.handle('wechat-mp:get-draft', async (_event, mediaId: string) => {
-    const trimmed = typeof mediaId === 'string' ? mediaId.trim() : '';
-    const curProj = ensureProjectLoaded();
-    const prev = curProj.status.wechatMp ?? createDefaultWechatMpStatus();
-
-    if (!trimmed) {
-      const message = '缺少草稿 ID，无法读回核对。';
-      persistWechatStatus(curProj, {
-        ...prev,
-        stage: prev.mediaId ? 'saved_pending_verify' : 'failed',
-        lastError: message,
-        lastSummary: message,
-        pendingVerification: Boolean(prev.mediaId)
-      });
-      return {
-        stage: prev.mediaId ? 'saved_pending_verify' : 'failed',
-        mediaId: prev.mediaId ?? undefined,
-        coverMediaId: prev.coverMediaId ?? undefined,
-        message,
-        pendingVerification: Boolean(prev.mediaId),
-        errcode: 'local_no_config' as const
-      };
-    }
-
-    const result = await wechatBridge.getDraft(trimmed);
-    if (!result.ok) {
-      const pending = Boolean(prev.mediaId || trimmed);
-      const message = result.error.message;
-      persistWechatStatus(curProj, {
-        ...prev,
-        stage: pending ? 'saved_pending_verify' : 'failed',
-        mediaId: prev.mediaId || trimmed,
-        lastError: message,
-        lastSummary: `${message} 已知草稿 ID ${prev.mediaId || trimmed}，请到公众号草稿箱核对。`,
-        pendingVerification: pending
-      });
-      return {
-        stage: pending ? 'saved_pending_verify' : 'failed',
-        mediaId: prev.mediaId || trimmed,
-        coverMediaId: prev.coverMediaId ?? undefined,
-        message: `${message} 已知草稿 ID ${prev.mediaId || trimmed}，请到公众号草稿箱核对。`,
-        pendingVerification: pending,
-        errcode: wechatBridgeErrorCode(result.error.code)
-      };
-    }
-
-    const readbackHash = wechatContentHash(result.contentHtml);
-    const mismatches: string[] = [];
-    if (result.mediaId !== trimmed) mismatches.push('草稿 ID');
-    if (prev.titleSnapshot && result.title !== prev.titleSnapshot) mismatches.push('标题');
-    if (prev.contentHash && readbackHash !== prev.contentHash) mismatches.push('正文');
-    if (prev.coverMediaId && result.thumbMediaId !== prev.coverMediaId) mismatches.push('封面素材 ID');
-    const verified = mismatches.length === 0;
-
-    const nextStatus: WechatMpDeliveryStatus = {
-      ...prev,
-      stage: verified ? 'saved_verified' : 'saved_pending_verify',
-      mediaId: trimmed,
-      coverMediaId: result.thumbMediaId || prev.coverMediaId,
-      titleSnapshot: result.title || prev.titleSnapshot,
-      contentHash: verified ? readbackHash : prev.contentHash,
-      lastVerifiedAt: verified ? new Date().toISOString() : prev.lastVerifiedAt,
-      lastError: verified ? prev.lastError : `回读不一致：${mismatches.join('、')}`,
-      lastSummary: verified
-        ? `读回核对通过：草稿 ID ${trimmed}，标题、正文与封面素材 ID 均一致。`
-        : `草稿 ${trimmed} 已读回，但${mismatches.join('、')}与预期不一致；请到公众号草稿箱人工核对。`,
-      pendingVerification: !verified
-    };
-    persistWechatStatus(curProj, nextStatus);
-    return {
-      stage: nextStatus.stage,
-      mediaId: trimmed,
-      coverMediaId: nextStatus.coverMediaId ?? undefined,
-      article: { title: result.title, content: result.contentHtml },
-      message: nextStatus.lastSummary,
-      pendingVerification: nextStatus.pendingVerification
-    };
+    return wechatSession!.getDraft(mediaId);
   });
 
   ipcMain.handle('wechat-mp:open-official-page', async () => {

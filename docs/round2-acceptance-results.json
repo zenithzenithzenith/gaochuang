@@ -1,13 +1,13 @@
 {
-  "generatedAt": "2026-12-06T16:58:24.611Z",
-  "branch": "ai/platform-capability-audit",
-  "head": "aaa70826e5bfc08d868de7bfbb4a1a245884e99c",
-  "packageHash": "41ac8831f7ca3fe1aa44fc63723d098e2fd8c84d6b1590d6b0fd6077983ece5d",
+  "generatedAt": "2026-12-07T03:03:21.507Z",
+  "branch": "ai/antigravity-wechat-channels",
+  "head": "d83dc11e6d3a4cd849436a35a57dedef20058032",
+  "packageHash": "bc4c06f7b10c913adb448e7df2132b458d36824a856cc158be8f03ae3a56f4e5",
   "simulation": {
-    "command": "node --test tests/round2-regression.test.mjs tests/bilibili-adapter.test.mjs tests/wechat-draft-bridge.test.mjs tests/wechat-draft-bridge-config.test.mjs",
+    "command": "node --test tests/round2-regression.test.mjs tests/bilibili-adapter.test.mjs tests/wechat-draft-bridge.test.mjs tests/wechat-draft-bridge-config.test.mjs tests/wechat-mp-receipt.test.mjs",
     "exitCode": 0,
-    "tests": 39,
-    "pass": 39,
+    "tests": 44,
+    "pass": 44,
     "fail": 0,
     "cancelled": 0,
     "skipped": 0,
@@ -16,18 +16,19 @@
       "tests/round2-regression.test.mjs",
       "tests/bilibili-adapter.test.mjs",
       "tests/wechat-draft-bridge.test.mjs",
-      "tests/wechat-draft-bridge-config.test.mjs"
+      "tests/wechat-draft-bridge-config.test.mjs",
+      "tests/wechat-mp-receipt.test.mjs"
     ],
-    "outputTail": "# Subtest: 客户端：服务端权限错误透传固定错误码，且不含敏感信息\nok 37 - 客户端：服务端权限错误透传固定错误码，且不含敏感信息\n  ---\n  duration_ms: 7.433\n  type: 'test'\n  ...\n# 2026-12-06T16:58:35.955Z warn http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":401,\"ms\":0}\n# Subtest: 客户端：错误令牌返回 UNAUTHORIZED；连接拒绝返回 NETWORK_ERROR\nok 38 - 客户端：错误令牌返回 UNAUTHORIZED；连接拒绝返回 NETWORK_ERROR\n  ---\n  duration_ms: 3.8263\n  type: 'test'\n  ...\n# Subtest: 服务端：access_token 40001 时自动刷新一次后重试成功\nok 39 - 服务端：access_token 40001 时自动刷新一次后重试成功\n  ---\n  duration_ms: 20.5386\n  type: 'test'\n  ...\n1..39\n# tests 39\n# suites 0\n# pass 39\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10992.1619\n\n"
+    "outputTail": "# 2026-12-07T03:03:22.153Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:03:22.153Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":3}\n# 2026-12-07T03:03:22.156Z info cover.upload.start {\"bytes\":70,\"mime\":\"image/png\"}\n# 2026-12-07T03:03:22.157Z info cover.upload.ok {\"thumbMediaId\":\"cover_media_2\"}\n# 2026-12-07T03:03:22.158Z info draft.update.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:03:22.159Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:03:22.159Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":3}\n# Subtest: 并行首次保存直接拦住，绝不触发第二次 draft/add\nok 43 - 并行首次保存直接拦住，绝不触发第二次 draft/add\n  ---\n  duration_ms: 18.2884\n  type: 'test'\n  ...\n# Subtest: mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\nok 44 - mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\n  ---\n  duration_ms: 0.1104\n  type: 'test'\n  ...\n1..44\n# tests 44\n# suites 0\n# pass 44\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10374.1\n\n"
   },
   "windows": {
-    "exe": "C:\\Users\\Zenith\\.codex\\worktrees\\gaochuang-doubao\\gaochuang\\release\\win-unpacked\\GaoChuang.exe",
-    "dataDir": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-6kwbzj\\userdata",
-    "workspaceProject": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-6kwbzj\\workspace\\project-workspace.json",
-    "fakeWechatPort": 11797,
-    "bridgePort": 11798,
-    "bridgeUrl": "http://127.0.0.1:11798",
-    "remoteDebuggingPort": 39211,
+    "exe": "C:\\Users\\Zenith\\.codex\\worktrees\\gaochuang-antigravity-wechat\\gaochuang\\release\\win-unpacked\\GaoChuang.exe",
+    "dataDir": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-D6pnEC\\userdata",
+    "workspaceProject": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-D6pnEC\\workspace\\project-workspace.json",
+    "fakeWechatPort": 7435,
+    "bridgePort": 7437,
+    "bridgeUrl": "http://127.0.0.1:7437",
+    "remoteDebuggingPort": 39617,
     "started": true,
     "uiFirstFrame": true,
     "sevenPlatforms": {
@@ -71,6 +72,8 @@
         "mediaIdShown": "draft_media_1",
         "coverMediaIdShown": "cover_media_2",
         "fakeMediaId": "draft_media_1",
+        "persistedMediaId": "draft_media_1",
+        "releaseTitleOnDisk": "首次存稿等待期间修改的发布说明标题",
         "requestPaths": [
           "/cgi-bin/token",
           "/cgi-bin/media/uploadimg",
@@ -81,6 +84,17 @@
         "bodyUploads": 1,
         "coverUploads": 1,
         "draftAdds": 1
+      },
+      "parallelFirstSaveBlocked": {
+        "errcode": "local_save_in_flight",
+        "stage": "save_requested",
+        "message": "首次公众号草稿正在创建中，已拦住并行保存以避免重复建稿；请等待当前保存返回草稿 ID 后再继续。",
+        "draftAddsWhileHeld": 1
+      },
+      "ordinarySavePreservedReceipt": {
+        "releaseTitleOnDisk": "普通项目保存保留回执验证标题",
+        "persistedMediaId": "draft_media_1",
+        "persistedStage": "saved_verified"
       },
       "update": {
         "stage": "已核对",
@@ -125,7 +139,7 @@
     },
     "fatalStderr": [],
     "status": "passed",
-    "startedAt": "2026-12-06T16:58:36.395Z"
+    "startedAt": "2026-12-07T03:03:32.507Z"
   },
   "realAccount": {
     "status": "not-run",
