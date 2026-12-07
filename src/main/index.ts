@@ -53,6 +53,7 @@ import type {
   TitleMenuId,
   VideoDraftMedia,
   VideoPlatformId,
+  WebArticlePlatformId,
   WechatMpAuthStatusView,
   WechatMpConfigInput,
   WechatMpSaveDraftRequest,
@@ -61,17 +62,20 @@ import type {
 } from '../shared/types';
 import {
   createDefaultDevtoStatus,
+  createDefaultWebArticleStatus,
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus,
   DEVTO_HOME_URL,
   isPlatformId,
   isVideoPlatformId,
+  JUEJIN_EDITOR_URL,
   KNOWN_PLATFORM_IDS,
   normalizeMaterialNoteKind,
   OFFICIAL_CREATOR_URLS,
   PLATFORM_CARD_MODE,
   PLATFORM_DISPLAY_NAMES,
-  WECHAT_MP_HOME_URL
+  WECHAT_MP_HOME_URL,
+  ZHIHU_EDITOR_URL
 } from '../shared/types';
 import {
   applyNoteCanvasDrop,
@@ -155,6 +159,21 @@ import {
   verifyWechatChannelsReopenedDraft,
   WECHAT_CHANNELS_UPLOAD_URL
 } from './adapters/wechat-channels';
+import {
+  fillJuejinDraft,
+  inspectJuejinPage,
+  saveJuejinDraft,
+  snapshotJuejinDom,
+  verifyJuejinReopenedDraft
+} from './adapters/juejin';
+import {
+  fillZhihuDraft,
+  inspectZhihuPage,
+  saveZhihuDraft,
+  snapshotZhihuDom,
+  verifyZhihuReopenedDraft
+} from './adapters/zhihu';
+import { exportArticlePublishBundle } from './adapters/article-export';
 import { exportVideoPublishBundle } from './adapters/video-export';
 import { YouTubeDesktopService } from './services/youtube-service';
 import {
@@ -244,7 +263,15 @@ fs.mkdirSync(options.workspaceStoreDir, { recursive: true });
 fs.mkdirSync(options.recordingsDir, { recursive: true });
 app.setPath('userData', options.userDataDir);
 
-type WebViewPlatformId = 'xhs' | 'csdn' | 'douyin' | 'kuaishou' | 'bilibili' | 'wechat-channels';
+type WebViewPlatformId =
+  | 'xhs'
+  | 'csdn'
+  | 'douyin'
+  | 'kuaishou'
+  | 'bilibili'
+  | 'wechat-channels'
+  | 'juejin'
+  | 'zhihu';
 
 function isWebViewPlatform(platform: PlatformId): platform is WebViewPlatformId {
   return PLATFORM_CARD_MODE[platform] === 'webview';
@@ -256,7 +283,9 @@ const PLATFORM_PARTITIONS: Record<WebViewPlatformId, string> = {
   douyin: 'persist:gaochuang-douyin',
   kuaishou: 'persist:gaochuang-kuaishou',
   bilibili: 'persist:gaochuang-bilibili',
-  'wechat-channels': 'persist:gaochuang-wechat-channels'
+  'wechat-channels': 'persist:gaochuang-wechat-channels',
+  juejin: 'persist:gaochuang-juejin',
+  zhihu: 'persist:gaochuang-zhihu'
 };
 
 const PLATFORM_INITIAL_URLS: Record<WebViewPlatformId, string> = {
@@ -265,8 +294,12 @@ const PLATFORM_INITIAL_URLS: Record<WebViewPlatformId, string> = {
   douyin: DOUYIN_UPLOAD_URL,
   kuaishou: KUAISHOU_UPLOAD_URL,
   bilibili: BILIBILI_UPLOAD_URL,
-  'wechat-channels': WECHAT_CHANNELS_UPLOAD_URL
+  'wechat-channels': WECHAT_CHANNELS_UPLOAD_URL,
+  juejin: JUEJIN_EDITOR_URL,
+  zhihu: ZHIHU_EDITOR_URL
 };
+
+const articleSaveTokens = new Map<WebArticlePlatformId, string>();
 
 function resolveVideoDraftMedia(project: ProjectDocument, draft: PlatformDraft): VideoDraftMedia {
   const videoNote = draft.videoAssetId
@@ -1709,6 +1742,32 @@ function startDomVisibilityPolling(platform: PlatformId, runtime: PlatformRuntim
             runtime.pollTimer = null;
           }
         }
+      } else if (platform === 'juejin' || platform === 'zhihu') {
+        const snap = platform === 'juejin' ? await snapshotJuejinDom(wc) : await snapshotZhihuDom(wc);
+        runtime.lastStatus = {
+          platform,
+          url: snap.url,
+          state: snap.state,
+          zoomFactor: wc.getZoomFactor(),
+          draftSupported: true
+        };
+        sendCardStatus(runtime.lastStatus);
+        if (!runtime.domVisibleReported && (snap.state === 'editor_ready' || snap.state === 'login_required')) {
+          runtime.domVisibleReported = true;
+          emitPerfEvent({
+            event: 'editor_dom_visible',
+            host: 'gaochuang-electron',
+            platform,
+            state: snap.state,
+            elapsed_ms: Math.max(0, Date.now() - options.launchEpochMs),
+            url: snap.url,
+            timestamp_ms: Date.now()
+          });
+          if (runtime.pollTimer) {
+            clearInterval(runtime.pollTimer);
+            runtime.pollTimer = null;
+          }
+        }
       }
     } catch {
       // Ignore transient navigation errors
@@ -1756,6 +1815,15 @@ async function refreshPlatformStatusOnce(platform: PlatformId): Promise<void> {
       zoomFactor: wc.getZoomFactor(),
       draftSupported: snap.hasDraftButton,
       uploadState: snap.uploadState
+    };
+  } else if (platform === 'juejin' || platform === 'zhihu') {
+    const snap = platform === 'juejin' ? await snapshotJuejinDom(wc) : await snapshotZhihuDom(wc);
+    runtime.lastStatus = {
+      platform,
+      url: snap.url,
+      state: snap.state,
+      zoomFactor: wc.getZoomFactor(),
+      draftSupported: true
     };
   }
   sendCardStatus(runtime.lastStatus);
@@ -2724,7 +2792,11 @@ function registerIpcHandlers(
               ? await inspectKuaishouPage(runtime.view.webContents)
               : payload.platform === 'bilibili'
                 ? await inspectBilibiliPage(runtime.view.webContents)
-                : await inspectWechatChannelsPage(runtime.view.webContents);
+                : payload.platform === 'juejin'
+                  ? await inspectJuejinPage(runtime.view.webContents)
+                  : payload.platform === 'zhihu'
+                    ? await inspectZhihuPage(runtime.view.webContents)
+                    : await inspectWechatChannelsPage(runtime.view.webContents);
     await refreshPlatformStatusOnce(payload.platform);
     return res;
   });
@@ -2756,7 +2828,11 @@ function registerIpcHandlers(
                 ? await fillKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'
                   ? await fillBilibiliDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
-                  : await fillWechatChannelsDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+                  : payload.platform === 'juejin'
+                    ? await fillJuejinDraft(runtime.view.webContents, payload.draft)
+                    : payload.platform === 'zhihu'
+                      ? await fillZhihuDraft(runtime.view.webContents, payload.draft, payload.images)
+                      : await fillWechatChannelsDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       if (res.ok && !runtime.inputEchoReported) {
         runtime.inputEchoReported = true;
         emitPerfEvent({
@@ -2796,7 +2872,50 @@ function registerIpcHandlers(
                 ? await saveKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'
                   ? await saveBilibiliDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
-                  : await saveWechatChannelsDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+                  : payload.platform === 'juejin'
+                    ? await saveJuejinDraft(runtime.view.webContents, payload.draft)
+                    : payload.platform === 'zhihu'
+                      ? await saveZhihuDraft(runtime.view.webContents, payload.draft)
+                      : await saveWechatChannelsDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+      if ((payload.platform === 'juejin' || payload.platform === 'zhihu') && res.ok) {
+        const latest = ensureProjectLoaded();
+        const prev = latest.status[payload.platform] ?? createDefaultWebArticleStatus();
+        const now = formatLocalTimestamp();
+        const nextDraftId =
+          typeof res.details?.draftId === 'string' && res.details.draftId.trim()
+            ? res.details.draftId.trim()
+            : null;
+        const nextDraftEditUrl =
+          typeof res.details?.draftEditUrl === 'string' && res.details.draftEditUrl.trim()
+            ? res.details.draftEditUrl.trim()
+            : null;
+        if (typeof res.details?.saveToken === 'string' && res.details.saveToken) {
+          articleSaveTokens.set(payload.platform, res.details.saveToken);
+        }
+        const nextProject: ProjectDocument = {
+          ...latest,
+          status: {
+            ...latest.status,
+            [payload.platform]: {
+              ...prev,
+              stage: 'draft_save_requested',
+              draftId: nextDraftId,
+              draftEditUrl: nextDraftEditUrl,
+              draftSaveRequestedAt: now,
+              draftVerifiedAt: null,
+              savedContent: {
+                title: typeof res.details?.savedTitle === 'string' ? res.details.savedTitle : payload.draft.title,
+                body: typeof res.details?.savedBody === 'string' ? res.details.savedBody : payload.draft.body
+              },
+              fillSummary: res.message,
+              lastError: null
+            }
+          }
+        };
+        const saved = saveProjectPreservingWechatReceipt(nextProject);
+        currentProject = saved.ok ? saved.project : nextProject;
+        broadcastToUiViews('project:updated', currentProject);
+      }
       if (payload.platform === 'wechat-channels' && res.ok) {
         const latest = ensureProjectLoaded();
         const prev = latest.status['wechat-channels'] ?? createDefaultWebVideoStatus();
@@ -2861,12 +2980,53 @@ function registerIpcHandlers(
                 ? await verifyKuaishouReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'
                   ? await verifyBilibiliReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
-                  : await verifyWechatChannelsReopenedDraft(
-                      runtime.view.webContents,
-                      payload.draft,
-                      resolveVideoDraftMedia(curProj, payload.draft),
-                      curProj.status['wechat-channels']
-                    );
+                  : payload.platform === 'juejin'
+                    ? await verifyJuejinReopenedDraft(runtime.view.webContents, payload.draft, {
+                        draftId: curProj.status.juejin?.draftId ?? null,
+                        draftEditUrl: curProj.status.juejin?.draftEditUrl ?? null,
+                        saveToken: articleSaveTokens.get('juejin') ?? null
+                      })
+                    : payload.platform === 'zhihu'
+                      ? await verifyZhihuReopenedDraft(runtime.view.webContents, payload.draft, {
+                          draftId: curProj.status.zhihu?.draftId ?? null,
+                          draftEditUrl: curProj.status.zhihu?.draftEditUrl ?? null,
+                          saveToken: articleSaveTokens.get('zhihu') ?? null
+                        })
+                      : await verifyWechatChannelsReopenedDraft(
+                          runtime.view.webContents,
+                          payload.draft,
+                          resolveVideoDraftMedia(curProj, payload.draft),
+                          curProj.status['wechat-channels']
+                        );
+      if ((payload.platform === 'juejin' || payload.platform === 'zhihu') && res.ok) {
+        const latest = ensureProjectLoaded();
+        const prev = latest.status[payload.platform] ?? createDefaultWebArticleStatus();
+        const now = formatLocalTimestamp();
+        const nextProject: ProjectDocument = {
+          ...latest,
+          status: {
+            ...latest.status,
+            [payload.platform]: {
+              ...prev,
+              stage: 'draft_verified',
+              draftVerifiedAt: now,
+              draftId:
+                typeof res.details?.draftId === 'string' && res.details.draftId.trim()
+                  ? res.details.draftId.trim()
+                  : prev.draftId,
+              draftEditUrl:
+                typeof res.details?.draftEditUrl === 'string' && res.details.draftEditUrl.trim()
+                  ? res.details.draftEditUrl.trim()
+                  : prev.draftEditUrl,
+              fillSummary: res.message,
+              lastError: null
+            }
+          }
+        };
+        const saved = saveProjectPreservingWechatReceipt(nextProject);
+        currentProject = saved.ok ? saved.project : nextProject;
+        broadcastToUiViews('project:updated', currentProject);
+      }
       if (payload.platform === 'wechat-channels' && res.ok) {
         const latest = ensureProjectLoaded();
         const prev = latest.status['wechat-channels'] ?? createDefaultWebVideoStatus();
@@ -2912,7 +3072,40 @@ function registerIpcHandlers(
     if (payload.platform === 'douyin') return inspectDouyinPage(runtime.view.webContents);
     if (payload.platform === 'kuaishou') return inspectKuaishouPage(runtime.view.webContents);
     if (payload.platform === 'bilibili') return inspectBilibiliPage(runtime.view.webContents);
+    if (payload.platform === 'juejin') return inspectJuejinPage(runtime.view.webContents);
+    if (payload.platform === 'zhihu') return inspectZhihuPage(runtime.view.webContents);
     return inspectWechatChannelsPage(runtime.view.webContents);
+  });
+
+  ipcMain.handle('article:export-bundle', async (_event, payload: { platform: WebArticlePlatformId }) => {
+    const target = payload?.platform;
+    if (target !== 'juejin' && target !== 'zhihu') {
+      return { ok: false, platform: 'juejin' as WebArticlePlatformId, message: '无效的文章平台 ID。' };
+    }
+    const cur = ensureProjectLoaded();
+    const exportsDir = path.join(options.workspaceStoreDir, 'exports');
+    const res = await exportArticlePublishBundle(target, cur.drafts[target], cur.material.images, exportsDir);
+    if (res.ok && res.bundleDir) {
+      const latest = ensureProjectLoaded();
+      const prev = latest.status[target] ?? createDefaultWebArticleStatus();
+      const saved = saveProjectPreservingWechatReceipt({
+        ...latest,
+        status: {
+          ...latest.status,
+          [target]: {
+            ...prev,
+            stage: prev.stage === 'idle' || prev.stage === 'failed' ? 'fallback_exported' : prev.stage,
+            lastExportDir: res.bundleDir,
+            fillSummary: res.message
+          }
+        }
+      });
+      if (saved.ok) {
+        currentProject = saved.project;
+        broadcastToUiViews('project:updated', currentProject);
+      }
+    }
+    return res;
   });
 
   ipcMain.handle('video:export-bundle', async (_event, payload: { platform: VideoPlatformId }) => {
@@ -3443,6 +3636,8 @@ function registerIpcHandlers(
           { label: '刷新快手页面', click: () => sendMenuCommand('reload-kuaishou') },
           { label: '刷新哔哩哔哩页面', click: () => sendMenuCommand('reload-bilibili') },
           { label: '刷新视频号页面', click: () => sendMenuCommand('reload-wechat-channels') },
+          { label: '刷新稀土掘金页面', click: () => sendMenuCommand('reload-juejin') },
+          { label: '刷新知乎专栏页面', click: () => sendMenuCommand('reload-zhihu') },
           { type: 'separator' },
           { label: '切换「抖音」视频卡片', click: () => sendMenuCommand('toggle-platform-douyin') },
           { label: '切换「YouTube」视频卡片', click: () => sendMenuCommand('toggle-platform-youtube') },
@@ -3451,6 +3646,8 @@ function registerIpcHandlers(
           { label: '切换「视频号」视频卡片', click: () => sendMenuCommand('toggle-platform-wechat-channels') },
           { label: '切换「公众号」图文卡片', click: () => sendMenuCommand('toggle-platform-wechat-mp') },
           { label: '切换「DEV」图文卡片', click: () => sendMenuCommand('toggle-platform-devto') },
+          { label: '切换「稀土掘金」创作卡片', click: () => sendMenuCommand('toggle-platform-juejin') },
+          { label: '切换「知乎专栏」创作卡片', click: () => sendMenuCommand('toggle-platform-zhihu') },
           { type: 'separator' },
           {
             label: '浅色主题',
@@ -3732,6 +3929,12 @@ function createMainWindow(): void {
   }
   if (initialProject.openPlatforms.includes('wechat-channels')) {
     createPlatformView('wechat-channels');
+  }
+  if (initialProject.openPlatforms.includes('juejin')) {
+    createPlatformView('juejin');
+  }
+  if (initialProject.openPlatforms.includes('zhihu')) {
+    createPlatformView('zhihu');
   }
   createDockView();
   createCreatorPanelView();

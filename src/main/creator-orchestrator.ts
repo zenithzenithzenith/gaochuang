@@ -240,8 +240,13 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
         input.instruction,
         input.currentDraft
       );
-    } else if (input.platformId === 'wechat-mp' || input.platformId === 'devto') {
-      // 公众号与 DEV Community 是本地结构化文章平台，不能落入只产出 xhs/csdn 的通用分支。
+    } else if (
+      input.platformId === 'wechat-mp' ||
+      input.platformId === 'devto' ||
+      input.platformId === 'juejin' ||
+      input.platformId === 'zhihu'
+    ) {
+      // 公众号、DEV、稀土掘金与知乎专栏走各自独立的本地结构化文章生成器，不能落入只产出 xhs/csdn 的通用分支。
       producedDraft = generateLocalDraftForPlatform(
         input.platformId,
         material,
@@ -392,7 +397,9 @@ export class CreatorOrchestrator {
     bilibili: 0,
     'wechat-channels': 0,
     'wechat-mp': 0,
-    devto: 0
+    devto: 0,
+    juejin: 0,
+    zhihu: 0
   };
   private readonly runsById = new Map<string, CreatorRunSnapshot>();
   private readonly runInputsById = new Map<string, SavedRunInput>();

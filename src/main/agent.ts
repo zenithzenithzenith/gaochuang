@@ -645,6 +645,110 @@ function buildLocalDevtoDraft(
   };
 }
 
+function buildLocalJuejinDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const title = normalizeSingleLineTitle(
+    parsed.versions[0] && !cleanTitle.includes(parsed.versions[0])
+      ? `${cleanTitle}（${parsed.versions[0]}）实战解析`
+      : `${cleanTitle}：工程实践与实现细节`,
+    '技术实战与方案解析',
+    80
+  );
+
+  const sections: string[] = [];
+  sections.push(
+    parsed.versions.length > 0
+      ? `本文围绕 **${cleanTitle}**（涉及 ${parsed.versions.join(' / ')}）梳理核心架构设计与可复现操作步骤。`
+      : `本文系统整理 **${cleanTitle}** 的核心技术方案、实现细节与落地注意事项。`
+  );
+  if (instruction?.trim()) {
+    sections.push(`> 写作重点：${instruction.trim()}`);
+  }
+  sections.push('## 核心亮点');
+  sections.push(
+    parsed.highlights.length > 0
+      ? parsed.highlights.map((h) => `- ${h}`).join('\n')
+      : `- 梳理 ${cleanTitle} 的核心流程与草稿核对机制。`
+  );
+  if (parsed.commands.length > 0) {
+    sections.push(`## 可复现命令\n\n\`\`\`bash\n${parsed.commands.join('\n')}\n\`\`\``);
+  }
+  sections.push('## 边界与注意事项');
+  sections.push(
+    parsed.constraints.length > 0
+      ? parsed.constraints.map((c) => `- ${c}`).join('\n')
+      : '- 本文仅自动填入标题与 Markdown 正文（保留代码围栏）；封面、分类、标签与发布请在掘金网页手动完成。'
+  );
+
+  return {
+    platform: 'juejin',
+    title,
+    body: sections.join('\n\n'),
+    topics: buildCsdnTopics(material.content).slice(0, 5),
+    imageIds: prevDraft?.imageIds?.length ? [...prevDraft.imageIds] : material.images.map((img) => img.id),
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
+function buildLocalZhihuDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const title = normalizeSingleLineTitle(
+    parsed.versions[0] && !cleanTitle.includes(parsed.versions[0])
+      ? `${cleanTitle}（${parsed.versions[0]}）深度拆解与实践`
+      : `${cleanTitle}：设计思路与实践总结`,
+    '技术方案深度拆解',
+    100
+  );
+
+  const sections: string[] = [];
+  sections.push(
+    parsed.versions.length > 0
+      ? `在整理 ${cleanTitle}（${parsed.versions.join(' / ')}）的过程中，我们重点验证了关键边界与工程取舍，下面按背景、做法与注意事项依次展开。`
+      : `本文结合实际开发过程，系统梳理 ${cleanTitle} 的核心设计取舍、实操命令与注意事项。`
+  );
+  if (instruction?.trim()) {
+    sections.push(`> 写作聚焦：${instruction.trim()}`);
+  }
+  sections.push('## 一、核心实践要点');
+  sections.push(
+    parsed.highlights.length > 0
+      ? parsed.highlights.map((h) => `- ${h}`).join('\n')
+      : `- 围绕 ${cleanTitle} 完整走通本地编辑与草稿核对流程。`
+  );
+  if (parsed.commands.length > 0) {
+    sections.push(`## 二、常用命令与验证\n\n\`\`\`bash\n${parsed.commands.join('\n')}\n\`\`\``);
+  }
+  sections.push('## 三、适用范围与限制');
+  sections.push(
+    parsed.constraints.length > 0
+      ? parsed.constraints.map((c) => `- ${c}`).join('\n')
+      : '- 知乎专栏首版接入「写文章」，填入富文本后建议从草稿箱重开核对段落、链接与代码块，再由作者手动发布。'
+  );
+
+  return {
+    platform: 'zhihu',
+    title,
+    body: sections.join('\n\n'),
+    topics: buildCsdnTopics(material.content).slice(0, 5),
+    imageIds: prevDraft?.imageIds?.length ? [...prevDraft.imageIds] : material.images.map((img) => img.id),
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
 export function generateLocalDraftForPlatform(
   platform: PlatformId,
   material: ReleaseMaterial,
@@ -671,6 +775,10 @@ export function generateLocalDraftForPlatform(
       return buildLocalWechatMpDraft(material, parsed, instruction);
     case 'devto':
       return buildLocalDevtoDraft(material, parsed, instruction, prevDraft);
+    case 'juejin':
+      return buildLocalJuejinDraft(material, parsed, instruction, prevDraft);
+    case 'zhihu':
+      return buildLocalZhihuDraft(material, parsed, instruction, prevDraft);
   }
 }
 

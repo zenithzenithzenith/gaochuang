@@ -24,10 +24,13 @@ import type {
   WorkspaceGeometrySnapshot
 } from './creator-prototype';
 import type {
+  ArticleExportBundleResult,
   NativeArticlePlatformId,
   TextPlatformId,
   VideoExportBundleResult,
   VideoPlatformId,
+  WebArticlePlatformId,
+  WebArticlePlatformStatus,
   WebVideoPlatformStatus,
   YouTubeAuthStatus,
   YouTubeDeliveryStatus,
@@ -95,6 +98,8 @@ export type AppMenuCommand =
   | 'reload-kuaishou'
   | 'reload-bilibili'
   | 'reload-wechat-channels'
+  | 'reload-juejin'
+  | 'reload-zhihu'
   | 'toggle-platform-xhs'
   | 'toggle-platform-csdn'
   | 'toggle-platform-douyin'
@@ -104,6 +109,8 @@ export type AppMenuCommand =
   | 'toggle-platform-wechat-mp'
   | 'toggle-platform-wechat-channels'
   | 'toggle-platform-devto'
+  | 'toggle-platform-juejin'
+  | 'toggle-platform-zhihu'
   | 'theme-light'
   | 'theme-dark';
 
@@ -179,6 +186,8 @@ export interface DeliveryStageStatus {
   youtube?: YouTubeDeliveryStatus;
   wechatMp?: WechatMpDeliveryStatus;
   devto?: DevtoDeliveryStatus;
+  juejin?: WebArticlePlatformStatus;
+  zhihu?: WebArticlePlatformStatus;
 }
 
 export interface ProjectDocumentV1 {
@@ -435,6 +444,7 @@ export interface GaoChuangApi {
   verifyReopenedDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;
   probePlatformInputEcho: (platform: PlatformId) => Promise<AdapterResult>;
   exportVideoPublishBundle: (platform: VideoPlatformId) => Promise<VideoExportBundleResult>;
+  exportArticlePublishBundle: (platform: WebArticlePlatformId) => Promise<ArticleExportBundleResult>;
   openOfficialCreatorPage: (platform: VideoPlatformId) => Promise<boolean>;
 
   // YouTube Desktop OAuth & Private Upload

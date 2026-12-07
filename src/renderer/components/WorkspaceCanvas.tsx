@@ -332,6 +332,36 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
       </span>
     );
   }
+  if (platform === 'juejin') {
+    const fontSize = Math.max(11, Math.round(tilePx * 0.28));
+    return (
+      <span
+        style={{
+          fontSize,
+          fontWeight: 800,
+          lineHeight: 1,
+          color: '#ffffff'
+        }}
+      >
+        掘金
+      </span>
+    );
+  }
+  if (platform === 'zhihu') {
+    const fontSize = Math.max(11, Math.round(tilePx * 0.28));
+    return (
+      <span
+        style={{
+          fontSize,
+          fontWeight: 800,
+          lineHeight: 1,
+          color: '#ffffff'
+        }}
+      >
+        知乎
+      </span>
+    );
+  }
   const svgSize = Math.max(22, Math.round(tilePx * 0.56));
   return (
     <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
@@ -356,7 +386,9 @@ function createPlatformRecord<T>(value: T): Record<PlatformId, T> {
     bilibili: value,
     'wechat-channels': value,
     'wechat-mp': value,
-    devto: value
+    devto: value,
+    juejin: value,
+    zhihu: value
   };
 }
 

@@ -34,6 +34,10 @@
   --accent-wechat-mp-soft: #eafaf0;
   --accent-devto: #171717;
   --accent-devto-soft: #efefef;
+  --accent-juejin: #1e80ff;
+  --accent-juejin-soft: #eaf2ff;
+  --accent-zhihu: #0066ff;
+  --accent-zhihu-soft: #e8f1ff;
   --status-ok: #059669;
   --status-ok-bg: #ecfdf5;
   --status-ok-border: #a7f3d0;
@@ -208,6 +212,10 @@
   --accent-wechat-mp-soft: rgba(7, 193, 96, 0.18);
   --accent-devto: #e5e5e5;
   --accent-devto-soft: rgba(229, 229, 229, 0.16);
+  --accent-juejin: #3b82f6;
+  --accent-juejin-soft: rgba(30, 128, 255, 0.18);
+  --accent-zhihu: #60a5fa;
+  --accent-zhihu-soft: rgba(0, 102, 255, 0.18);
   --status-ok: #34d399;
   --status-ok-bg: rgba(5, 150, 105, 0.14);
   --status-ok-border: rgba(52, 211, 153, 0.28);
@@ -2050,6 +2058,18 @@ details.disclosure[open] > summary {
   color: #ffffff;
 }
 
+.card-logo-tile.platform-juejin {
+  background: linear-gradient(145deg, #3b96ff 0%, #1e80ff 100%);
+  box-shadow: 0 10px 26px rgba(30, 128, 255, 0.34);
+  color: #ffffff;
+}
+
+.card-logo-tile.platform-zhihu {
+  background: linear-gradient(145deg, #257cff 0%, #005ce6 100%);
+  box-shadow: 0 10px 26px rgba(0, 102, 255, 0.34);
+  color: #ffffff;
+}
+
 [data-theme="dark"] .card-logo-tile.platform-xhs {
   box-shadow: 0 12px 30px rgba(225, 29, 72, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
 }
@@ -2084,6 +2104,14 @@ details.disclosure[open] > summary {
 
 [data-theme="dark"] .card-logo-tile.platform-devto {
   box-shadow: 0 12px 30px rgba(255, 255, 255, 0.14), 0 4px 12px rgba(0, 0, 0, 0.65);
+}
+
+[data-theme="dark"] .card-logo-tile.platform-juejin {
+  box-shadow: 0 12px 30px rgba(30, 128, 255, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="dark"] .card-logo-tile.platform-zhihu {
+  box-shadow: 0 12px 30px rgba(0, 102, 255, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
 }
 
 .card-board-surface {
@@ -3042,6 +3070,8 @@ details.disclosure[open] > summary {
 .ws-platform-dot.platform-wechat-channels { background: var(--accent-wechat-channels); }
 .ws-platform-dot.platform-wechat-mp { background: var(--accent-wechat-mp); }
 .ws-platform-dot.platform-devto { background: var(--accent-devto); }
+.ws-platform-dot.platform-juejin { background: var(--accent-juejin); }
+.ws-platform-dot.platform-zhihu { background: var(--accent-zhihu); }
 
 .ws-platform-chip-close {
   display: inline-flex;

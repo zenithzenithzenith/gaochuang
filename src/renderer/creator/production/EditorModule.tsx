@@ -223,7 +223,11 @@ const PlatformEditCard = ({
                   ? '公众号图文标题'
                   : platform.platform === 'devto'
                     ? 'DEV 英文文章标题'
-                    : 'YouTube 视频标题';
+                    : platform.platform === 'juejin'
+                      ? '稀土掘金技术文章标题'
+                      : platform.platform === 'zhihu'
+                        ? '知乎专栏「写文章」标题'
+                        : 'YouTube 视频标题';
 
   const titlePlaceholder =
     platform.platform === 'xhs'
@@ -240,16 +244,24 @@ const PlatformEditCard = ({
                 ? '输入公众号图文标题（≤ 64 字）'
                 : platform.platform === 'devto'
                   ? 'Enter English technical article title'
-                  : platform.platform === 'youtube'
-                    ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
-                    : '输入文章标题';
+                  : platform.platform === 'juejin'
+                    ? '输入稀土掘金技术文章标题'
+                    : platform.platform === 'zhihu'
+                      ? '输入知乎专栏文章标题'
+                      : platform.platform === 'youtube'
+                        ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
+                        : '输入文章标题';
 
   const bodyFieldLabel =
     platform.platform === 'csdn'
       ? 'Markdown 正文'
       : platform.platform === 'devto'
         ? 'English Markdown 正文（支持代码围栏与 HTTPS 图片链接）'
-        : platform.platform === 'xhs'
+        : platform.platform === 'juejin'
+          ? 'Markdown 正文（保留代码围栏；封面/分类/标签在网页手动选）'
+          : platform.platform === 'zhihu'
+            ? '文章正文（Markdown → 知乎富文本，核对段落、链接与代码块）'
+            : platform.platform === 'xhs'
           ? '正文'
           : platform.platform === 'kuaishou'
             ? '作品简介（与标题合并 ≤ 1000 字）'
@@ -548,8 +560,8 @@ const PlatformEditCard = ({
                   </span>
                 </span>
                 <textarea
-                  className={`ct-textarea ${platform.platform === 'csdn' || platform.platform === 'devto' ? 'is-mono' : ''}`}
-                  rows={platform.platform === 'csdn' || platform.platform === 'devto' ? 10 : 7}
+                  className={`ct-textarea ${platform.platform === 'csdn' || platform.platform === 'devto' || platform.platform === 'juejin' || platform.platform === 'zhihu' ? 'is-mono' : ''}`}
+                  rows={platform.platform === 'csdn' || platform.platform === 'devto' || platform.platform === 'juejin' || platform.platform === 'zhihu' ? 10 : 7}
                   value={draft.body}
                   placeholder={platform.platform === 'devto' ? 'Write or generate English Markdown content…' : '输入或由 AI 生成稿件正文…'}
                   onChange={(event) => patch({ body: event.target.value })}
@@ -817,6 +829,16 @@ const PlatformEditCard = ({
                     <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenEditorPage}>
                       打开新编辑页
                     </button>
+                    {actions.onExportPublishBundle && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onExportPublishBundle}
+                      >
+                        导出发布包
+                      </button>
+                    )}
                   </>
                 )}
               </div>

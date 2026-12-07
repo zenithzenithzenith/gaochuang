@@ -38,6 +38,7 @@ import type {
   ThemeMode,
   TitleMenuId,
   VideoPlatformId,
+  WebArticlePlatformId,
   WechatMpAuthStatusView,
   WechatMpConfigInput,
   WechatMpGetDraftResponse,
@@ -126,6 +127,8 @@ const api: GaoChuangApi = {
     ipcRenderer.invoke('adapter:verify-reopened', { platform, draft, images }),
   probePlatformInputEcho: (platform: PlatformId) => ipcRenderer.invoke('adapter:probe-input-echo', { platform }),
   exportVideoPublishBundle: (platform: VideoPlatformId) => ipcRenderer.invoke('video:export-bundle', { platform }),
+  exportArticlePublishBundle: (platform: WebArticlePlatformId) =>
+    ipcRenderer.invoke('article:export-bundle', { platform }),
   openOfficialCreatorPage: (platform: VideoPlatformId) => ipcRenderer.invoke('video:open-official-page', { platform }),
 
   getYouTubeAuthStatus: () => ipcRenderer.invoke('youtube:get-auth-status'),

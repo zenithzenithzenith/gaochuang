@@ -11,7 +11,9 @@ export const PLATFORM_HOME_URLS: Record<PlatformId, string> = {
   youtube: 'https://studio.youtube.com/',
   'wechat-mp': 'https://mp.weixin.qq.com/',
   'wechat-channels': 'https://channels.weixin.qq.com/platform/post/create',
-  devto: 'https://dev.to/dashboard'
+  devto: 'https://dev.to/dashboard',
+  juejin: 'https://juejin.cn/editor/drafts/new?v=2',
+  zhihu: 'https://zhuanlan.zhihu.com/write'
 };
 
 export type CardBackAction =
@@ -58,6 +60,14 @@ const BILIBILI_SAME_SITE_HOSTS = [
 const WECHAT_MP_SAME_SITE_HOSTS = [
   /(^|\.)weixin\.qq\.com$/i,
   /(^|\.)qq\.com$/i
+];
+
+const JUEJIN_SAME_SITE_HOSTS = [
+  /(^|\.)juejin\.cn$/i
+];
+
+const ZHIHU_SAME_SITE_HOSTS = [
+  /(^|\.)zhihu\.com$/i
 ];
 
 function hasExplicitPopupFeatures(features: string): boolean {
@@ -139,6 +149,20 @@ export function classifyWindowOpen(
 
   if (platform === 'wechat-mp' || platform === 'wechat-channels') {
     if (WECHAT_MP_SAME_SITE_HOSTS.some((re) => re.test(host))) {
+      return 'in-card';
+    }
+    return 'external';
+  }
+
+  if (platform === 'juejin') {
+    if (JUEJIN_SAME_SITE_HOSTS.some((re) => re.test(host))) {
+      return 'in-card';
+    }
+    return 'external';
+  }
+
+  if (platform === 'zhihu') {
+    if (ZHIHU_SAME_SITE_HOSTS.some((re) => re.test(host))) {
       return 'in-card';
     }
     return 'external';

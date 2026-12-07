@@ -42,6 +42,8 @@ function withoutVolatileStatus(status) {
     'wechat-channels': _wxch,
     wechatMp: _wx,
     devto: _devto,
+    juejin: _juejin,
+    zhihu: _zhihu,
     ...rest
   } = status;
   return rest;

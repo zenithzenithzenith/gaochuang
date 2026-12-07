@@ -14,7 +14,7 @@ export type { PlatformId, TextPlatformId, VideoPlatformId, NativeArticlePlatform
 
 /* ============== 1. 工作区已打开平台卡片 ============== */
 
-export const TEXT_PLATFORM_IDS: readonly TextPlatformId[] = ['xhs', 'csdn'] as const;
+export const TEXT_PLATFORM_IDS: readonly TextPlatformId[] = ['xhs', 'csdn', 'juejin', 'zhihu'] as const;
 export const VIDEO_PLATFORM_IDS: readonly VideoPlatformId[] = [
   'douyin',
   'youtube',
@@ -32,7 +32,9 @@ export const KNOWN_PLATFORM_IDS: readonly PlatformId[] = [
   'bilibili',
   'wechat-mp',
   'wechat-channels',
-  'devto'
+  'devto',
+  'juejin',
+  'zhihu'
 ] as const;
 
 export const PLATFORM_DISPLAY_NAMES: Record<PlatformId, string> = {
@@ -44,7 +46,9 @@ export const PLATFORM_DISPLAY_NAMES: Record<PlatformId, string> = {
   bilibili: '哔哩哔哩',
   'wechat-mp': '公众号',
   'wechat-channels': '视频号',
-  devto: 'DEV'
+  devto: 'DEV',
+  juejin: '稀土掘金',
+  zhihu: '知乎专栏'
 };
 
 export const PLATFORM_CONTENT_KIND: Record<PlatformId, 'article' | 'video'> = {
@@ -56,7 +60,9 @@ export const PLATFORM_CONTENT_KIND: Record<PlatformId, 'article' | 'video'> = {
   bilibili: 'video',
   'wechat-mp': 'article',
   'wechat-channels': 'video',
-  devto: 'article'
+  devto: 'article',
+  juejin: 'article',
+  zhihu: 'article'
 };
 
 export const PLATFORM_CARD_MODE: Record<PlatformId, 'webview' | 'native-card'> = {
@@ -66,6 +72,8 @@ export const PLATFORM_CARD_MODE: Record<PlatformId, 'webview' | 'native-card'> =
   kuaishou: 'webview',
   bilibili: 'webview',
   'wechat-channels': 'webview',
+  juejin: 'webview',
+  zhihu: 'webview',
   youtube: 'native-card',
   'wechat-mp': 'native-card',
   devto: 'native-card'
@@ -81,7 +89,9 @@ export function isPlatformId(value: unknown): value is PlatformId {
     value === 'bilibili' ||
     value === 'wechat-mp' ||
     value === 'wechat-channels' ||
-    value === 'devto'
+    value === 'devto' ||
+    value === 'juejin' ||
+    value === 'zhihu'
   );
 }
 
@@ -96,7 +106,7 @@ export function isVideoPlatformId(value: unknown): value is VideoPlatformId {
 }
 
 export function isTextPlatformId(value: unknown): value is TextPlatformId {
-  return value === 'xhs' || value === 'csdn';
+  return value === 'xhs' || value === 'csdn' || value === 'juejin' || value === 'zhihu';
 }
 
 export function isNativeArticlePlatformId(value: unknown): value is NativeArticlePlatformId {

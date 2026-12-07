@@ -36,6 +36,14 @@
   background: var(--accent-devto);
 }
 
+.creator-root .ct-dot.platform-juejin {
+  background: var(--accent-juejin);
+}
+
+.creator-root .ct-dot.platform-zhihu {
+  background: var(--accent-zhihu);
+}
+
 .creator-root .ct-platform-mark.platform-douyin {
   background: var(--accent-douyin-soft);
   color: var(--accent-douyin);
@@ -69,6 +77,16 @@
 .creator-root .ct-platform-mark.platform-devto {
   background: var(--accent-devto-soft);
   color: var(--accent-devto);
+}
+
+.creator-root .ct-platform-mark.platform-juejin {
+  background: var(--accent-juejin-soft);
+  color: var(--accent-juejin);
+}
+
+.creator-root .ct-platform-mark.platform-zhihu {
+  background: var(--accent-zhihu-soft);
+  color: var(--accent-zhihu);
 }
 
 .ct-platform-quick-open {

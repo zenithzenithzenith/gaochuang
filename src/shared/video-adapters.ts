@@ -1,6 +1,7 @@
 import type { PlatformDraft } from './types';
 
-export type TextPlatformId = 'xhs' | 'csdn';
+export type TextPlatformId = 'xhs' | 'csdn' | 'juejin' | 'zhihu';
+export type WebArticlePlatformId = 'juejin' | 'zhihu';
 export type VideoPlatformId = 'douyin' | 'youtube' | 'kuaishou' | 'bilibili' | 'wechat-channels';
 export type WebVideoPlatformId = 'douyin' | 'kuaishou' | 'bilibili' | 'wechat-channels';
 /** 公众号与 DEV Community 作为原生图文通道，独立于内嵌 WebView，走 API + 原生预览卡。 */
@@ -25,6 +26,12 @@ export const WECHAT_CHANNELS_DRAFTBOX_URL = 'https://channels.weixin.qq.com/plat
 export const YOUTUBE_STUDIO_URL = 'https://studio.youtube.com/';
 export const WECHAT_MP_HOME_URL = 'https://mp.weixin.qq.com/';
 export const DEVTO_DASHBOARD_URL = 'https://dev.to/dashboard';
+
+export const JUEJIN_EDITOR_URL = 'https://juejin.cn/editor/drafts/new?v=2';
+export const JUEJIN_DRAFTBOX_URL = 'https://juejin.cn/creator/content/drafts';
+
+export const ZHIHU_EDITOR_URL = 'https://zhuanlan.zhihu.com/write';
+export const ZHIHU_DRAFTBOX_URL = 'https://www.zhihu.com/creator/manage/creation/article?status=draft';
 
 export const OFFICIAL_CREATOR_URLS: Record<VideoPlatformId, string> = {
   douyin: DOUYIN_UPLOAD_URL,
@@ -482,6 +489,57 @@ export interface WebVideoPlatformStatus {
   } | null;
   lastExportDir: string | null;
   lastError: string | null;
+}
+
+export type WebArticleDeliveryStage =
+  | 'idle'
+  | 'filled_awaiting_confirm'
+  | 'draft_save_requested'
+  | 'draft_verified'
+  | 'fallback_exported'
+  | 'failed';
+
+export interface WebArticlePlatformStatus {
+  stage: WebArticleDeliveryStage;
+  filledAt: string | null;
+  fillSummary: string;
+  draftId: string | null;
+  draftEditUrl: string | null;
+  draftSaveRequestedAt: string | null;
+  draftVerifiedAt: string | null;
+  savedContent?: {
+    title: string;
+    body: string;
+  } | null;
+  lastExportDir: string | null;
+  lastError: string | null;
+}
+
+export interface ArticleExportBundleResult {
+  ok: boolean;
+  platform: WebArticlePlatformId;
+  bundleDir?: string;
+  markdownFilePath?: string;
+  htmlFilePath?: string;
+  manifestFilePath?: string;
+  exportedImages?: string[];
+  message: string;
+  error?: string;
+}
+
+export function createDefaultWebArticleStatus(): WebArticlePlatformStatus {
+  return {
+    stage: 'idle',
+    filledAt: null,
+    fillSummary: '',
+    draftId: null,
+    draftEditUrl: null,
+    draftSaveRequestedAt: null,
+    draftVerifiedAt: null,
+    savedContent: null,
+    lastExportDir: null,
+    lastError: null
+  };
 }
 
 export type YouTubeUploadStage =

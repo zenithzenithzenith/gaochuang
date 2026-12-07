@@ -116,6 +116,8 @@ function readLlmDraft(platform: PlatformId, payload: Record<string, unknown>, ba
       : platform === 'wechat-channels' ? 30
       : platform === 'wechat-mp' ? 32
       : platform === 'devto' ? 200
+      : platform === 'juejin' ? 80
+      : platform === 'zhihu' ? 100
       : null;
   const title = titleMax ? Array.from(rawTitle).slice(0, titleMax).join('').trim() : rawTitle;
   const maxTopics =
@@ -169,7 +171,11 @@ function buildUserPrompt(input: CreatorModelPlatformInput, withImages: boolean):
                     ? { title: 'string (<=32 chars, article title)', body: 'string (article body as HTML, images referenced inline)', topics: ['string (3-8 摘要/关键词)'] }
                     : input.platformId === 'devto'
                       ? { title: 'string (English technical article title, single line)', body: 'string (English Markdown article with fenced code blocks)', topics: ['string (1-4 lowercase alphanumeric Forem tags)'] }
-                      : { title: 'string (concise video title)', body: 'string (concise video description, combined with title & <=3 tags <=1000 chars)', topics: ['string (1-3)'] };
+                      : input.platformId === 'juejin'
+                        ? { title: 'string (稀土掘金技术文章标题)', body: 'string (规范 Markdown 正文，保留代码围栏)', topics: ['string (3-5 个技术标签)'] }
+                        : input.platformId === 'zhihu'
+                          ? { title: 'string (知乎专栏文章标题)', body: 'string (结构清晰的 Markdown，含段落、链接与代码块，便于富文本填入)', topics: ['string (3-5 个专栏话题)'] }
+                          : { title: 'string (concise video title)', body: 'string (concise video description, combined with title & <=3 tags <=1000 chars)', topics: ['string (1-3)'] };
 
   return JSON.stringify(
     {
@@ -282,7 +288,12 @@ async function generateLocal(
       input.instruction,
       input.currentDraft ?? undefined
     );
-  } else if (input.platformId === 'wechat-mp' || input.platformId === 'devto') {
+  } else if (
+    input.platformId === 'wechat-mp' ||
+    input.platformId === 'devto' ||
+    input.platformId === 'juejin' ||
+    input.platformId === 'zhihu'
+  ) {
     draft = generateLocalDraftForPlatform(
       input.platformId,
       material,

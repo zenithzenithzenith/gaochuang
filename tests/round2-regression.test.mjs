@@ -30,7 +30,7 @@ import { createTempVideoFixtures } from './fixtures/video/sample-media.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_CANVAS_SOURCE = path.join(HERE, '..', 'src', 'renderer', 'components', 'WorkspaceCanvas.tsx');
-const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'wechat-mp', 'devto'];
+const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'wechat-mp', 'devto', 'juejin', 'zhihu'];
 const VIDEO_PLATFORMS = new Set(['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels']);
 
 const LOCAL_ONLY_SETTINGS = {
@@ -171,6 +171,20 @@ function seedSevenPlatformProject(store, media, overrides = {}) {
         imageIds: [],
         canonicalUrl: null,
         coverImageUrl: null
+      },
+      juejin: {
+        ...initial.drafts.juejin,
+        title: '初始掘金技术标题',
+        body: '## 初始掘金正文\n\n```ts\nconst a = 1;\n```',
+        topics: ['Electron'],
+        imageIds: []
+      },
+      zhihu: {
+        ...initial.drafts.zhihu,
+        title: '初始知乎专栏标题',
+        body: '## 初始知乎正文\n\n保留原始知乎专栏内容。',
+        topics: ['桌面应用'],
+        imageIds: []
       }
     },
     status: {
@@ -255,7 +269,9 @@ test('round2 isolation: generating one platform leaves the other six drafts byte
     bilibili: '生成 B 站视频简介与标签',
     'wechat-channels': '生成微信视频号口语简介与短标题',
     'wechat-mp': '生成公众号图文草稿',
-    devto: 'Write an English technical walkthrough for DEV Community'
+    devto: 'Write an English technical walkthrough for DEV Community',
+    juejin: '生成稀土掘金技术实战 Markdown 文章',
+    zhihu: '生成知乎专栏深度拆解文章'
   };
 
   for (const target of ALL_PLATFORMS) {

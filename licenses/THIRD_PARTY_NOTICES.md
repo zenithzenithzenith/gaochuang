@@ -46,6 +46,12 @@ The Douyin, Kuaishou, Bilibili, and WeChat Channels (`wechat-channels`) adapters
    - License: MIT (`devto-client-MIT.txt`)
    - Usage: Referenced for Forem API v1 request headers (`api-key`, `Accept: application/vnd.forem.api-v1+json`), unpublished article listing (`/api/articles/me/unpublished`), create/update payload conventions, and response parsing in `src/main/services/devto-service.ts`.
 
+8. **RyanYipeng/SyncCaster**
+   - Repository: https://github.com/RyanYipeng/SyncCaster
+   - Audited commit: `7ba05f4870b9ae25d55ca8acdf1bfeba08045802`
+   - License: MIT (`SyncCaster-MIT.txt`)
+   - Usage: Referenced for Juejin (`juejin.cn/editor/drafts/new?v=2`, ByteMD / CodeMirror 5 editor selectors) and Zhihu (`zhuanlan.zhihu.com/write`, Draft.js rich-text editor selectors, HTML vs Markdown paste strategy, and format-parse confirmation guard) in `src/main/adapters/juejin.ts` and `src/main/adapters/zhihu.ts`.
+
 ## Platform Trademarks
 
-Douyin (抖音), Kuaishou (快手), Bilibili (哔哩哔哩), YouTube, Xiaohongshu (小红书), CSDN, WeChat Official Accounts (公众号), WeChat Channels (微信视频号), and DEV Community / Forem are trademarks of their respective owners. GaoChuang is an independent desktop authoring tool and is not affiliated with or endorsed by any of these platforms.
+Douyin (抖音), Kuaishou (快手), Bilibili (哔哩哔哩), YouTube, Xiaohongshu (小红书), CSDN, WeChat Official Accounts (公众号), WeChat Channels (微信视频号), DEV Community / Forem, Juejin (稀土掘金), and Zhihu (知乎专栏) are trademarks of their respective owners. GaoChuang is an independent desktop authoring tool and is not affiliated with or endorsed by any of these platforms.

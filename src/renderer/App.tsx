@@ -3,11 +3,13 @@ import {
   BILIBILI_UPLOAD_URL,
   DEVTO_HOME_URL,
   DOUYIN_UPLOAD_URL,
+  JUEJIN_EDITOR_URL,
   KUAISHOU_UPLOAD_URL,
   PLATFORM_DISPLAY_NAMES,
   WECHAT_CHANNELS_UPLOAD_URL,
   WECHAT_MP_HOME_URL,
   YOUTUBE_STUDIO_URL,
+  ZHIHU_EDITOR_URL,
   type AppMenuCommand,
   type BootstrapInfo,
   type DevtoAuthStatusView,
@@ -94,6 +96,18 @@ export const App: React.FC = () => {
       platform: 'devto',
       url: DEVTO_HOME_URL,
       state: 'login_required',
+      zoomFactor: 1
+    },
+    juejin: {
+      platform: 'juejin',
+      url: JUEJIN_EDITOR_URL,
+      state: 'loading',
+      zoomFactor: 1
+    },
+    zhihu: {
+      platform: 'zhihu',
+      url: ZHIHU_EDITOR_URL,
+      state: 'loading',
       zoomFactor: 1
     }
   });
@@ -295,6 +309,10 @@ export const App: React.FC = () => {
         window.gaoChuangApi.reloadCard('bilibili');
       } else if (cmd === 'reload-wechat-channels') {
         window.gaoChuangApi.reloadCard('wechat-channels');
+      } else if (cmd === 'reload-juejin') {
+        window.gaoChuangApi.reloadCard('juejin');
+      } else if (cmd === 'reload-zhihu') {
+        window.gaoChuangApi.reloadCard('zhihu');
       } else if (cmd.startsWith('toggle-platform-')) {
         const pid = cmd.replace('toggle-platform-', '') as PlatformId;
         void window.gaoChuangApi.loadProject().then((cur) => {

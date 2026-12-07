@@ -142,6 +142,26 @@ export const DEMO_DRAFTS: Record<PlatformId, PlatformDraft> = {
     updatedAt: '2026-12-02T10:06:00.000Z',
     generatedBy: 'manual',
     modelLabel: '尚未生成'
+  },
+  juejin: {
+    platform: 'juejin',
+    title: 'Electron 多平台草稿工作台架构实战',
+    body: '## 核心设计\n\n使用独立会话 `WebContentsView` 承载掘金 ByteMD 编辑器，保留代码围栏。\n\n```ts\nexport const draftOnly = true;\n```',
+    topics: ['Electron', 'TypeScript', '前端工程化'],
+    imageIds: [],
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
+  },
+  zhihu: {
+    platform: 'zhihu',
+    title: '桌面端多平台内容工作台的草稿核对设计',
+    body: '## 设计取舍\n\n知乎专栏首版接入「写文章」，将 Markdown 渲染为富文本并核对段落、[参考文档](https://event.zhihu.com/tech-creator-guide/) 与代码块。\n\n```bash\nnpm run build\n```',
+    topics: ['效率工具', '桌面应用', '技术写作'],
+    imageIds: [],
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
   }
 };
 

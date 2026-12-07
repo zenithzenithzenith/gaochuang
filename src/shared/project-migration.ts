@@ -6,6 +6,7 @@ import type {
   PlatformDraft,
   PlatformId,
   ReleaseMaterial,
+  WebArticlePlatformStatus,
   WebVideoPlatformStatus,
   WechatMpDeliveryStatus,
   YouTubeDeliveryStatus
@@ -27,6 +28,7 @@ import {
   type ProjectDocumentV3
 } from './creator-contract';
 import {
+  createDefaultWebArticleStatus,
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus
 } from './video-adapters';
@@ -75,6 +77,14 @@ const DEVTO_STAGES = new Set([
   'save_requested',
   'saved_pending_verify',
   'saved_verified',
+  'failed'
+]);
+const WEB_ARTICLE_STAGES = new Set([
+  'idle',
+  'filled_awaiting_confirm',
+  'draft_save_requested',
+  'draft_verified',
+  'fallback_exported',
   'failed'
 ]);
 const GENERATED_BY_VALUES = new Set(['manual', 'structured-local', 'llm']);
@@ -168,7 +178,9 @@ export function createDefaultStatus(projectFilePath: string): DeliveryStageStatu
     'wechat-channels': createDefaultWebVideoStatus(),
     youtube: createDefaultYouTubeStatus(),
     wechatMp: createDefaultWechatMpStatus(),
-    devto: createDefaultDevtoStatus()
+    devto: createDefaultDevtoStatus(),
+    juejin: createDefaultWebArticleStatus(),
+    zhihu: createDefaultWebArticleStatus()
   };
 }
 
@@ -194,7 +206,9 @@ export function createDefaultProjectV3(projectFilePath: string): ProjectDocument
       bilibili: createEmptyDraft('bilibili'),
       'wechat-mp': createEmptyDraft('wechat-mp'),
       'wechat-channels': createEmptyDraft('wechat-channels'),
-      devto: createEmptyDraft('devto')
+      devto: createEmptyDraft('devto'),
+      juejin: createEmptyDraft('juejin'),
+      zhihu: createEmptyDraft('zhihu')
     },
     revisions: [],
     status: createDefaultStatus(projectFilePath)
@@ -508,6 +522,37 @@ function sanitizeDevtoStatus(raw: unknown): DevtoDeliveryStatus {
   };
 }
 
+function sanitizeWebArticleStatus(raw: unknown): WebArticlePlatformStatus {
+  const fallback = createDefaultWebArticleStatus();
+  if (!isPlainRecord(raw)) return fallback;
+  const draftId = typeof raw.draftId === 'string' && raw.draftId.trim() ? raw.draftId.trim() : null;
+  const draftEditUrl = typeof raw.draftEditUrl === 'string' && raw.draftEditUrl.trim() ? raw.draftEditUrl.trim() : null;
+  const missingIdentity = raw.stage === 'draft_verified' && !draftId && !draftEditUrl;
+  const stageRaw = missingIdentity ? 'draft_save_requested' : raw.stage;
+  const rawSaved = isPlainRecord(raw.savedContent) ? raw.savedContent : null;
+  const savedContent =
+    rawSaved && typeof rawSaved.title === 'string' && typeof rawSaved.body === 'string'
+      ? { title: rawSaved.title, body: rawSaved.body }
+      : null;
+  return {
+    stage:
+      typeof stageRaw === 'string' && WEB_ARTICLE_STAGES.has(stageRaw)
+        ? (stageRaw as WebArticlePlatformStatus['stage'])
+        : 'idle',
+    filledAt: typeof raw.filledAt === 'string' ? raw.filledAt : null,
+    fillSummary: missingIdentity
+      ? '缺少草稿唯一身份凭据，已回退为「已请求存稿 · 待核对」，请从草稿箱重开同一草稿核对。'
+      : typeof raw.fillSummary === 'string' ? raw.fillSummary : '',
+    draftId,
+    draftEditUrl,
+    draftSaveRequestedAt: typeof raw.draftSaveRequestedAt === 'string' ? raw.draftSaveRequestedAt : null,
+    draftVerifiedAt: missingIdentity ? null : typeof raw.draftVerifiedAt === 'string' ? raw.draftVerifiedAt : null,
+    savedContent,
+    lastExportDir: typeof raw.lastExportDir === 'string' ? raw.lastExportDir : null,
+    lastError: typeof raw.lastError === 'string' ? raw.lastError : null
+  };
+}
+
 function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageStatus {
   const fallback = createDefaultStatus(projectFilePath);
   if (!isPlainRecord(raw)) {
@@ -557,7 +602,9 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
     'wechat-channels': sanitizeWebVideoStatus(raw['wechat-channels'] ?? raw.wechatChannels, 'wechat-channels'),
     youtube: sanitizeYouTubeStatus(raw.youtube),
     wechatMp: sanitizeWechatMpStatus(raw.wechatMp),
-    devto: sanitizeDevtoStatus(raw.devto)
+    devto: sanitizeDevtoStatus(raw.devto),
+    juejin: sanitizeWebArticleStatus(raw.juejin),
+    zhihu: sanitizeWebArticleStatus(raw.zhihu)
   };
 }
 
@@ -843,7 +890,9 @@ export function migrateProjectDocument(
     bilibili: sanitizeDraft('bilibili', rawDrafts.bilibili, warnings),
     'wechat-mp': sanitizeDraft('wechat-mp', rawDrafts['wechat-mp'], warnings),
     'wechat-channels': sanitizeDraft('wechat-channels', rawDrafts['wechat-channels'], warnings),
-    devto: sanitizeDraft('devto', rawDrafts.devto, warnings)
+    devto: sanitizeDraft('devto', rawDrafts.devto, warnings),
+    juejin: sanitizeDraft('juejin', rawDrafts.juejin, warnings),
+    zhihu: sanitizeDraft('zhihu', rawDrafts.zhihu, warnings)
   };
   const revisions = sanitizeRevisions(raw.revisions, warnings);
   const status = sanitizeStatus(raw.status, projectFilePath);
@@ -908,7 +957,9 @@ function buildRevisionDraftMap(drafts: Record<PlatformId, PlatformDraft>): Recor
     bilibili: structuredClone(drafts.bilibili ?? createEmptyDraft('bilibili')),
     'wechat-mp': structuredClone(drafts['wechat-mp'] ?? createEmptyDraft('wechat-mp')),
     'wechat-channels': structuredClone(drafts['wechat-channels'] ?? createEmptyDraft('wechat-channels')),
-    devto: structuredClone(drafts.devto ?? createEmptyDraft('devto'))
+    devto: structuredClone(drafts.devto ?? createEmptyDraft('devto')),
+    juejin: structuredClone(drafts.juejin ?? createEmptyDraft('juejin')),
+    zhihu: structuredClone(drafts.zhihu ?? createEmptyDraft('zhihu'))
   };
 }
 
@@ -937,7 +988,9 @@ export function prepareProjectForSave(
     bilibili: project.drafts.bilibili ?? createEmptyDraft('bilibili'),
     'wechat-mp': project.drafts['wechat-mp'] ?? createEmptyDraft('wechat-mp'),
     'wechat-channels': project.drafts['wechat-channels'] ?? createEmptyDraft('wechat-channels'),
-    devto: project.drafts.devto ?? createEmptyDraft('devto')
+    devto: project.drafts.devto ?? createEmptyDraft('devto'),
+    juejin: project.drafts.juejin ?? createEmptyDraft('juejin'),
+    zhihu: project.drafts.zhihu ?? createEmptyDraft('zhihu')
   };
 
   if (revisionReason && revisionReason.trim()) {

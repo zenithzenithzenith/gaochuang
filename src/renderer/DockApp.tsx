@@ -10,6 +10,7 @@ import {
 import { syncReleaseMaterialToNotes } from '../shared/project-migration';
 import {
   createDefaultDevtoStatus,
+  createDefaultWebArticleStatus,
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus,
   createDefaultWechatMpStatus,
@@ -17,11 +18,15 @@ import {
   BILIBILI_UPLOAD_URL,
   DOUYIN_DRAFTBOX_URL,
   DOUYIN_UPLOAD_URL,
+  JUEJIN_DRAFTBOX_URL,
+  JUEJIN_EDITOR_URL,
   KUAISHOU_DRAFTBOX_URL,
   KUAISHOU_UPLOAD_URL,
   WECHAT_CHANNELS_DRAFTBOX_URL,
   WECHAT_CHANNELS_UPLOAD_URL,
   YOUTUBE_STUDIO_URL,
+  ZHIHU_DRAFTBOX_URL,
+  ZHIHU_EDITOR_URL,
   type AdapterResult,
   type AppMenuCommand,
   type BootstrapInfo,
@@ -31,6 +36,7 @@ import {
   type PlatformPageStatus,
   type ProjectDocument,
   type VideoPlatformId,
+  type WebArticlePlatformId,
   type WebVideoPlatformStatus,
   type YouTubeAuthStatus,
 } from '../shared/types';
@@ -55,7 +61,7 @@ const INITIAL_CREATOR_RUNTIME: CreatorRuntimeState = {
   activeRun: null,
   latestResultsByPlatform: {},
   pendingCandidatesByPlatform: {},
-  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0, bilibili: 0, 'wechat-channels': 0, 'wechat-mp': 0, devto: 0 },
+  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0, bilibili: 0, 'wechat-channels': 0, 'wechat-mp': 0, devto: 0, juejin: 0, zhihu: 0 },
   readOnlyFutureVersion: false,
   migrationWarnings: []
 };
@@ -646,7 +652,40 @@ export const DockApp: React.FC = () => {
               }
             }
           });
+        } else if (platform === 'juejin' || platform === 'zhihu') {
+          const prevArt = latest.status[platform] ?? createDefaultWebArticleStatus();
+          await persistProject({
+            ...latest,
+            status: {
+              ...latest.status,
+              [platform]: {
+                ...prevArt,
+                stage: 'filled_awaiting_confirm',
+                filledAt: now,
+                fillSummary: res.message,
+                draftId: null,
+                draftEditUrl: null,
+                draftSaveRequestedAt: null,
+                draftVerifiedAt: null,
+                lastError: null
+              }
+            }
+          });
         }
+      } else if (platform === 'juejin' || platform === 'zhihu') {
+        const latest = projectRef.current ?? cur;
+        const prevArt = latest.status[platform] ?? createDefaultWebArticleStatus();
+        await persistProject({
+          ...latest,
+          status: {
+            ...latest.status,
+            [platform]: {
+              ...prevArt,
+              stage: 'failed',
+              lastError: res.message
+            }
+          }
+        });
       } else if (
         platform === 'douyin' ||
         platform === 'kuaishou' ||
@@ -772,7 +811,11 @@ export const DockApp: React.FC = () => {
         ? 'https://creator.xiaohongshu.com/new/note-manager'
         : platform === 'csdn'
           ? 'https://mp.csdn.net/mp_blog/manage/article'
-          : platform === 'douyin'
+          : platform === 'juejin'
+            ? JUEJIN_DRAFTBOX_URL
+            : platform === 'zhihu'
+              ? ZHIHU_DRAFTBOX_URL
+              : platform === 'douyin'
             ? DOUYIN_DRAFTBOX_URL
             : platform === 'bilibili'
               ? BILIBILI_DRAFTBOX_URL
@@ -986,11 +1029,18 @@ export const DockApp: React.FC = () => {
     const ytStatus = isYouTube ? project.status.youtube ?? createDefaultYouTubeStatus() : null;
     const wechatMpStatus = id === 'wechat-mp' ? project.status.wechatMp ?? createDefaultWechatMpStatus() : null;
     const devtoStatus = id === 'devto' ? project.status.devto ?? createDefaultDevtoStatus() : null;
+    const webArticleStatus = id === 'juejin' || id === 'zhihu' ? project.status[id] ?? createDefaultWebArticleStatus() : null;
 
     const verifyState: EditorPlatformActions['verifyState'] =
       id === 'csdn' && project.status.csdnDraftSavedAt
         ? (project.status.csdnVerifyMethod === 'reopen-check' ? 'ok' : 'warn')
-        : id === 'wechat-channels'
+        : webArticleStatus
+          ? webArticleStatus.stage === 'draft_verified' && webArticleStatus.draftVerifiedAt && Boolean(webArticleStatus.draftId || webArticleStatus.draftEditUrl)
+            ? 'ok'
+            : webArticleStatus.draftSaveRequestedAt
+              ? 'warn'
+              : null
+          : id === 'wechat-channels'
           ? webVideoStatus?.stage === 'draft_text_verified' &&
             webVideoStatus.draftTextVerifiedAt &&
             Boolean(webVideoStatus.draftId || webVideoStatus.draftEditUrl)
@@ -1102,6 +1152,23 @@ export const DockApp: React.FC = () => {
         deliveryStageLabel = '已配置 · 待存草稿';
         deliveryStageTone = 'muted';
       }
+    } else if (webArticleStatus) {
+      if (webArticleStatus.stage === 'draft_verified' && webArticleStatus.draftVerifiedAt) {
+        deliveryStageLabel = '同稿重开已核对';
+        deliveryStageTone = 'ok';
+      } else if (webArticleStatus.stage === 'draft_save_requested') {
+        deliveryStageLabel = '已请求存稿 · 待核对';
+        deliveryStageTone = 'warn';
+      } else if (webArticleStatus.stage === 'filled_awaiting_confirm') {
+        deliveryStageLabel = '已填入，待人工确认';
+        deliveryStageTone = 'ok';
+      } else if (webArticleStatus.stage === 'fallback_exported') {
+        deliveryStageLabel = '已导出发布包';
+        deliveryStageTone = 'ok';
+      } else if (webArticleStatus.stage === 'failed') {
+        deliveryStageLabel = '填入受阻 · 可导出包';
+        deliveryStageTone = 'warn';
+      }
     }
 
     const draftSupported =
@@ -1137,7 +1204,11 @@ export const DockApp: React.FC = () => {
           id,
           id === 'csdn'
             ? 'https://editor.csdn.net/md/'
-            : id === 'douyin'
+            : id === 'juejin'
+              ? JUEJIN_EDITOR_URL
+              : id === 'zhihu'
+                ? ZHIHU_EDITOR_URL
+                : id === 'douyin'
               ? DOUYIN_UPLOAD_URL
               : id === 'kuaishou'
                 ? KUAISHOU_UPLOAD_URL
@@ -1177,7 +1248,16 @@ export const DockApp: React.FC = () => {
             ? {
                 onFocusNativeCard: () => window.gaoChuangApi.focusPlatformCard('wechat-mp')
               }
-            : {}),
+            : id === 'juejin' || id === 'zhihu'
+              ? {
+                  onExportPublishBundle: () => {
+                    setActivePlatform(id);
+                    void window.gaoChuangApi.exportArticlePublishBundle(id as WebArticlePlatformId).then((res) =>
+                      setLastFeedback({ ok: res.ok, message: res.message, platform: id } as AdapterResult)
+                    );
+                  }
+                }
+              : {}),
       ...(isYouTube
         ? {
             onStartYouTubeOAuth: () => void handleStartYouTubeOAuth(),
@@ -1236,6 +1316,8 @@ export const DockApp: React.FC = () => {
             kuaishou: { fill: busyAction === 'fill-kuaishou', save: busyAction === 'save-kuaishou', reopen: busyAction === 'verify-kuaishou' },
             bilibili: { fill: busyAction === 'fill-bilibili', save: busyAction === 'save-bilibili', reopen: busyAction === 'verify-bilibili' },
             'wechat-channels': { fill: busyAction === 'fill-wechat-channels', save: busyAction === 'save-wechat-channels', reopen: busyAction === 'verify-wechat-channels' },
+            juejin: { fill: busyAction === 'fill-juejin', save: busyAction === 'save-juejin', reopen: busyAction === 'verify-juejin' },
+            zhihu: { fill: busyAction === 'fill-zhihu', save: busyAction === 'save-zhihu', reopen: busyAction === 'verify-zhihu' },
             youtube: { fill: busyAction === 'youtube-oauth', save: busyAction === 'youtube-cover' }
           },
           onEditDraft: handleUpdateDraft, onToggleNoteBinding: toggleBinding,
