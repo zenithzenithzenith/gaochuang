@@ -10,7 +10,8 @@ export const PLATFORM_HOME_URLS: Record<PlatformId, string> = {
   bilibili: 'https://member.bilibili.com/platform/upload/video/frame',
   youtube: 'https://studio.youtube.com/',
   'wechat-mp': 'https://mp.weixin.qq.com/',
-  'wechat-channels': 'https://channels.weixin.qq.com/platform/post/create'
+  'wechat-channels': 'https://channels.weixin.qq.com/platform/post/create',
+  devto: 'https://dev.to/dashboard'
 };
 
 export type CardBackAction =

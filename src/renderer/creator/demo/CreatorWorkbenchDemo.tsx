@@ -126,16 +126,11 @@ export const CreatorWorkbenchDemo = () => {
   const [activeSection, setActiveSection] = useState<WorkbenchSectionId>('editor');
   const [debugOpen, setDebugOpen] = useState(false);
   const [platformIds, setPlatformIds] = useState<PlatformId[]>(['xhs', 'csdn']);
-  const [drafts, setDrafts] = useState<Record<PlatformId, PlatformDraft>>({
-    xhs: cloneDraft(DEMO_DRAFTS.xhs),
-    csdn: cloneDraft(DEMO_DRAFTS.csdn),
-    douyin: cloneDraft(DEMO_DRAFTS.douyin),
-    youtube: cloneDraft(DEMO_DRAFTS.youtube),
-    kuaishou: cloneDraft(DEMO_DRAFTS.kuaishou),
-    bilibili: cloneDraft(DEMO_DRAFTS.bilibili),
-    'wechat-channels': cloneDraft(DEMO_DRAFTS['wechat-channels']),
-    'wechat-mp': cloneDraft(DEMO_DRAFTS['wechat-mp'])
-  });
+  const [drafts, setDrafts] = useState<Record<PlatformId, PlatformDraft>>(() =>
+    Object.fromEntries(
+      Object.entries(DEMO_DRAFTS).map(([pid, d]) => [pid, cloneDraft(d)])
+    ) as Record<PlatformId, PlatformDraft>
+  );
   const [notes, setNotes] = useState<WorkbenchNote[]>(() => DEMO_NOTES.map(cloneNote));
   const [revisions, setRevisions] = useState<DraftRevision[]>(() => createDemoRevisions());
   const [currentRevisionId, setCurrentRevisionId] = useState<string | null>(

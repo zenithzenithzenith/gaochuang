@@ -16,6 +16,7 @@ import {
 import type {
   CardBoundsPayload,
   CardDblClickAction,
+  DevtoAuthStatusView,
   ImageAsset,
   PlatformId,
   PlatformPageStatus,
@@ -26,6 +27,7 @@ import type {
 } from '../../shared/types';
 import { YouTubeCard } from './YouTubeCard';
 import { WechatMpCard } from './WechatMpCard';
+import { DevtoCard } from './DevtoCard';
 
 /** 原生渲染卡片（非 WebContentsView 覆盖）：YouTube 与公众号都在 renderer 内直接画。 */
 function isNativeCardPlatform(platform: PlatformId): boolean {
@@ -99,6 +101,7 @@ interface WorkspaceCanvasProps {
   project: ProjectDocument | null;
   youtubeAuth: YouTubeAuthStatus | null;
   wechatMpAuth: WechatMpAuthStatusView | null;
+  devtoAuth: DevtoAuthStatusView | null;
   pageStatuses: Record<PlatformId, PlatformPageStatus>;
   notes: MaterialNote[];
   images: ImageAsset[];
@@ -312,6 +315,23 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
       </svg>
     );
   }
+  if (platform === 'devto') {
+    const fontSize = Math.max(11, Math.round(tilePx * 0.30));
+    return (
+      <span
+        style={{
+          fontSize,
+          fontWeight: 900,
+          letterSpacing: '0.02em',
+          lineHeight: 1,
+          color: '#ffffff',
+          fontFamily: '"JetBrains Mono", "Consolas", "Segoe UI", monospace'
+        }}
+      >
+        DEV
+      </span>
+    );
+  }
   const svgSize = Math.max(22, Math.round(tilePx * 0.56));
   return (
     <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
@@ -335,7 +355,8 @@ function createPlatformRecord<T>(value: T): Record<PlatformId, T> {
     kuaishou: value,
     bilibili: value,
     'wechat-channels': value,
-    'wechat-mp': value
+    'wechat-mp': value,
+    devto: value
   };
 }
 
@@ -344,6 +365,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   project,
   youtubeAuth,
   wechatMpAuth,
+  devtoAuth,
   pageStatuses,
   notes,
   images,
@@ -1605,6 +1627,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                           <YouTubeCard
                             project={project}
                             authStatus={youtubeAuth}
+                            onShowToast={onShowToast}
+                          />
+                        ) : card.platform === 'devto' ? (
+                          <DevtoCard
+                            project={project}
+                            authStatus={devtoAuth}
                             onShowToast={onShowToast}
                           />
                         ) : (

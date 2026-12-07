@@ -240,12 +240,13 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
         input.instruction,
         input.currentDraft
       );
-    } else if (input.platformId === 'wechat-mp') {
-      // 公众号是本地结构化文章平台，不能落入只产出 xhs/csdn 的通用分支。
+    } else if (input.platformId === 'wechat-mp' || input.platformId === 'devto') {
+      // 公众号与 DEV Community 是本地结构化文章平台，不能落入只产出 xhs/csdn 的通用分支。
       producedDraft = generateLocalDraftForPlatform(
         input.platformId,
         material,
-        input.instruction
+        input.instruction,
+        input.currentDraft
       );
     } else {
       const res = await generatePlatformDrafts(
@@ -313,6 +314,12 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
         ? {
             videoAssetId: input.currentDraft.videoAssetId ?? firstVideoMaterial?.id ?? null,
             coverAssetId: input.currentDraft.coverAssetId ?? firstImageMaterial?.imageAssetId ?? null
+          }
+        : {}),
+      ...(input.platformId === 'devto'
+        ? {
+            canonicalUrl: input.currentDraft.canonicalUrl ?? producedDraft.canonicalUrl ?? null,
+            coverImageUrl: input.currentDraft.coverImageUrl ?? producedDraft.coverImageUrl ?? null
           }
         : {})
     };
@@ -384,7 +391,8 @@ export class CreatorOrchestrator {
     kuaishou: 0,
     bilibili: 0,
     'wechat-channels': 0,
-    'wechat-mp': 0
+    'wechat-mp': 0,
+    devto: 0
   };
   private readonly runsById = new Map<string, CreatorRunSnapshot>();
   private readonly runInputsById = new Map<string, SavedRunInput>();

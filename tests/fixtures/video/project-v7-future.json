@@ -1,0 +1,17 @@
+{
+  "version": 7,
+  "projectName": "未来版本存档（v7 > v6 只读保护测试夹具）",
+  "material": {
+    "title": "未来版本素材",
+    "sourcePath": null,
+    "content": "该文件由更高版本稿窗生成，当前 v6 客户端必须进入只读保护态且严禁覆写原字节。",
+    "importedAt": "2027-01-01 00:00:00",
+    "images": []
+  },
+  "notes": [],
+  "openPlatforms": ["xhs", "csdn", "devto"],
+  "drafts": {},
+  "revisions": [],
+  "status": {},
+  "futureSchemaPayload": { "v7Only": true }
+}

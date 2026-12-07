@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  KNOWN_PLATFORM_IDS,
   PLATFORM_DISPLAY_NAMES,
-  VIDEO_PLATFORM_IDS,
   type CreatorRunSnapshot,
   type CreatorRuntimeState,
   type MaterialNote,
@@ -232,7 +232,7 @@ export const CreatorPanelApp: React.FC = () => {
     return null;
   }
 
-  const unopenedVideoPlatforms = VIDEO_PLATFORM_IDS.filter(
+  const unopenedVideoPlatforms = KNOWN_PLATFORM_IDS.filter(
     (pid) => !panelState.openPlatforms.some((p) => p.platform === pid)
   );
 

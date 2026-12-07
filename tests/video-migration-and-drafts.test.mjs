@@ -21,7 +21,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const V2_FIXTURE_PATH = path.join(HERE, 'fixtures', 'video', 'project-v2-legacy.json');
 const V3_FIXTURE_PATH = path.join(HERE, 'fixtures', 'video', 'project-v3-legacy.json');
 const V4_FIXTURE_PATH = path.join(HERE, 'fixtures', 'video', 'project-v4-legacy.json');
-const V6_FIXTURE_PATH = path.join(HERE, 'fixtures', 'video', 'project-v6-future.json');
+const V5_FIXTURE_PATH = path.join(HERE, 'fixtures', 'video', 'project-v5-legacy.json');
+const V7_FIXTURE_PATH = path.join(HERE, 'fixtures', 'video', 'project-v7-future.json');
 
 const LOCAL_ONLY_SETTINGS = {
   mode: 'structured-local',
@@ -49,7 +50,7 @@ test('v2 -> v5 migration preserves XHS/CSDN drafts, revisions, canvas notes, bin
   assert.equal(loaded.meta.ok, true);
   assert.equal(loaded.meta.migratedFromVersion, 2);
   assert.equal(loaded.meta.readOnlyFutureVersion, false);
-  assert.equal(loaded.project.version, 5);
+  assert.equal(loaded.project.version, 6);
 
   // XHS & CSDN drafts, revisions, canvas positions, bindings, receipts preserved 100%
   assert.deepEqual(loaded.project.drafts.xhs, v2Parsed.drafts.xhs);
@@ -92,7 +93,7 @@ test('v2 -> v5 migration preserves XHS/CSDN drafts, revisions, canvas notes, bin
   // Reload from fresh store instance confirms v5 persistence
   const reloaded = new ProjectDiskStore(dir).loadProjectWithMeta();
   assert.equal(reloaded.meta.migratedFromVersion, null);
-  assert.equal(reloaded.project.version, 5);
+  assert.equal(reloaded.project.version, 6);
   assert.deepEqual(reloaded.project.drafts.xhs, v2Parsed.drafts.xhs);
   assert.deepEqual(reloaded.project.drafts.csdn, v2Parsed.drafts.csdn);
   assert.deepEqual(
@@ -113,7 +114,7 @@ test('v3 -> v5 migration preserves all five legacy platforms byte-for-byte and a
   assert.equal(loaded.meta.ok, true);
   assert.equal(loaded.meta.migratedFromVersion, 3);
   assert.equal(loaded.meta.readOnlyFutureVersion, false);
-  assert.equal(loaded.project.version, 5);
+  assert.equal(loaded.project.version, 6);
 
   // All five v3 drafts preserved byte-for-byte
   for (const platform of ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou']) {
@@ -168,7 +169,7 @@ test('v3 -> v5 migration preserves all five legacy platforms byte-for-byte and a
   // Reload confirms v5 persistence and all-platform preservation
   const reloaded = new ProjectDiskStore(dir).loadProjectWithMeta();
   assert.equal(reloaded.meta.migratedFromVersion, null);
-  assert.equal(reloaded.project.version, 5);
+  assert.equal(reloaded.project.version, 6);
   for (const platform of ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou']) {
     assert.deepEqual(reloaded.project.drafts[platform], v3Parsed.drafts[platform]);
   }
@@ -189,7 +190,7 @@ test('v4 -> v5 migration preserves all seven legacy platforms byte-for-byte, app
   assert.equal(loaded.meta.ok, true);
   assert.equal(loaded.meta.migratedFromVersion, 4);
   assert.equal(loaded.meta.readOnlyFutureVersion, false);
-  assert.equal(loaded.project.version, 5);
+  assert.equal(loaded.project.version, 6);
 
   // All 7 v4 legacy platforms preserved byte-for-byte
   const legacySeven = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-mp'];
@@ -238,7 +239,7 @@ test('v4 -> v5 migration preserves all seven legacy platforms byte-for-byte, app
   // Reload confirms v5 persistence and all 7 legacy drafts intact
   const reloaded = new ProjectDiskStore(dir).loadProjectWithMeta();
   assert.equal(reloaded.meta.migratedFromVersion, null);
-  assert.equal(reloaded.project.version, 5);
+  assert.equal(reloaded.project.version, 6);
   for (const platform of legacySeven) {
     assert.deepEqual(reloaded.project.drafts[platform], v4Parsed.drafts[platform]);
   }
@@ -285,7 +286,7 @@ test('migration backup safety: write failure or conflicting existing .v4.bak abo
   assert.equal(retrySave.legacyBackupPath, v4BakA);
   assert.equal(fs.readFileSync(v4BakA).equals(v4Bytes), true, '重试后 .v4.bak 必须与原 v4 字节完全一致');
   assert.equal(storeA.hasPendingLegacyMigration(), false);
-  assert.equal(JSON.parse(fs.readFileSync(projectFileA, 'utf8')).version, 5);
+  assert.equal(JSON.parse(fs.readFileSync(projectFileA, 'utf8')).version, 6);
 
   // 场景 B：已有冲突的 .v4.bak -> 拒绝覆盖原档并提示冲突；内容匹配时则直接复用
   const dirB = makeTempDir(t, 'gaochuang-v4-bak-conflict-');
@@ -311,7 +312,7 @@ test('migration backup safety: write failure or conflicting existing .v4.bak abo
   assert.equal(reusedSave.ok, true, reusedSave.error);
   assert.equal(reusedSave.legacyBackupPath, v4BakB);
   assert.equal(fs.readFileSync(v4BakB).equals(v4Bytes), true);
-  assert.equal(JSON.parse(fs.readFileSync(projectFileB, 'utf8')).version, 5);
+  assert.equal(JSON.parse(fs.readFileSync(projectFileB, 'utf8')).version, 6);
 
   // 场景 C：备份目标位置被目录占据（真实文件系统错误 EISDIR）-> 拒绝覆写原档
   const dirC = makeTempDir(t, 'gaochuang-v4-bak-dir-');
@@ -328,6 +329,72 @@ test('migration backup safety: write failure or conflicting existing .v4.bak abo
   assert.equal(dirBlockSave.backupPath, v4BakDirC);
   assert.equal(fs.readFileSync(projectFileC).equals(v4Bytes), true);
   assert.equal(storeC.hasPendingLegacyMigration(), true);
+});
+
+test('v5 -> v6 migration preserves all eight legacy platforms, assets, revisions, receipts, writes .v5.bak, and protects v5 bytes on backup failure', (t) => {
+  const dir = makeTempDir(t, 'gaochuang-v5-to-v6-');
+  const v5Bytes = fs.readFileSync(V5_FIXTURE_PATH);
+  const v5Parsed = JSON.parse(v5Bytes.toString('utf8'));
+  const projectFile = path.join(dir, 'project-workspace.json');
+  const v5Bak = path.join(dir, 'project-workspace.v5.bak');
+  fs.writeFileSync(projectFile, v5Bytes);
+
+  let failWrite = true;
+  const store = new ProjectDiskStore(dir, {
+    writeBackupBytes: (targetPath, content) => {
+      if (failWrite) {
+        const err = new Error('ENOSPC: no space left on device');
+        err.code = 'ENOSPC';
+        throw err;
+      }
+      fs.writeFileSync(targetPath, content);
+    }
+  });
+  const loaded = store.loadProjectWithMeta();
+  assert.equal(loaded.meta.ok, true);
+  assert.equal(loaded.meta.migratedFromVersion, 5);
+  assert.equal(loaded.project.version, 6);
+  assert.equal(store.hasPendingLegacyMigration(), true);
+
+  // All 8 v5 legacy platforms preserved intact
+  const legacyEight = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-mp', 'wechat-channels'];
+  for (const platform of legacyEight) {
+    assert.deepEqual(loaded.project.drafts[platform], v5Parsed.drafts[platform], `v5 -> v6 must preserve ${platform}`);
+  }
+  assert.equal(loaded.project.revisions.length, 1);
+  assert.equal(loaded.project.revisions[0].id, 'rev_v5_init');
+  assert.equal(loaded.project.status.wechatMp.mediaId, 'wxmp_v5_media_888');
+  assert.equal(loaded.project.status['wechat-channels'].draftId, 'wch_v5_draft_42');
+  assert.equal(loaded.project.status['wechat-channels'].stage, 'draft_text_verified');
+  assert.equal(loaded.project.drafts.devto.platform, 'devto');
+  assert.equal(loaded.project.status.devto.stage, 'idle');
+
+  // Backup write failure MUST abort before overwriting original v5 file
+  const failed = store.saveProject(loaded.project, '模拟 v5 备份失败', 'all');
+  assert.equal(failed.ok, false);
+  assert.equal(failed.backupFailed, true);
+  assert.equal(failed.backupPath, v5Bak);
+  assert.ok(failed.error.includes(v5Bak));
+  assert.match(failed.error, /ENOSPC/);
+  assert.equal(fs.readFileSync(projectFile).equals(v5Bytes), true, '原 v5 文件字节必须完全未变');
+  assert.equal(store.hasPendingLegacyMigration(), true);
+
+  // Recover backup write -> creates byte-exact .v5.bak and upgrades to v6
+  failWrite = false;
+  const okSave = store.saveProject(loaded.project, '重试 v5 -> v6 升级', 'all');
+  assert.equal(okSave.ok, true, okSave.error);
+  assert.equal(okSave.legacyBackupPath, v5Bak);
+  assert.equal(fs.readFileSync(v5Bak).equals(v5Bytes), true, '.v5.bak 必须与原 v5 字节完全一致');
+  assert.equal(store.hasPendingLegacyMigration(), false);
+
+  const reloaded = new ProjectDiskStore(dir).loadProjectWithMeta();
+  assert.equal(reloaded.meta.migratedFromVersion, null);
+  assert.equal(reloaded.project.version, 6);
+  for (const platform of legacyEight) {
+    assert.deepEqual(reloaded.project.drafts[platform], v5Parsed.drafts[platform]);
+  }
+  assert.equal(reloaded.project.status['wechat-channels'].draftId, 'wch_v5_draft_42');
+  assert.equal(reloaded.project.drafts.devto.platform, 'devto');
 });
 
 test('existing v3 receipts retain IDs and timestamps while downgrading unverified status claims', () => {
@@ -352,22 +419,22 @@ test('existing v3 receipts retain IDs and timestamps while downgrading unverifie
   assert.doesNotMatch(status.youtube.lastSummary, /已私密上传/);
 });
 
-test('version > 5 future archive enters read-only protection and refuses disk overwrite', (t) => {
-  const dir = makeTempDir(t, 'gaochuang-v6-readonly-');
-  const v6Raw = fs.readFileSync(V6_FIXTURE_PATH, 'utf8');
+test('version > 6 future archive enters read-only protection and refuses disk overwrite', (t) => {
+  const dir = makeTempDir(t, 'gaochuang-v7-readonly-');
+  const v7Raw = fs.readFileSync(V7_FIXTURE_PATH, 'utf8');
   const projectFile = path.join(dir, 'project-workspace.json');
-  fs.writeFileSync(projectFile, v6Raw, 'utf8');
+  fs.writeFileSync(projectFile, v7Raw, 'utf8');
 
   const store = new ProjectDiskStore(dir);
   const loaded = store.loadProjectWithMeta();
   assert.equal(loaded.meta.ok, false);
   assert.equal(loaded.meta.readOnlyFutureVersion, true);
-  assert.equal(loaded.meta.migratedFromVersion, 6);
+  assert.equal(loaded.meta.migratedFromVersion, 7);
 
   const attempt = store.saveProject(loaded.project, '试图写入未来版本', 'all');
   assert.equal(attempt.ok, false);
   assert.equal(attempt.readOnlyBlocked, true);
-  assert.equal(fs.readFileSync(projectFile, 'utf8'), v6Raw, 'version > 5 原文件字节必须完全不变');
+  assert.equal(fs.readFileSync(projectFile, 'utf8'), v7Raw, 'version > 6 原文件字节必须完全不变');
 });
 
 test('single local MP4 bound across Douyin, YouTube, Kuaishou with independent drafts & single-platform AI generation isolation', async (t) => {

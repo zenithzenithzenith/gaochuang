@@ -15,6 +15,7 @@ import {
   validateYouTubeDraft,
   YOUTUBE_LIMITS
 } from '../../../shared/video-adapters';
+import { DEVTO_LIMITS, validateDevtoDraft } from '../../../shared/devto';
 import { CreatorIcon } from '../Icon';
 import { MaterialPreviewCard } from './MaterialPreviewCard';
 import type {
@@ -142,6 +143,9 @@ const PlatformEditCard = ({
   const [topicInput, setTopicInput] = useState('');
   const isVideoPlatform = isVideoPlatformId(platform.platform);
   const isYouTube = platform.platform === 'youtube';
+  const isDevto = platform.platform === 'devto';
+  const isWechatMp = platform.platform === 'wechat-mp';
+  const isNativeArticle = isDevto || isWechatMp;
   const isWebVideo =
     platform.platform === 'douyin' ||
     platform.platform === 'kuaishou' ||
@@ -159,7 +163,8 @@ const PlatformEditCard = ({
     (platform.platform === 'xhs' && titleLength > 20) ||
     (platform.platform === 'douyin' && titleLength > DOUYIN_LIMITS.maxTitleChars) ||
     (platform.platform === 'bilibili' && titleLength > BILIBILI_LIMITS.maxTitleChars) ||
-    (platform.platform === 'youtube' && titleLength > YOUTUBE_LIMITS.maxTitleChars);
+    (platform.platform === 'youtube' && titleLength > YOUTUBE_LIMITS.maxTitleChars) ||
+    (platform.platform === 'devto' && titleLength > DEVTO_LIMITS.maxTitleChars);
 
   const videoMedia = {
     videoAssetId: draft.videoAssetId ?? null,
@@ -179,6 +184,7 @@ const PlatformEditCard = ({
             : platform.platform === 'youtube'
               ? validateYouTubeDraft(draft, videoMedia)
               : null;
+  const devtoValidation = isDevto ? validateDevtoDraft(draft) : null;
 
   const kuaishouCombinedChars =
     platform.platform === 'kuaishou'
@@ -215,7 +221,9 @@ const PlatformEditCard = ({
                 ? '视频号标题（将与描述合并，6–16 字同步填入短标题）'
                 : platform.platform === 'wechat-mp'
                   ? '公众号图文标题'
-                  : 'YouTube 视频标题';
+                  : platform.platform === 'devto'
+                    ? 'DEV 英文文章标题'
+                    : 'YouTube 视频标题';
 
   const titlePlaceholder =
     platform.platform === 'xhs'
@@ -230,26 +238,30 @@ const PlatformEditCard = ({
               ? '输入视频号标题（推荐 6–16 字用于短标题）'
               : platform.platform === 'wechat-mp'
                 ? '输入公众号图文标题（≤ 64 字）'
-                : platform.platform === 'youtube'
-                  ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
-                  : '输入文章标题';
+                : platform.platform === 'devto'
+                  ? 'Enter English technical article title'
+                  : platform.platform === 'youtube'
+                    ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
+                    : '输入文章标题';
 
   const bodyFieldLabel =
     platform.platform === 'csdn'
       ? 'Markdown 正文'
-      : platform.platform === 'xhs'
-        ? '正文'
-        : platform.platform === 'kuaishou'
-          ? '作品简介（与标题合并 ≤ 1000 字）'
-          : platform.platform === 'bilibili'
-            ? '视频简介'
-            : platform.platform === 'wechat-channels'
-              ? '视频描述（与标题+话题合计 ≤ 1000 字）'
-              : platform.platform === 'wechat-mp'
-                ? '图文正文（支持 HTML 段落）'
-                : platform.platform === 'youtube'
-                  ? '视频简介（Description）'
-                  : '作品简介';
+      : platform.platform === 'devto'
+        ? 'English Markdown 正文（支持代码围栏与 HTTPS 图片链接）'
+        : platform.platform === 'xhs'
+          ? '正文'
+          : platform.platform === 'kuaishou'
+            ? '作品简介（与标题合并 ≤ 1000 字）'
+            : platform.platform === 'bilibili'
+              ? '视频简介'
+              : platform.platform === 'wechat-channels'
+                ? '视频描述（与标题+话题合计 ≤ 1000 字）'
+                : platform.platform === 'wechat-mp'
+                  ? '图文正文（支持 HTML 段落）'
+                  : platform.platform === 'youtube'
+                    ? '视频简介（Description）'
+                    : '作品简介';
 
   const titleLimitSuffix =
     platform.platform === 'xhs'
@@ -260,7 +272,9 @@ const PlatformEditCard = ({
           ? ` / ${BILIBILI_LIMITS.maxTitleChars}`
           : platform.platform === 'youtube'
             ? ` / ${YOUTUBE_LIMITS.maxTitleChars}`
-            : ' 字';
+            : platform.platform === 'devto'
+              ? ` / ${DEVTO_LIMITS.maxTitleChars}`
+              : ' 字';
 
   const patch = (partial: Partial<PlatformDraft>) => {
     onEditDraft({
@@ -534,10 +548,10 @@ const PlatformEditCard = ({
                   </span>
                 </span>
                 <textarea
-                  className={`ct-textarea ${platform.platform === 'csdn' ? 'is-mono' : ''}`}
-                  rows={platform.platform === 'csdn' ? 10 : 7}
+                  className={`ct-textarea ${platform.platform === 'csdn' || platform.platform === 'devto' ? 'is-mono' : ''}`}
+                  rows={platform.platform === 'csdn' || platform.platform === 'devto' ? 10 : 7}
                   value={draft.body}
-                  placeholder="输入或由 AI 生成稿件正文…"
+                  placeholder={platform.platform === 'devto' ? 'Write or generate English Markdown content…' : '输入或由 AI 生成稿件正文…'}
                   onChange={(event) => patch({ body: event.target.value })}
                 />
               </label>
@@ -553,7 +567,9 @@ const PlatformEditCard = ({
                         ? ` / ${DOUYIN_LIMITS.maxTags}`
                         : platform.platform === 'wechat-channels'
                           ? ` / ${WECHAT_CHANNELS_LIMITS.maxTags}`
-                          : ''}
+                          : platform.platform === 'devto'
+                            ? ` / ${DEVTO_LIMITS.maxTags}`
+                            : ''}
                   </span>
                 </span>
                 <div className="ct-topic-row">
@@ -592,6 +608,11 @@ const PlatformEditCard = ({
               {videoValidation && !videoValidation.valid && (
                 <div className="ct-field-error" role="status">
                   {videoValidation.errors.join('；')}
+                </div>
+              )}
+              {devtoValidation && !devtoValidation.valid && (
+                <div className="ct-field-error" role="status">
+                  {devtoValidation.errors.join('；')}
                 </div>
               )}
             </div>
@@ -751,6 +772,37 @@ const PlatformEditCard = ({
                       </button>
                     )}
                   </>
+                ) : isNativeArticle ? (
+                  <>
+                    {actions.onFocusNativeCard && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onFocusNativeCard}
+                      >
+                        {isDevto ? '查看 DEV 草稿卡' : '查看公众号图文卡'}
+                      </button>
+                    )}
+                    {actions.onExportPublishBundle && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onExportPublishBundle}
+                      >
+                        导出发布包
+                      </button>
+                    )}
+                    <button
+                      className="ct-toolbar-btn"
+                      type="button"
+                      disabled={actions.disabled}
+                      onClick={actions.onOpenEditorPage}
+                    >
+                      {isDevto ? '打开 DEV 控制台' : '打开公众号后台'}
+                    </button>
+                  </>
                 ) : (
                   <>
                     <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onSaveWorkspaceDraft}>
@@ -835,6 +887,17 @@ const PlatformEditCard = ({
                 >
                   <CreatorIcon name="video" size={13} />
                   前往私密上传卡
+                </button>
+              ) : isNativeArticle ? (
+                <button
+                  type="button"
+                  className="ct-btn ct-btn-primary ct-btn-sm"
+                  disabled={!actions?.onFocusNativeCard}
+                  title={isDevto ? '在右侧 DEV 卡片核对未发布草稿并同步至 Forem' : '在右侧公众号卡片核对封面与正文后存入草稿箱'}
+                  onClick={() => actions?.onFocusNativeCard?.()}
+                >
+                  <CreatorIcon name="editor" size={13} />
+                  {isDevto ? '前往 DEV 草稿卡' : '前往公众号卡片'}
                 </button>
               ) : (
                 <>

@@ -1,0 +1,276 @@
+{
+  "version": 5,
+  "projectName": "稿窗 v5 八平台存档样本（用于 v5→v6 迁移与原档备份验收）",
+  "material": {
+    "title": "稿窗 v5.0 八平台发布说明",
+    "sourcePath": "D:\\fixtures\\v5-release-note.md",
+    "content": "# 稿窗 v5.0\n\n包含小红书、CSDN、抖音、YouTube、快手、B 站、公众号与微信视频号八个平台稿件。\n升级到 v6 接入 DEV / 掘金 / 知乎 / TikTok 后，既有八个平台的稿件、素材、历史和回执必须完整保留。",
+    "importedAt": "2026-12-07 09:00:00",
+    "images": [
+      {
+        "id": "img_v5_cover",
+        "name": "v5-cover.png",
+        "path": "D:\\fixtures\\v5-cover.png",
+        "sizeBytes": 4096
+      }
+    ]
+  },
+  "notes": [
+    {
+      "id": "note_v5_release",
+      "kind": "text",
+      "title": "稿窗 v5.0 发布说明",
+      "content": "八平台稿件、画布坐标、历史快照与回执保留验收样本。",
+      "sourcePath": "D:\\fixtures\\v5-release-note.md",
+      "createdAt": "2026-12-07 09:00:00",
+      "updatedAt": "2026-12-07 09:00:00",
+      "placement": { "kind": "canvas", "canvasX": 520, "canvasY": 240 },
+      "canvasPosition": { "canvasX": 520, "canvasY": 240, "width": 280 },
+      "boundPlatformIds": ["xhs", "csdn", "wechat-mp", "wechat-channels"]
+    },
+    {
+      "id": "note_v5_video",
+      "kind": "video",
+      "title": "v5-demo.mp4",
+      "content": "演示视频：五个视频平台共用素材。",
+      "sourcePath": "D:\\fixtures\\v5-demo.mp4",
+      "createdAt": "2026-12-07 09:05:00",
+      "updatedAt": "2026-12-07 09:05:00",
+      "placement": { "kind": "tray" },
+      "canvasPosition": null,
+      "boundPlatformIds": ["douyin", "youtube", "kuaishou", "bilibili", "wechat-channels"]
+    }
+  ],
+  "openPlatforms": [
+    "xhs",
+    "csdn",
+    "douyin",
+    "youtube",
+    "kuaishou",
+    "bilibili",
+    "wechat-mp",
+    "wechat-channels"
+  ],
+  "drafts": {
+    "xhs": {
+      "platform": "xhs",
+      "title": "稿窗 v5 小红书图文",
+      "body": "这是 v5 存档里已定稿的小红书文案，升级到 v6 后必须逐字节保留。",
+      "topics": ["效率工具", "桌面应用"],
+      "imageIds": ["img_v5_cover"],
+      "updatedAt": "2026-12-07T09:10:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "csdn": {
+      "platform": "csdn",
+      "title": "稿窗 v5 CSDN 技术复盘",
+      "body": "## 架构\n\n这是 v5 存档里的 CSDN Markdown 原稿，升级到 v6 后必须保持不变。",
+      "topics": ["Electron", "TypeScript"],
+      "imageIds": ["img_v5_cover"],
+      "updatedAt": "2026-12-07T09:12:00.000Z",
+      "generatedBy": "llm",
+      "modelLabel": "fake/deepseek-chat"
+    },
+    "douyin": {
+      "platform": "douyin",
+      "title": "稿窗 v5 抖音文案",
+      "body": "抖音简介：升级到 v6 后必须逐字节保留。",
+      "topics": ["视频创作", "效率工具"],
+      "imageIds": [],
+      "videoAssetId": "note_v5_video",
+      "coverAssetId": "img_v5_cover",
+      "updatedAt": "2026-12-07T09:14:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "youtube": {
+      "platform": "youtube",
+      "title": "GaoChuang v5 YouTube Description",
+      "body": "YouTube description preserved byte-for-byte after v5 to v6 upgrade.",
+      "topics": ["Electron", "Workflow"],
+      "imageIds": [],
+      "videoAssetId": "note_v5_video",
+      "coverAssetId": null,
+      "updatedAt": "2026-12-07T09:16:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "kuaishou": {
+      "platform": "kuaishou",
+      "title": "稿窗 v5 快手文案",
+      "body": "快手简介：升级到 v6 后必须逐字节保留。",
+      "topics": ["视频剪辑", "创作效率"],
+      "imageIds": [],
+      "videoAssetId": "note_v5_video",
+      "coverAssetId": "img_v5_cover",
+      "updatedAt": "2026-12-07T09:18:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "bilibili": {
+      "platform": "bilibili",
+      "title": "稿窗 v5 B 站稿件标题",
+      "body": "B 站简介：升级到 v6 后必须逐字节保留。",
+      "topics": ["科技数码", "独立开发"],
+      "imageIds": [],
+      "videoAssetId": "note_v5_video",
+      "coverAssetId": "img_v5_cover",
+      "updatedAt": "2026-12-07T09:19:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "wechat-mp": {
+      "platform": "wechat-mp",
+      "title": "稿窗 v5 公众号文章标题",
+      "body": "<p>公众号正文：升级到 v6 后必须逐字节保留。</p>",
+      "topics": ["公众号运营", "桌面应用"],
+      "imageIds": ["img_v5_cover"],
+      "coverAssetId": "img_v5_cover",
+      "updatedAt": "2026-12-07T09:20:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    },
+    "wechat-channels": {
+      "platform": "wechat-channels",
+      "title": "稿窗视频号v5实测",
+      "body": "微信视频号描述：升级到 v6 后必须逐字节保留。",
+      "topics": ["视频号", "效率工具"],
+      "imageIds": [],
+      "videoAssetId": "note_v5_video",
+      "coverAssetId": "img_v5_cover",
+      "updatedAt": "2026-12-07T09:21:00.000Z",
+      "generatedBy": "manual",
+      "modelLabel": "手工编辑"
+    }
+  },
+  "revisions": [
+    {
+      "id": "rev_v5_init",
+      "createdAt": "2026-12-07 09:21:00",
+      "reason": "v5 八平台定稿快照",
+      "platform": "all",
+      "xhs": {
+        "platform": "xhs",
+        "title": "稿窗 v5 小红书图文",
+        "body": "这是 v5 存档里已定稿的小红书文案，升级到 v6 后必须逐字节保留。",
+        "topics": ["效率工具", "桌面应用"],
+        "imageIds": ["img_v5_cover"],
+        "updatedAt": "2026-12-07T09:10:00.000Z",
+        "generatedBy": "manual",
+        "modelLabel": "手工编辑"
+      },
+      "csdn": {
+        "platform": "csdn",
+        "title": "稿窗 v5 CSDN 技术复盘",
+        "body": "## 架构\n\n这是 v5 存档里的 CSDN Markdown 原稿，升级到 v6 后必须保持不变。",
+        "topics": ["Electron", "TypeScript"],
+        "imageIds": ["img_v5_cover"],
+        "updatedAt": "2026-12-07T09:12:00.000Z",
+        "generatedBy": "llm",
+        "modelLabel": "fake/deepseek-chat"
+      },
+      "drafts": {
+        "wechat-channels": {
+          "platform": "wechat-channels",
+          "title": "稿窗视频号v5实测",
+          "body": "微信视频号描述：升级到 v6 后必须逐字节保留。",
+          "topics": ["视频号", "效率工具"],
+          "imageIds": [],
+          "videoAssetId": "note_v5_video",
+          "coverAssetId": "img_v5_cover",
+          "updatedAt": "2026-12-07T09:21:00.000Z",
+          "generatedBy": "manual",
+          "modelLabel": "手工编辑"
+        }
+      }
+    }
+  ],
+  "status": {
+    "localSavedAt": "2026-12-07 09:21:00",
+    "localFilePath": "D:\\old-v5-dir\\project-workspace.json",
+    "xhsFilledAt": "2026-12-07 09:21:00",
+    "xhsFillSummary": "已填入小红书",
+    "xhsDraftVerifiedAt": "2026-12-07 09:22:00",
+    "xhsDraftId": "xhs_v5_receipt_77",
+    "xhsVerifyMethod": "indexeddb-receipt",
+    "xhsBannerObserved": false,
+    "xhsBannerText": "",
+    "csdnFilledAt": "2026-12-07 09:23:00",
+    "csdnFillSummary": "已填入 CSDN",
+    "csdnDraftSavedAt": "2026-12-07 09:24:00",
+    "csdnDraftVerifiedAt": "2026-12-07 09:25:00",
+    "csdnDraftUrl": "https://editor.csdn.net/md/?articleId=556677",
+    "csdnVerifyMethod": "reopen-check",
+    "douyin": {
+      "stage": "filled_awaiting_confirm",
+      "filledAt": "2026-12-07 09:26:00",
+      "fillSummary": "已填入抖音，待人工确认",
+      "filledFields": ["title", "body"],
+      "draftSupported": true,
+      "draftSaveRequestedAt": null,
+      "draftTextVerifiedAt": null,
+      "lastExportDir": null,
+      "lastError": null
+    },
+    "youtube": {
+      "stage": "uploaded_private",
+      "videoId": "yt_v5_receipt_999",
+      "privacyStatus": "private",
+      "privacyVerified": true,
+      "thumbnailApplied": true,
+      "studioUrl": "https://studio.youtube.com/video/yt_v5_receipt_999/edit",
+      "lastSummary": "已私密上传",
+      "lastError": null
+    },
+    "kuaishou": {
+      "stage": "draft_save_requested",
+      "filledAt": "2026-12-07 09:27:00",
+      "fillSummary": "已请求保存快手草稿",
+      "filledFields": ["title", "body"],
+      "draftSupported": true,
+      "draftSaveRequestedAt": "2026-12-07 09:28:00",
+      "draftTextVerifiedAt": null,
+      "lastExportDir": null,
+      "lastError": null
+    },
+    "bilibili": {
+      "stage": "filled_awaiting_confirm",
+      "filledAt": "2026-12-07 09:29:00",
+      "fillSummary": "已填入 B 站，待人工确认",
+      "filledFields": ["video", "title", "body"],
+      "draftSupported": false,
+      "draftSaveRequestedAt": null,
+      "draftTextVerifiedAt": null,
+      "lastExportDir": null,
+      "lastError": null
+    },
+    "wechatMp": {
+      "stage": "saved_verified",
+      "mediaId": "wxmp_v5_media_888",
+      "coverMediaId": "wxmp_v5_thumb_111",
+      "titleSnapshot": "稿窗 v5 公众号文章标题",
+      "contentHash": "abc123def456",
+      "lastSavedAt": "2026-12-07 09:30:00",
+      "lastVerifiedAt": "2026-12-07 09:30:05",
+      "lastExportDir": null,
+      "lastError": null,
+      "lastSummary": "公众号草稿已读回核对",
+      "pendingVerification": false
+    },
+    "wechat-channels": {
+      "stage": "draft_text_verified",
+      "filledAt": "2026-12-07 09:31:00",
+      "fillSummary": "文字已核对，视频与封面请人工核对。",
+      "filledFields": ["video", "description", "shortTitle"],
+      "draftSupported": true,
+      "draftSaveRequestedAt": "2026-12-07 09:31:10",
+      "draftTextVerifiedAt": "2026-12-07 09:31:30",
+      "draftId": "wch_v5_draft_42",
+      "draftEditUrl": "https://channels.weixin.qq.com/platform/post/create?draftId=wch_v5_draft_42",
+      "mediaVerified": false,
+      "lastExportDir": null,
+      "lastError": null
+    }
+  }
+}

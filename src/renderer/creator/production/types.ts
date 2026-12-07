@@ -183,6 +183,7 @@ export interface EditorPlatformActions {
   onOpenOfficialCreatorPage?: () => void;
   onStartYouTubeOAuth?: () => void;
   onFocusYouTubeCard?: () => void;
+  onFocusNativeCard?: () => void;
   onRetryYouTubeThumbnail?: () => void;
   canRetryYouTubeThumbnail?: boolean;
   youtubeVideoId?: string | null;

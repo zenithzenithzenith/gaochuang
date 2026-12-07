@@ -21,6 +21,11 @@ import type {
   AppMenuCommand,
   CardBoundsPayload,
   CardDblClickAction,
+  DevtoAuthStatusView,
+  DevtoConfigInput,
+  DevtoExportBundleResult,
+  DevtoSaveDraftRequest,
+  DevtoSaveDraftResponse,
   DockState,
   GaoChuangApi,
   ImageAsset,
@@ -142,6 +147,17 @@ const api: GaoChuangApi = {
     ipcRenderer.invoke('wechat-mp:get-draft', mediaId),
   openWechatMpOfficialPage: (): Promise<boolean> => ipcRenderer.invoke('wechat-mp:open-official-page'),
 
+  getDevtoAuthStatus: (): Promise<DevtoAuthStatusView> => ipcRenderer.invoke('devto:get-auth-status'),
+  saveDevtoConfig: (input: DevtoConfigInput): Promise<{ ok: boolean; status: DevtoAuthStatusView; error?: string }> =>
+    ipcRenderer.invoke('devto:save-config', input),
+  disconnectDevto: (): Promise<{ ok: boolean; status: DevtoAuthStatusView }> =>
+    ipcRenderer.invoke('devto:disconnect'),
+  devtoSaveDraft: (req: DevtoSaveDraftRequest): Promise<DevtoSaveDraftResponse> =>
+    ipcRenderer.invoke('devto:save-draft', req),
+  devtoVerifyDraft: (): Promise<DevtoSaveDraftResponse> => ipcRenderer.invoke('devto:verify-draft'),
+  devtoExportBundle: (): Promise<DevtoExportBundleResult> => ipcRenderer.invoke('devto:export-bundle'),
+  openDevtoOfficialPage: (): Promise<boolean> => ipcRenderer.invoke('devto:open-official-page'),
+
   popupAppMenu: (menuId: TitleMenuId, x: number, y: number, isRecording?: boolean) =>
     ipcRenderer.send('app:popup-menu', { menuId, x, y, isRecording }),
   setTheme: (theme: ThemeMode) => ipcRenderer.invoke('app:set-theme', theme),
@@ -262,6 +278,11 @@ const api: GaoChuangApi = {
     const handler = (_e: Electron.IpcRendererEvent, status: WechatMpAuthStatusView) => cb(status);
     ipcRenderer.on('wechat-mp:auth-changed', handler);
     return () => ipcRenderer.removeListener('wechat-mp:auth-changed', handler);
+  },
+  onDevtoAuthChanged: (cb: (status: DevtoAuthStatusView) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, status: DevtoAuthStatusView) => cb(status);
+    ipcRenderer.on('devto:auth-changed', handler);
+    return () => ipcRenderer.removeListener('devto:auth-changed', handler);
   },
   onPlatformCardToggleRequested: (cb: (payload: { platform: PlatformId; open: boolean }) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, payload: { platform: PlatformId; open: boolean }) => cb(payload);

@@ -34,6 +34,9 @@ import type {
   CreatorCancelRequest,
   CreatorRetryPlatformRequest,
   CreatorRunSubmitInput,
+  DevtoAuthStatusView,
+  DevtoConfigInput,
+  DevtoSaveDraftRequest,
   DockState,
   ImageAsset,
   MaterialNote,
@@ -57,8 +60,10 @@ import type {
   YouTubeOAuthConfigInput
 } from '../shared/types';
 import {
+  createDefaultDevtoStatus,
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus,
+  DEVTO_HOME_URL,
   isPlatformId,
   isVideoPlatformId,
   KNOWN_PLATFORM_IDS,
@@ -161,6 +166,12 @@ import {
   createWechatMpSessionController,
   type WechatMpSessionController
 } from './services/wechat-mp-receipt';
+import {
+  createDevtoService,
+  exportDevtoPublishBundle,
+  hashDevtoContent,
+  type DevtoService
+} from './services/devto-service';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -1971,7 +1982,8 @@ function destroyPlatformView(platform: PlatformId): void {
 function registerIpcHandlers(
   modelHost: ModelHost,
   youtubeService: YouTubeDesktopService,
-  wechatBridge: WechatDraftBridgeManager
+  wechatBridge: WechatDraftBridgeManager,
+  devtoService: DevtoService
 ): void {
   ipcMain.handle('app:get-bootstrap-info', (): BootstrapInfo => {
     const contentBounds = mainWindow ? mainWindow.getContentBounds() : { x: 0, y: 0, width: 1500, height: 920 };
@@ -3167,6 +3179,200 @@ function registerIpcHandlers(
     return true;
   });
 
+  ipcMain.handle('devto:get-auth-status', async (): Promise<DevtoAuthStatusView> => {
+    return devtoService.getStatus();
+  });
+
+  ipcMain.handle(
+    'devto:save-config',
+    async (
+      _event,
+      input: DevtoConfigInput
+    ): Promise<{ ok: boolean; status: DevtoAuthStatusView; error?: string }> => {
+      try {
+        const status = await devtoService.saveConfig(input);
+        const cur = ensureProjectLoaded();
+        const prevDevto = cur.status.devto ?? createDefaultDevtoStatus();
+        if (prevDevto.stage === 'idle' || prevDevto.stage === 'failed') {
+          const saved = saveProjectPreservingWechatReceipt({
+            ...cur,
+            status: {
+              ...cur.status,
+              devto: {
+                ...prevDevto,
+                stage: 'configured',
+                lastError: null
+              }
+            }
+          });
+          if (saved.ok) {
+            currentProject = saved.project;
+            broadcastToUiViews('project:updated', currentProject);
+          }
+        }
+        broadcastToUiViews('devto:auth-changed', status);
+        return { ok: true, status };
+      } catch (err) {
+        const status = await devtoService.getStatus();
+        broadcastToUiViews('devto:auth-changed', status);
+        return { ok: false, status, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle(
+    'devto:disconnect',
+    async (): Promise<{ ok: boolean; status: DevtoAuthStatusView }> => {
+      const status = await devtoService.disconnect();
+      broadcastToUiViews('devto:auth-changed', status);
+      return { ok: true, status };
+    }
+  );
+
+  ipcMain.handle('devto:save-draft', async (_event, req: DevtoSaveDraftRequest) => {
+    const startArchivePath = store.projectFilePath;
+    const initialProj = ensureProjectLoaded();
+    const initialDevto = initialProj.status.devto ?? createDefaultDevtoStatus();
+    const effectiveArticleId =
+      typeof req.articleId === 'number' && Number.isInteger(req.articleId) && req.articleId > 0
+        ? req.articleId
+        : initialDevto.articleId;
+    const shouldPrecheckUnpublished =
+      effectiveArticleId === null &&
+      (req.checkUnpublishedBeforeCreate === true || initialDevto.pendingVerification);
+
+    const res = await devtoService.saveUnpublishedDraft({
+      ...req,
+      articleId: effectiveArticleId,
+      checkUnpublishedBeforeCreate: shouldPrecheckUnpublished
+    });
+
+    if (store.projectFilePath === startArchivePath) {
+      const latest = ensureProjectLoaded();
+      const prevDevto = latest.status.devto ?? createDefaultDevtoStatus();
+      const now = formatLocalTimestamp();
+      const nextArticleId = res.articleId ?? prevDevto.articleId;
+      const nextDevto = {
+        ...prevDevto,
+        stage: res.stage,
+        articleId: nextArticleId,
+        articleUrl: res.articleUrl ?? prevDevto.articleUrl,
+        published: false as const,
+        titleSnapshot: req.title,
+        bodyHash: hashDevtoContent(req.title, req.bodyMarkdown),
+        lastSavedAt: res.ok || res.articleId ? now : prevDevto.lastSavedAt,
+        lastVerifiedAt: res.verified ? now : prevDevto.lastVerifiedAt,
+        lastError: res.ok ? null : res.message,
+        lastSummary: res.message,
+        pendingVerification: res.pendingVerification
+      };
+      const saved = saveProjectPreservingWechatReceipt({
+        ...latest,
+        status: {
+          ...latest.status,
+          devto: nextDevto
+        }
+      });
+      if (saved.ok) {
+        currentProject = saved.project;
+        broadcastToUiViews('project:updated', currentProject);
+      } else {
+        currentProject = {
+          ...latest,
+          status: { ...latest.status, devto: nextDevto }
+        };
+        broadcastToUiViews('project:updated', currentProject);
+        res.warning = `远端草稿状态已保留在本次会话（ID ${nextArticleId ?? '无'}），但写入本地项目失败：${saved.error || '未知错误'}`;
+      }
+      const nextAuth = await devtoService.getStatus();
+      broadcastToUiViews('devto:auth-changed', nextAuth);
+    }
+    return res;
+  });
+
+  ipcMain.handle('devto:verify-draft', async () => {
+    const startArchivePath = store.projectFilePath;
+    const proj = ensureProjectLoaded();
+    const prevDevto = proj.status.devto ?? createDefaultDevtoStatus();
+    const draft = proj.drafts.devto;
+    if (!prevDevto.articleId) {
+      return {
+        ok: false,
+        stage: prevDevto.stage,
+        articleId: null,
+        articleUrl: null,
+        published: false as const,
+        verified: false,
+        pendingVerification: prevDevto.pendingVerification,
+        message: '尚未记录 DEV 草稿 ID，请先存入未发布草稿后再核对未发布列表。',
+        errorCode: 'MISSING_ARTICLE_ID'
+      };
+    }
+    const res = await devtoService.verifyUnpublishedDraft({
+      articleId: prevDevto.articleId,
+      title: draft.title,
+      bodyMarkdown: draft.body
+    });
+    if (store.projectFilePath === startArchivePath) {
+      const latest = ensureProjectLoaded();
+      const curDevto = latest.status.devto ?? createDefaultDevtoStatus();
+      const now = formatLocalTimestamp();
+      const nextDevto = {
+        ...curDevto,
+        stage: res.stage,
+        articleUrl: res.articleUrl ?? curDevto.articleUrl,
+        published: false as const,
+        lastVerifiedAt: res.verified ? now : curDevto.lastVerifiedAt,
+        lastError: res.verified ? null : res.message,
+        lastSummary: res.message,
+        pendingVerification: res.pendingVerification
+      };
+      const saved = saveProjectPreservingWechatReceipt({
+        ...latest,
+        status: {
+          ...latest.status,
+          devto: nextDevto
+        }
+      });
+      if (saved.ok) {
+        currentProject = saved.project;
+        broadcastToUiViews('project:updated', currentProject);
+      }
+    }
+    return res;
+  });
+
+  ipcMain.handle('devto:export-bundle', async () => {
+    const cur = ensureProjectLoaded();
+    const exportsDir = path.join(options.workspaceStoreDir, 'exports');
+    const res = await exportDevtoPublishBundle(cur.drafts.devto, cur.material.images, exportsDir);
+    if (res.ok && res.bundleDir) {
+      const latest = ensureProjectLoaded();
+      const prevDevto = latest.status.devto ?? createDefaultDevtoStatus();
+      const saved = saveProjectPreservingWechatReceipt({
+        ...latest,
+        status: {
+          ...latest.status,
+          devto: {
+            ...prevDevto,
+            lastExportDir: res.bundleDir,
+            lastSummary: res.message
+          }
+        }
+      });
+      if (saved.ok) {
+        currentProject = saved.project;
+        broadcastToUiViews('project:updated', currentProject);
+      }
+    }
+    return res;
+  });
+
+  ipcMain.handle('devto:open-official-page', async () => {
+    await shell.openExternal(DEVTO_HOME_URL);
+    return true;
+  });
+
   ipcMain.handle('util:open-external', async (_event, rawUrl: string) => {
     if (typeof rawUrl !== 'string') return false;
     try {
@@ -3244,6 +3450,7 @@ function registerIpcHandlers(
           { label: '切换「哔哩哔哩」视频卡片', click: () => sendMenuCommand('toggle-platform-bilibili') },
           { label: '切换「视频号」视频卡片', click: () => sendMenuCommand('toggle-platform-wechat-channels') },
           { label: '切换「公众号」图文卡片', click: () => sendMenuCommand('toggle-platform-wechat-mp') },
+          { label: '切换「DEV」图文卡片', click: () => sendMenuCommand('toggle-platform-devto') },
           { type: 'separator' },
           {
             label: '浅色主题',
@@ -3709,6 +3916,11 @@ app.whenReady().then(async () => {
     cipher: safeStorage ? createSafeStorageCipher(safeStorage) : null,
     fetchImpl: (url, init) => modelSession.fetch(url, init)
   });
+  const devtoService = createDevtoService({
+    storageDir: options.workspaceStoreDir,
+    cipher: safeStorage ? createSafeStorageCipher(safeStorage) : null,
+    fetchImpl: (url, init) => modelSession.fetch(url, init)
+  });
   creatorOrchestrator.setExecutor((input) =>
     modelHost.executePlatform({
       ...input,
@@ -3732,7 +3944,7 @@ app.whenReady().then(async () => {
       return { availableImageIds: input.availableImageIds, selectedImageIds, images };
     })
   );
-  registerIpcHandlers(modelHost, youtubeService, wechatBridge);
+  registerIpcHandlers(modelHost, youtubeService, wechatBridge, devtoService);
   createMainWindow();
 });
 

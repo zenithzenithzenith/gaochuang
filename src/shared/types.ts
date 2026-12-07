@@ -11,7 +11,8 @@ import type {
   ProjectDocumentV2,
   ProjectDocumentV3,
   ProjectDocumentV4,
-  ProjectDocumentV5
+  ProjectDocumentV5,
+  ProjectDocumentV6
 } from './creator-contract';
 import type {
   CreatorPanelStatePayload,
@@ -41,10 +42,19 @@ import type {
   WechatMpSaveDraftRequest,
   WechatMpSaveDraftResponse
 } from './wechat-mp';
+import type {
+  DevtoAuthStatusView,
+  DevtoConfigInput,
+  DevtoDeliveryStatus,
+  DevtoExportBundleResult,
+  DevtoSaveDraftRequest,
+  DevtoSaveDraftResponse
+} from './devto';
 
 export * from './creator-contract';
 export * from './video-adapters';
 export * from './wechat-mp';
+export * from './devto';
 
 import type { ConnectionInput, ConnectionTestSummary, ModelDiscoveryResult, ModelMode, ModelSettingsView } from './model-types';
 
@@ -93,6 +103,7 @@ export type AppMenuCommand =
   | 'toggle-platform-bilibili'
   | 'toggle-platform-wechat-mp'
   | 'toggle-platform-wechat-channels'
+  | 'toggle-platform-devto'
   | 'theme-light'
   | 'theme-dark';
 
@@ -124,6 +135,10 @@ export interface PlatformDraft {
   videoAssetId?: string | null;
   /** 视频平台可选封面素材 ID（对应 ImageAsset.id），每平台独立保存 */
   coverAssetId?: string | null;
+  /** 图文平台可选原文链接（如 DEV Community 的 canonical_url，须为公开 https:// 地址） */
+  canonicalUrl?: string | null;
+  /** 图文平台可选公开封面图链接（如 DEV Community 的 main_image，须为公开 https:// 地址） */
+  coverImageUrl?: string | null;
   updatedAt: string | null;
   generatedBy: 'manual' | 'structured-local' | 'llm';
   modelLabel: string;
@@ -163,6 +178,7 @@ export interface DeliveryStageStatus {
   'wechat-channels'?: WebVideoPlatformStatus;
   youtube?: YouTubeDeliveryStatus;
   wechatMp?: WechatMpDeliveryStatus;
+  devto?: DevtoDeliveryStatus;
 }
 
 export interface ProjectDocumentV1 {
@@ -177,8 +193,8 @@ export interface ProjectDocumentV1 {
   status: DeliveryStageStatus;
 }
 
-export type ProjectDocument = ProjectDocumentV5;
-export type { ProjectDocumentV2, ProjectDocumentV3, ProjectDocumentV4, ProjectDocumentV5 };
+export type ProjectDocument = ProjectDocumentV6;
+export type { ProjectDocumentV2, ProjectDocumentV3, ProjectDocumentV4, ProjectDocumentV5, ProjectDocumentV6 };
 
 export interface AgentSettings {
   mode: 'auto' | 'llm' | 'structured-local';
@@ -440,6 +456,17 @@ export interface GaoChuangApi {
   wechatMpGetDraft: (mediaId: string) => Promise<WechatMpGetDraftResponse>;
   openWechatMpOfficialPage: () => Promise<boolean>;
 
+  // DEV Community (Forem API v1, unpublished draft only)
+  getDevtoAuthStatus: () => Promise<DevtoAuthStatusView>;
+  saveDevtoConfig: (
+    input: DevtoConfigInput
+  ) => Promise<{ ok: boolean; status: DevtoAuthStatusView; error?: string }>;
+  disconnectDevto: () => Promise<{ ok: boolean; status: DevtoAuthStatusView }>;
+  devtoSaveDraft: (req: DevtoSaveDraftRequest) => Promise<DevtoSaveDraftResponse>;
+  devtoVerifyDraft: () => Promise<DevtoSaveDraftResponse>;
+  devtoExportBundle: () => Promise<DevtoExportBundleResult>;
+  openDevtoOfficialPage: () => Promise<boolean>;
+
   // Utilities, Native Menu & Recording
   popupAppMenu: (menuId: TitleMenuId, x: number, y: number, isRecording?: boolean) => void;
   setTheme: (theme: ThemeMode) => Promise<{ theme: ThemeMode }>;
@@ -471,5 +498,6 @@ export interface GaoChuangApi {
   onOpenPlatformReview: (cb: (platformId: PlatformId) => void) => () => void;
   onYouTubeAuthChanged: (cb: (status: YouTubeAuthStatus) => void) => () => void;
   onWechatMpAuthChanged: (cb: (status: WechatMpAuthStatusView) => void) => () => void;
+  onDevtoAuthChanged: (cb: (status: DevtoAuthStatusView) => void) => () => void;
   onPlatformCardToggleRequested: (cb: (payload: { platform: PlatformId; open: boolean }) => void) => () => void;
 }

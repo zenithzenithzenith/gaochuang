@@ -127,6 +127,21 @@ export const DEMO_DRAFTS: Record<PlatformId, PlatformDraft> = {
     updatedAt: '2026-12-02T10:06:00.000Z',
     generatedBy: 'manual',
     modelLabel: '尚未生成'
+  },
+  devto: {
+    platform: 'devto',
+    title: 'Building a Draft-First Desktop Authoring Workbench with Electron',
+    body:
+      '## Overview\n\nWrite technical articles locally in Markdown and sync them to DEV as **unpublished drafts** (`published: false`).\n\n' +
+      '```bash\nnpm run build\nnpm test\n```\n\n' +
+      'Local images are exported in the publish bundle; public HTTPS URLs can be attached for cover and inline figures.',
+    topics: ['electron', 'typescript', 'devtools', 'programming'],
+    imageIds: [],
+    canonicalUrl: null,
+    coverImageUrl: null,
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
   }
 };
 

@@ -3,8 +3,8 @@ import type { PlatformDraft } from './types';
 export type TextPlatformId = 'xhs' | 'csdn';
 export type VideoPlatformId = 'douyin' | 'youtube' | 'kuaishou' | 'bilibili' | 'wechat-channels';
 export type WebVideoPlatformId = 'douyin' | 'kuaishou' | 'bilibili' | 'wechat-channels';
-/** 公众号作为原生图文通道，独立于内嵌 WebView，走 API + 原生预览卡。 */
-export type NativeArticlePlatformId = 'wechat-mp';
+/** 公众号与 DEV Community 作为原生图文通道，独立于内嵌 WebView，走 API + 原生预览卡。 */
+export type NativeArticlePlatformId = 'wechat-mp' | 'devto';
 
 export const DOUYIN_UPLOAD_URL = 'https://creator.douyin.com/creator-micro/content/upload';
 export const DOUYIN_HOME_URL = 'https://creator.douyin.com/creator-micro/home';
@@ -24,6 +24,7 @@ export const WECHAT_CHANNELS_DRAFTBOX_URL = 'https://channels.weixin.qq.com/plat
 
 export const YOUTUBE_STUDIO_URL = 'https://studio.youtube.com/';
 export const WECHAT_MP_HOME_URL = 'https://mp.weixin.qq.com/';
+export const DEVTO_DASHBOARD_URL = 'https://dev.to/dashboard';
 
 export const OFFICIAL_CREATOR_URLS: Record<VideoPlatformId, string> = {
   douyin: DOUYIN_UPLOAD_URL,
@@ -34,7 +35,8 @@ export const OFFICIAL_CREATOR_URLS: Record<VideoPlatformId, string> = {
 };
 
 export const NATIVE_ARTICLE_URLS: Record<NativeArticlePlatformId, string> = {
-  'wechat-mp': WECHAT_MP_HOME_URL
+  'wechat-mp': WECHAT_MP_HOME_URL,
+  devto: DEVTO_DASHBOARD_URL
 };
 
 /* ============== 1. 视频平台媒体与校验 ============== */

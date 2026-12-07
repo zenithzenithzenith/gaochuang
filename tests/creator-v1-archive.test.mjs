@@ -41,6 +41,7 @@ function withoutVolatileStatus(status) {
     bilibili: _bi,
     'wechat-channels': _wxch,
     wechatMp: _wx,
+    devto: _devto,
     ...rest
   } = status;
   return rest;
@@ -79,7 +80,7 @@ test('real v1 archive: production LocalStore keeps both manuscripts, history, st
   const store = new LocalStore(base);
   const project = store.loadProject();
 
-  assert.equal(project.version, 5);
+  assert.equal(project.version, 6);
   assert.equal(store.getMigrationMeta().migratedFromVersion, 1);
   assert.equal(project.projectName, template.projectName);
   assert.deepEqual(project.drafts.xhs, materialized.raw.drafts.xhs, '小红书手稿应逐字段原样读回');

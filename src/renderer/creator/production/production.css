@@ -32,6 +32,10 @@
   background: var(--accent-wechat-mp);
 }
 
+.creator-root .ct-dot.platform-devto {
+  background: var(--accent-devto);
+}
+
 .creator-root .ct-platform-mark.platform-douyin {
   background: var(--accent-douyin-soft);
   color: var(--accent-douyin);
@@ -60,6 +64,11 @@
 .creator-root .ct-platform-mark.platform-wechat-mp {
   background: var(--accent-wechat-mp-soft);
   color: var(--accent-wechat-mp);
+}
+
+.creator-root .ct-platform-mark.platform-devto {
+  background: var(--accent-devto-soft);
+  color: var(--accent-devto);
 }
 
 .ct-platform-quick-open {

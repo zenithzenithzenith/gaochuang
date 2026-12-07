@@ -40,6 +40,12 @@ The Douyin, Kuaishou, Bilibili, and WeChat Channels (`wechat-channels`) adapters
    - Referenced revision in upstream NOTICE: `011e10d86711c7ace3cbb01153f8915dbd018020`
    - License: Apache License 2.0 (`Easel-Apache-2.0.txt`)
 
+7. **svyatov/devto-client**
+   - Repository: https://github.com/svyatov/devto-client
+   - Audited commit: `a7e5b1e4df074bf8c4b29831361e80f4dd091d80`
+   - License: MIT (`devto-client-MIT.txt`)
+   - Usage: Referenced for Forem API v1 request headers (`api-key`, `Accept: application/vnd.forem.api-v1+json`), unpublished article listing (`/api/articles/me/unpublished`), create/update payload conventions, and response parsing in `src/main/services/devto-service.ts`.
+
 ## Platform Trademarks
 
-Douyin (抖音), Kuaishou (快手), Bilibili (哔哩哔哩), YouTube, Xiaohongshu (小红书), CSDN, WeChat Official Accounts (公众号), and WeChat Channels (微信视频号) are trademarks of their respective owners. GaoChuang is an independent desktop authoring tool and is not affiliated with or endorsed by any of these platforms.
+Douyin (抖音), Kuaishou (快手), Bilibili (哔哩哔哩), YouTube, Xiaohongshu (小红书), CSDN, WeChat Official Accounts (公众号), WeChat Channels (微信视频号), and DEV Community / Forem are trademarks of their respective owners. GaoChuang is an independent desktop authoring tool and is not affiliated with or endorsed by any of these platforms.

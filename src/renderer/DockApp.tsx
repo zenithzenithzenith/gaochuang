@@ -9,6 +9,7 @@ import {
 } from '../shared/creator-contract';
 import { syncReleaseMaterialToNotes } from '../shared/project-migration';
 import {
+  createDefaultDevtoStatus,
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus,
   createDefaultWechatMpStatus,
@@ -54,7 +55,7 @@ const INITIAL_CREATOR_RUNTIME: CreatorRuntimeState = {
   activeRun: null,
   latestResultsByPlatform: {},
   pendingCandidatesByPlatform: {},
-  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0, bilibili: 0, 'wechat-channels': 0, 'wechat-mp': 0 },
+  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0, bilibili: 0, 'wechat-channels': 0, 'wechat-mp': 0, devto: 0 },
   readOnlyFutureVersion: false,
   migrationWarnings: []
 };
@@ -225,7 +226,7 @@ export const DockApp: React.FC = () => {
       } else if (migMeta.backupCreatedPath) {
         setMigrationBanner(migMeta.warnings[0] || `原损坏文件已备份至：${migMeta.backupCreatedPath}`);
       } else if (migMeta.migratedFromVersion !== null) {
-        setMigrationBanner(`已兼容读取旧版存档（v${migMeta.migratedFromVersion} → v5），首次保存前将自动保留原文件备份。`);
+        setMigrationBanner(`已兼容读取旧版存档（v${migMeta.migratedFromVersion} → v6），首次保存前将自动保留原文件备份。`);
       }
       if (loadedProject.drafts.xhs.title || loadedProject.drafts.csdn.title) {
         setActiveTool('note');
@@ -673,7 +674,7 @@ export const DockApp: React.FC = () => {
 
   const handleSavePlatformDraft = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur || busyAction || platform === 'youtube') return;
+    if (!cur || busyAction || platform === 'youtube' || platform === 'devto' || platform === 'wechat-mp') return;
     setActivePlatform(platform);
     setBusyAction(`save-${platform}`);
     try {
@@ -758,6 +759,14 @@ export const DockApp: React.FC = () => {
       void window.gaoChuangApi.openExternalUrl(YOUTUBE_STUDIO_URL);
       return;
     }
+    if (platform === 'devto') {
+      void window.gaoChuangApi.openDevtoOfficialPage();
+      return;
+    }
+    if (platform === 'wechat-mp') {
+      void window.gaoChuangApi.openWechatMpOfficialPage();
+      return;
+    }
     const url =
       platform === 'xhs'
         ? 'https://creator.xiaohongshu.com/new/note-manager'
@@ -784,7 +793,7 @@ export const DockApp: React.FC = () => {
 
   const handleVerifyReopened = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur || busyAction || platform === 'youtube') return;
+    if (!cur || busyAction || platform === 'youtube' || platform === 'devto' || platform === 'wechat-mp') return;
     setActivePlatform(platform);
     setBusyAction(`verify-${platform}`);
     try {
@@ -976,6 +985,7 @@ export const DockApp: React.FC = () => {
         : null;
     const ytStatus = isYouTube ? project.status.youtube ?? createDefaultYouTubeStatus() : null;
     const wechatMpStatus = id === 'wechat-mp' ? project.status.wechatMp ?? createDefaultWechatMpStatus() : null;
+    const devtoStatus = id === 'devto' ? project.status.devto ?? createDefaultDevtoStatus() : null;
 
     const verifyState: EditorPlatformActions['verifyState'] =
       id === 'csdn' && project.status.csdnDraftSavedAt
@@ -1078,6 +1088,20 @@ export const DockApp: React.FC = () => {
         deliveryStageLabel = '已配置 · 待存草稿';
         deliveryStageTone = 'muted';
       }
+    } else if (devtoStatus) {
+      if (devtoStatus.stage === 'saved_verified') {
+        deliveryStageLabel = '已核对（未发布）';
+        deliveryStageTone = 'ok';
+      } else if (devtoStatus.stage === 'saved_pending_verify' || devtoStatus.stage === 'save_requested') {
+        deliveryStageLabel = '已存草稿 · 待核对';
+        deliveryStageTone = 'warn';
+      } else if (devtoStatus.stage === 'failed') {
+        deliveryStageLabel = '保存失败';
+        deliveryStageTone = 'err';
+      } else if (devtoStatus.stage === 'configured') {
+        deliveryStageLabel = '已配置 · 待存草稿';
+        deliveryStageTone = 'muted';
+      }
     }
 
     const draftSupported =
@@ -1103,6 +1127,10 @@ export const DockApp: React.FC = () => {
         }
         if (id === 'wechat-mp') {
           void window.gaoChuangApi.openWechatMpOfficialPage();
+          return;
+        }
+        if (id === 'devto') {
+          void window.gaoChuangApi.openDevtoOfficialPage();
           return;
         }
         window.gaoChuangApi.navigateCard(
@@ -1135,7 +1163,21 @@ export const DockApp: React.FC = () => {
             onExportPublishBundle: () => void handleExportPublishBundle(id as VideoPlatformId),
             onOpenOfficialCreatorPage: () => void handleOpenOfficialCreatorPage(id as VideoPlatformId)
           }
-        : {}),
+        : id === 'devto'
+          ? {
+              onExportPublishBundle: () => {
+                setActivePlatform('devto');
+                void window.gaoChuangApi.devtoExportBundle().then((res) =>
+                  setLastFeedback({ ok: res.ok, message: res.message, platform: 'devto' } as AdapterResult)
+                );
+              },
+              onFocusNativeCard: () => window.gaoChuangApi.focusPlatformCard('devto')
+            }
+          : id === 'wechat-mp'
+            ? {
+                onFocusNativeCard: () => window.gaoChuangApi.focusPlatformCard('wechat-mp')
+              }
+            : {}),
       ...(isYouTube
         ? {
             onStartYouTubeOAuth: () => void handleStartYouTubeOAuth(),

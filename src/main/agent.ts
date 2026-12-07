@@ -8,6 +8,7 @@ import type {
   RewriteParagraphRequest
 } from '../shared/types';
 import { extractMaterialFacts, runFactCheck } from '../shared/fact-check';
+import { normalizeDevtoTags } from '../shared/devto';
 
 const LOCAL_MODEL_LABEL = '本地结构化生成器（未连接外部大模型）';
 const LLM_TIMEOUT_MS = 45_000;
@@ -558,6 +559,92 @@ function buildLocalWechatMpDraft(
   };
 }
 
+function buildDevtoTags(content: string): string[] {
+  const candidates: string[] = [];
+  if (/typescript|\bts\b/i.test(content)) candidates.push('typescript');
+  if (/electron/i.test(content)) candidates.push('electron');
+  if (/node|npm|javascript/i.test(content)) candidates.push('javascript');
+  if (/windows/i.test(content)) candidates.push('windows');
+  if (/ai|llm|agent|model/i.test(content)) candidates.push('ai');
+  if (/web|html|css|react|vite/i.test(content)) candidates.push('webdev');
+  candidates.push('programming', 'devtools', 'productivity', 'opensource');
+  return normalizeDevtoTags(candidates);
+}
+
+function buildLocalDevtoDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const primaryVersion = parsed.versions[0] ?? '';
+  const cleanSourceTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const hasAsciiTitle = /[a-zA-Z]{3,}/.test(cleanSourceTitle);
+  const rawTitle = hasAsciiTitle
+    ? primaryVersion && !cleanSourceTitle.includes(primaryVersion)
+      ? `${cleanSourceTitle} (${primaryVersion}) — Technical Walkthrough`
+      : cleanSourceTitle
+    : primaryVersion
+      ? `Technical Release Notes (${primaryVersion}): ${cleanSourceTitle}`
+      : `Technical Walkthrough: ${cleanSourceTitle}`;
+  const title = normalizeSingleLineTitle(rawTitle, 'Technical Release Notes & Walkthrough', 160);
+
+  const sections: string[] = [];
+  sections.push(
+    primaryVersion
+      ? `In this post, we walk through the key engineering highlights, commands, and constraints behind **${cleanSourceTitle}** (${parsed.versions.join(', ')}).`
+      : `In this post, we break down the architecture, reproducible commands, and practical notes for **${cleanSourceTitle}**.`
+  );
+
+  if (instruction?.trim()) {
+    sections.push(`> Author focus: ${instruction.trim()}`);
+  }
+
+  sections.push('## Key Highlights');
+  if (parsed.highlights.length > 0) {
+    sections.push(parsed.highlights.map((h) => `- ${h}`).join('\n'));
+  } else {
+    sections.push(`- Core workflow summary and verification checklist for ${cleanSourceTitle}.`);
+  }
+
+  if (parsed.versions.length > 0) {
+    sections.push(`## Environment & Versions\n\n${parsed.versions.map((v) => `- \`${v}\``).join('\n')}`);
+  }
+
+  if (parsed.commands.length > 0) {
+    sections.push(`## Commands\n\n\`\`\`bash\n${parsed.commands.join('\n')}\n\`\`\``);
+  }
+
+  if (parsed.imageNames.length > 0) {
+    sections.push(
+      '## Figures & Local Assets\n\n' +
+        parsed.imageNames
+          .map((name, idx) => `- Figure ${idx + 1}: \`${name}\` (replace with a public HTTPS image URL before publishing, or upload from the exported publish bundle)`)
+          .join('\n')
+    );
+  }
+
+  sections.push('## Constraints & Notes');
+  if (parsed.constraints.length > 0) {
+    sections.push(parsed.constraints.map((c) => `- ${c}`).join('\n'));
+  } else {
+    sections.push('- Saved as an unpublished draft (`published: false`) on DEV; review formatting and public image links before publishing manually.');
+  }
+
+  return {
+    platform: 'devto',
+    title,
+    body: sections.join('\n\n'),
+    topics: buildDevtoTags(material.content),
+    imageIds: prevDraft?.imageIds?.length ? [...prevDraft.imageIds] : material.images.map((img) => img.id),
+    canonicalUrl: prevDraft?.canonicalUrl ?? null,
+    coverImageUrl: prevDraft?.coverImageUrl ?? null,
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
 export function generateLocalDraftForPlatform(
   platform: PlatformId,
   material: ReleaseMaterial,
@@ -582,6 +669,8 @@ export function generateLocalDraftForPlatform(
       return buildLocalWechatChannelsDraft(material, parsed, instruction, prevDraft);
     case 'wechat-mp':
       return buildLocalWechatMpDraft(material, parsed, instruction);
+    case 'devto':
+      return buildLocalDevtoDraft(material, parsed, instruction, prevDraft);
   }
 }
 

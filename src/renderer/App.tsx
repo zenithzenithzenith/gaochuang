@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BILIBILI_UPLOAD_URL,
+  DEVTO_HOME_URL,
   DOUYIN_UPLOAD_URL,
   KUAISHOU_UPLOAD_URL,
   PLATFORM_DISPLAY_NAMES,
@@ -9,6 +10,7 @@ import {
   YOUTUBE_STUDIO_URL,
   type AppMenuCommand,
   type BootstrapInfo,
+  type DevtoAuthStatusView,
   type PlatformId,
   type PlatformPageStatus,
   type ProjectDocument,
@@ -36,6 +38,7 @@ export const App: React.FC = () => {
   const [project, setProject] = useState<ProjectDocument | null>(null);
   const [youtubeAuth, setYoutubeAuth] = useState<YouTubeAuthStatus | null>(null);
   const [wechatMpAuth, setWechatMpAuth] = useState<WechatMpAuthStatusView | null>(null);
+  const [devtoAuth, setDevtoAuth] = useState<DevtoAuthStatusView | null>(null);
   const [activeMenuIdx, setActiveMenuIdx] = useState(0);
   const [resetCameraTick, setResetCameraTick] = useState(0);
   const [pageStatuses, setPageStatuses] = useState<Record<PlatformId, PlatformPageStatus>>({
@@ -84,6 +87,12 @@ export const App: React.FC = () => {
     'wechat-mp': {
       platform: 'wechat-mp',
       url: WECHAT_MP_HOME_URL,
+      state: 'login_required',
+      zoomFactor: 1
+    },
+    devto: {
+      platform: 'devto',
+      url: DEVTO_HOME_URL,
       state: 'login_required',
       zoomFactor: 1
     }
@@ -194,11 +203,12 @@ export const App: React.FC = () => {
     let active = true;
 
     async function init() {
-      const [info, proj, ytAuth, wxAuth] = await Promise.all([
+      const [info, proj, ytAuth, wxAuth, dtAuth] = await Promise.all([
         window.gaoChuangApi.getBootstrapInfo(),
         window.gaoChuangApi.loadProject(),
         window.gaoChuangApi.getYouTubeAuthStatus(),
-        window.gaoChuangApi.getWechatMpAuthStatus()
+        window.gaoChuangApi.getWechatMpAuthStatus(),
+        window.gaoChuangApi.getDevtoAuthStatus()
       ]);
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
@@ -206,6 +216,11 @@ export const App: React.FC = () => {
       setProject(proj);
       setYoutubeAuth(ytAuth);
       setWechatMpAuth(wxAuth);
+      setDevtoAuth(dtAuth);
+      setPageStatuses((prev) => ({
+        ...prev,
+        devto: { ...prev.devto, state: dtAuth.authorized ? 'editor_ready' : 'login_required' }
+      }));
       requestAnimationFrame(() => {
         window.gaoChuangApi.notifyUiFirstFrame();
       });
@@ -235,6 +250,17 @@ export const App: React.FC = () => {
         'wechat-mp': {
           ...prev['wechat-mp'],
           state: st.authorized ? 'editor_ready' : st.configured ? 'login_required' : 'login_required'
+        }
+      }));
+    });
+
+    const offDevtoAuth = window.gaoChuangApi.onDevtoAuthChanged((st) => {
+      setDevtoAuth(st);
+      setPageStatuses((prev) => ({
+        ...prev,
+        devto: {
+          ...prev.devto,
+          state: st.authorized ? 'editor_ready' : 'login_required'
         }
       }));
     });
@@ -322,6 +348,7 @@ export const App: React.FC = () => {
       offProject();
       offYoutubeAuth();
       offWechatMpAuth();
+      offDevtoAuth();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -407,6 +434,7 @@ export const App: React.FC = () => {
           project={project}
           youtubeAuth={youtubeAuth}
           wechatMpAuth={wechatMpAuth}
+          devtoAuth={devtoAuth}
           pageStatuses={pageStatuses}
           notes={project?.notes ?? []}
           images={project?.material.images ?? []}
