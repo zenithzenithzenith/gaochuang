@@ -1,39 +1,47 @@
 {
-  "generatedAt": "2026-12-07T03:03:21.507Z",
+  "generatedAt": "2026-12-07T03:44:54.249Z",
   "branch": "ai/antigravity-wechat-channels",
-  "head": "d83dc11e6d3a4cd849436a35a57dedef20058032",
-  "packageHash": "bc4c06f7b10c913adb448e7df2132b458d36824a856cc158be8f03ae3a56f4e5",
+  "head": "3bed3db647f5bd00d7697d97c63b7df9f144ac71",
+  "packageHash": "017142e0b36708fe4e0eaec22ca5f1988c128c837d94c32829f84acf66657775",
   "simulation": {
-    "command": "node --test tests/round2-regression.test.mjs tests/bilibili-adapter.test.mjs tests/wechat-draft-bridge.test.mjs tests/wechat-draft-bridge-config.test.mjs tests/wechat-mp-receipt.test.mjs",
+    "command": "node --test tests/round2-regression.test.mjs tests/video-migration-and-drafts.test.mjs tests/bilibili-adapter.test.mjs tests/wechat-channels-adapter.test.mjs tests/wechat-draft-bridge.test.mjs tests/wechat-draft-bridge-config.test.mjs tests/wechat-mp-receipt.test.mjs",
     "exitCode": 0,
-    "tests": 44,
-    "pass": 44,
+    "tests": 61,
+    "pass": 61,
     "fail": 0,
     "cancelled": 0,
     "skipped": 0,
     "failedTests": [],
     "files": [
       "tests/round2-regression.test.mjs",
+      "tests/video-migration-and-drafts.test.mjs",
       "tests/bilibili-adapter.test.mjs",
+      "tests/wechat-channels-adapter.test.mjs",
       "tests/wechat-draft-bridge.test.mjs",
       "tests/wechat-draft-bridge-config.test.mjs",
       "tests/wechat-mp-receipt.test.mjs"
     ],
-    "outputTail": "# 2026-12-07T03:03:22.153Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:03:22.153Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":3}\n# 2026-12-07T03:03:22.156Z info cover.upload.start {\"bytes\":70,\"mime\":\"image/png\"}\n# 2026-12-07T03:03:22.157Z info cover.upload.ok {\"thumbMediaId\":\"cover_media_2\"}\n# 2026-12-07T03:03:22.158Z info draft.update.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:03:22.159Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:03:22.159Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":3}\n# Subtest: 并行首次保存直接拦住，绝不触发第二次 draft/add\nok 43 - 并行首次保存直接拦住，绝不触发第二次 draft/add\n  ---\n  duration_ms: 18.2884\n  type: 'test'\n  ...\n# Subtest: mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\nok 44 - mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\n  ---\n  duration_ms: 0.1104\n  type: 'test'\n  ...\n1..44\n# tests 44\n# suites 0\n# pass 44\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10374.1\n\n"
+    "outputTail": "# 2026-12-07T03:44:55.008Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:44:55.008Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":4}\n# 2026-12-07T03:44:55.012Z info cover.upload.start {\"bytes\":70,\"mime\":\"image/png\"}\n# 2026-12-07T03:44:55.013Z info cover.upload.ok {\"thumbMediaId\":\"cover_media_2\"}\n# 2026-12-07T03:44:55.014Z info draft.update.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:44:55.015Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:44:55.015Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":3}\n# Subtest: 并行首次保存直接拦住，绝不触发第二次 draft/add\nok 60 - 并行首次保存直接拦住，绝不触发第二次 draft/add\n  ---\n  duration_ms: 20.3762\n  type: 'test'\n  ...\n# Subtest: mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\nok 61 - mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\n  ---\n  duration_ms: 0.1318\n  type: 'test'\n  ...\n1..61\n# tests 61\n# suites 0\n# pass 61\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10500.4502\n\n"
   },
   "windows": {
     "exe": "C:\\Users\\Zenith\\.codex\\worktrees\\gaochuang-antigravity-wechat\\gaochuang\\release\\win-unpacked\\GaoChuang.exe",
-    "dataDir": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-D6pnEC\\userdata",
-    "workspaceProject": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-D6pnEC\\workspace\\project-workspace.json",
-    "fakeWechatPort": 7435,
-    "bridgePort": 7437,
-    "bridgeUrl": "http://127.0.0.1:7437",
-    "remoteDebuggingPort": 39617,
+    "dataDir": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-23gefM\\userdata",
+    "workspaceProject": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-23gefM\\workspace\\project-workspace.json",
+    "fakeWechatPort": 3408,
+    "bridgePort": 3409,
+    "bridgeUrl": "http://127.0.0.1:3409",
+    "remoteDebuggingPort": 39605,
     "started": true,
     "uiFirstFrame": true,
-    "sevenPlatforms": {
-      "chipCount": 7,
-      "cardCount": 7,
+    "v4ToV5Migration": {
+      "diskVersion": 5,
+      "v4BackupExists": true,
+      "v4BackupExactBytes": true,
+      "legacySevenPreserved": true
+    },
+    "eightPlatforms": {
+      "chipCount": 8,
+      "cardCount": 8,
       "labels": [
         {
           "label": "小红书",
@@ -60,10 +68,29 @@
           "present": true
         },
         {
+          "label": "视频号",
+          "present": true
+        },
+        {
           "label": "公众号",
           "present": true
         }
       ]
+    },
+    "wechatChannels": {
+      "cardOpened": true,
+      "aiGeneratedTitle": "round2-demo-rele",
+      "videoAssetId": "note_round2_mp4",
+      "coverAssetId": "img_round2_cover",
+      "otherSevenUntouched": true,
+      "bundleExported": true,
+      "bundleFiles": {
+        "video": true,
+        "cover": true,
+        "caption": true,
+        "manifest": true
+      },
+      "liveOnlineDraftSave": "待实测（无真实视频号账号）"
     },
     "wechat": {
       "configured": true,
@@ -139,12 +166,17 @@
     },
     "fatalStderr": [],
     "status": "passed",
-    "startedAt": "2026-12-07T03:03:32.507Z"
+    "startedAt": "2026-12-07T03:45:05.465Z"
   },
   "realAccount": {
     "status": "not-run",
-    "reason": "当前环境没有作者本人的 B 站账号、公众号 AppID/AppSecret、固定出口 IP 白名单，也没有开放平台应用。",
+    "reason": "当前环境没有作者本人的微信视频号账号、B 站账号、公众号 AppID/AppSecret、固定出口 IP 白名单，也没有开放平台应用。",
+    "wechatChannels": {
+      "status": "not-run",
+      "note": "无真实微信视频号账号，真实在线存稿与重开核对标为待实测。"
+    },
     "requiredFromAuthor": [
+      "微信视频号：作者在独立会话卡片（persist:gaochuang-wechat-channels）扫码登录，实测发表页视频/封面/描述/短标题填入、保存草稿及从草稿箱重开同一条草稿的读回核对；登录验证、原创声明与最终发表由作者本人操作。",
       "B 站：作者扫码登录网页投稿页，确认登录态、存草稿按钮、退出后草稿箱重开路径与保留规则。",
       "B 站开放平台：完成开发者入驻、创建应用、申请 ARC_BASE、完成 OAuth；确认停在 add-by-utoken 之前。",
       "公众号：提供测试公众号 AppID/AppSecret 与固定出口 IP，并加入 API IP 白名单；确认草稿与素材权限实际开通。",

@@ -9,7 +9,8 @@ export const PLATFORM_HOME_URLS: Record<PlatformId, string> = {
   kuaishou: 'https://cp.kuaishou.com/article/publish/video',
   bilibili: 'https://member.bilibili.com/platform/upload/video/frame',
   youtube: 'https://studio.youtube.com/',
-  'wechat-mp': 'https://mp.weixin.qq.com/'
+  'wechat-mp': 'https://mp.weixin.qq.com/',
+  'wechat-channels': 'https://channels.weixin.qq.com/platform/post/create'
 };
 
 export type CardBackAction =
@@ -135,7 +136,7 @@ export function classifyWindowOpen(
     return 'external';
   }
 
-  if (platform === 'wechat-mp') {
+  if (platform === 'wechat-mp' || platform === 'wechat-channels') {
     if (WECHAT_MP_SAME_SITE_HOSTS.some((re) => re.test(host))) {
       return 'in-card';
     }

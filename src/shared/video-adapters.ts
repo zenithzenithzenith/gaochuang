@@ -1,8 +1,8 @@
 import type { PlatformDraft } from './types';
 
 export type TextPlatformId = 'xhs' | 'csdn';
-export type VideoPlatformId = 'douyin' | 'youtube' | 'kuaishou' | 'bilibili';
-export type WebVideoPlatformId = 'douyin' | 'kuaishou' | 'bilibili';
+export type VideoPlatformId = 'douyin' | 'youtube' | 'kuaishou' | 'bilibili' | 'wechat-channels';
+export type WebVideoPlatformId = 'douyin' | 'kuaishou' | 'bilibili' | 'wechat-channels';
 /** 公众号作为原生图文通道，独立于内嵌 WebView，走 API + 原生预览卡。 */
 export type NativeArticlePlatformId = 'wechat-mp';
 
@@ -18,6 +18,10 @@ export const BILIBILI_UPLOAD_URL = 'https://member.bilibili.com/platform/upload/
 export const BILIBILI_HOME_URL = 'https://member.bilibili.com/';
 export const BILIBILI_DRAFTBOX_URL = 'https://member.bilibili.com/platform/upload-manager/video';
 
+export const WECHAT_CHANNELS_UPLOAD_URL = 'https://channels.weixin.qq.com/platform/post/create';
+export const WECHAT_CHANNELS_HOME_URL = 'https://channels.weixin.qq.com/platform';
+export const WECHAT_CHANNELS_DRAFTBOX_URL = 'https://channels.weixin.qq.com/platform/post/list';
+
 export const YOUTUBE_STUDIO_URL = 'https://studio.youtube.com/';
 export const WECHAT_MP_HOME_URL = 'https://mp.weixin.qq.com/';
 
@@ -25,7 +29,8 @@ export const OFFICIAL_CREATOR_URLS: Record<VideoPlatformId, string> = {
   douyin: DOUYIN_UPLOAD_URL,
   kuaishou: KUAISHOU_UPLOAD_URL,
   youtube: YOUTUBE_STUDIO_URL,
-  bilibili: BILIBILI_UPLOAD_URL
+  bilibili: BILIBILI_UPLOAD_URL,
+  'wechat-channels': WECHAT_CHANNELS_UPLOAD_URL
 };
 
 export const NATIVE_ARTICLE_URLS: Record<NativeArticlePlatformId, string> = {
@@ -77,6 +82,15 @@ export const BILIBILI_LIMITS = {
   maxTagChars: 20
 } as const;
 
+/** 微信视频号表单参考上限（参考 social-auto-upload / video-publisher-skill MIT 实测规则）。 */
+export const WECHAT_CHANNELS_LIMITS = {
+  maxDescriptionWithTagsChars: 1000,
+  minShortTitleChars: 6,
+  maxShortTitleChars: 16,
+  maxTags: 10,
+  maxTagChars: 30
+} as const;
+
 /** 公众号草稿本地保守上限，未接入真实权限前 permissionEvidence 常亮 unverified。 */
 export const WECHAT_MP_LIMITS = {
   maxTitleChars: 64,
@@ -110,6 +124,42 @@ export function composeKuaishouCaption(title: string, body: string): string {
     return `${cleanTitle}\n${cleanBody}`;
   }
   return cleanTitle || cleanBody;
+}
+
+/** 微信视频号主编辑区为「视频描述」，按标题 + 简介合并填入，话题以 #tag 追加。 */
+export function composeWechatChannelsDescription(title: string, body: string): string {
+  const cleanTitle = (title || '').replace(/\r\n?/g, '\n').trim();
+  const cleanBody = (body || '').replace(/\r\n?/g, '\n').trim();
+  if (cleanTitle && cleanBody) {
+    return `${cleanTitle}\n${cleanBody}`;
+  }
+  return cleanTitle || cleanBody;
+}
+
+/**
+ * 推导微信视频号「短标题」（6~16 字，仅保留文字/数字及视频号允许的《》“”:+?%° 符号）。
+ * 绝不编造补字：过滤后不足 6 字时返回 null（留空不强填）。
+ */
+export function deriveWechatChannelsShortTitle(originTitle: string): string | null {
+  const allowedSpecial = new Set(['《', '》', '“', '”', ':', '+', '?', '%', '°']);
+  const chars = Array.from((originTitle || '').replace(/[\r\n]+/g, ' ').trim());
+  const filtered: string[] = [];
+  for (const ch of chars) {
+    if (/[\p{L}\p{N}]/u.test(ch) || allowedSpecial.has(ch)) {
+      filtered.push(ch);
+    } else if (ch === ',' || ch === '，' || /\s/.test(ch)) {
+      filtered.push(' ');
+    }
+  }
+  const normalized = filtered.join('').replace(/\s+/g, ' ').trim();
+  const normChars = Array.from(normalized);
+  if (normChars.length < WECHAT_CHANNELS_LIMITS.minShortTitleChars) {
+    return null;
+  }
+  if (normChars.length > WECHAT_CHANNELS_LIMITS.maxShortTitleChars) {
+    return normChars.slice(0, WECHAT_CHANNELS_LIMITS.maxShortTitleChars).join('').trim();
+  }
+  return normalized;
 }
 
 function utf8ByteLength(text: string): number {
@@ -284,6 +334,49 @@ export function validateBilibiliDraft(
   return { valid: errors.length === 0, errors, warnings };
 }
 
+export function validateWechatChannelsDraft(
+  draft: Pick<PlatformDraft, 'title' | 'body' | 'topics'>,
+  media?: Partial<VideoDraftMedia>
+): VideoDraftValidationResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const title = (draft.title ?? '').trim();
+  const body = (draft.body ?? '').trim();
+  const tags = Array.isArray(draft.topics) ? draft.topics : [];
+
+  if (!title && !body) {
+    errors.push('视频号标题或视频描述不能同时为空');
+  }
+
+  errors.push(
+    ...validateCommonTags(
+      tags,
+      WECHAT_CHANNELS_LIMITS.maxTags,
+      WECHAT_CHANNELS_LIMITS.maxTagChars,
+      '视频号'
+    )
+  );
+
+  const desc = composeWechatChannelsDescription(title, body);
+  const tagsLen = tags.reduce((acc, tag) => acc + Array.from(tag.replace(/^#+/, '').trim()).length + 2, 0);
+  const totalLen = Array.from(desc).length + (tags.length > 0 && desc ? 1 : 0) + tagsLen;
+  if (totalLen > WECHAT_CHANNELS_LIMITS.maxDescriptionWithTagsChars) {
+    errors.push(
+      `视频号描述与话题总长不能超过 ${WECHAT_CHANNELS_LIMITS.maxDescriptionWithTagsChars} 字（当前 ${totalLen} 字）`
+    );
+  }
+
+  if (media && !media.videoPath) {
+    errors.push('请先为视频号稿件绑定本地视频素材（MP4）');
+  }
+  if (media && !media.coverPath) {
+    warnings.push('未选择自定义封面，将沿用视频号默认截取封面帧。');
+  }
+  warnings.push('登录验证、原创声明与最终发表需作者在视频号官方页面亲自完成。');
+
+  return { valid: errors.length === 0, errors, warnings };
+}
+
 /* ============== 2. 只填不发点击白名单守卫 ============== */
 
 export type SafeFillClickIntent =
@@ -315,10 +408,14 @@ const FORBIDDEN_EXACT_LABELS = new Set([
   '提交',
   '发表',
   '发表作品',
+  '发表动态',
+  '定时发表',
+  '声明原创',
+  '原创声明',
   '提交审核'
 ]);
 
-const FORBIDDEN_PUBLISH_PATTERN = /(发布|发表|提交审核|一键发|立即发|\bpublish\b|\bpost\s*now\b|\bsubmit\b)/i;
+const FORBIDDEN_PUBLISH_PATTERN = /(发布|发表|提交审核|一键发|立即发|声明原创|原创声明|定时发表|\bpublish\b|\bpost\s*now\b|\bsubmit\b)/i;
 
 /**
  * Pure fill-only click gate adapted in TypeScript from douyin-fill / kuaishou-fill (MIT).
@@ -364,10 +461,19 @@ export interface WebVideoPlatformStatus {
   filledAt: string | null;
   fillSummary: string;
   filledFields: string[];
-  /** 两家的草稿按钮仅在实际页面支持时为 true */
+  /** 平台草稿按钮仅在实际页面支持时为 true */
   draftSupported: boolean;
   draftSaveRequestedAt: string | null;
   draftTextVerifiedAt: string | null;
+  /** 已知平台草稿 ID 或草稿 URL（视频号等同稿重开核对用，未取到时为 null） */
+  draftId?: string | null;
+  /** 保存草稿时的文案快照，用于重开同一条草稿时比对读回内容 */
+  savedContent?: {
+    title: string;
+    body: string;
+    topics: string[];
+    shortTitle?: string | null;
+  } | null;
   lastExportDir: string | null;
   lastError: string | null;
 }

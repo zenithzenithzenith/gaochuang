@@ -4,6 +4,7 @@ import {
   DOUYIN_UPLOAD_URL,
   KUAISHOU_UPLOAD_URL,
   PLATFORM_DISPLAY_NAMES,
+  WECHAT_CHANNELS_UPLOAD_URL,
   WECHAT_MP_HOME_URL,
   YOUTUBE_STUDIO_URL,
   type AppMenuCommand,
@@ -71,6 +72,12 @@ export const App: React.FC = () => {
     bilibili: {
       platform: 'bilibili',
       url: BILIBILI_UPLOAD_URL,
+      state: 'loading',
+      zoomFactor: 1
+    },
+    'wechat-channels': {
+      platform: 'wechat-channels',
+      url: WECHAT_CHANNELS_UPLOAD_URL,
       state: 'loading',
       zoomFactor: 1
     },
@@ -260,6 +267,8 @@ export const App: React.FC = () => {
         window.gaoChuangApi.reloadCard('kuaishou');
       } else if (cmd === 'reload-bilibili') {
         window.gaoChuangApi.reloadCard('bilibili');
+      } else if (cmd === 'reload-wechat-channels') {
+        window.gaoChuangApi.reloadCard('wechat-channels');
       } else if (cmd.startsWith('toggle-platform-')) {
         const pid = cmd.replace('toggle-platform-', '') as PlatformId;
         void window.gaoChuangApi.loadProject().then((cur) => {

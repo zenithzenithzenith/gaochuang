@@ -28,6 +28,8 @@
   --accent-kuaishou-soft: #fff7ed;
   --accent-bilibili: #fb7299;
   --accent-bilibili-soft: #fff1f6;
+  --accent-wechat-channels: #fa9d3b;
+  --accent-wechat-channels-soft: #fff7eb;
   --accent-wechat-mp: #07c160;
   --accent-wechat-mp-soft: #eafaf0;
   --status-ok: #059669;
@@ -198,6 +200,8 @@
   --accent-kuaishou-soft: rgba(234, 88, 12, 0.18);
   --accent-bilibili: #fb7299;
   --accent-bilibili-soft: rgba(251, 114, 153, 0.18);
+  --accent-wechat-channels: #fb923c;
+  --accent-wechat-channels-soft: rgba(250, 157, 59, 0.18);
   --accent-wechat-mp: #22c55e;
   --accent-wechat-mp-soft: rgba(7, 193, 96, 0.18);
   --status-ok: #34d399;
@@ -2024,6 +2028,12 @@ details.disclosure[open] > summary {
   color: #ffffff;
 }
 
+.card-logo-tile.platform-wechat-channels {
+  background: linear-gradient(145deg, #ffb347 0%, #fa9d3b 100%);
+  box-shadow: 0 10px 26px rgba(250, 157, 59, 0.34);
+  color: #ffffff;
+}
+
 .card-logo-tile.platform-wechat-mp {
   background: linear-gradient(145deg, #2aae67 0%, #07c160 100%);
   box-shadow: 0 10px 26px rgba(7, 193, 96, 0.32);
@@ -2052,6 +2062,10 @@ details.disclosure[open] > summary {
 
 [data-theme="dark"] .card-logo-tile.platform-bilibili {
   box-shadow: 0 12px 30px rgba(251, 114, 153, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="dark"] .card-logo-tile.platform-wechat-channels {
+  box-shadow: 0 12px 30px rgba(250, 157, 59, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
 }
 
 [data-theme="dark"] .card-logo-tile.platform-wechat-mp {
@@ -3011,6 +3025,7 @@ details.disclosure[open] > summary {
 .ws-platform-dot.platform-youtube { background: var(--accent-youtube); }
 .ws-platform-dot.platform-kuaishou { background: var(--accent-kuaishou); }
 .ws-platform-dot.platform-bilibili { background: var(--accent-bilibili); }
+.ws-platform-dot.platform-wechat-channels { background: var(--accent-wechat-channels); }
 .ws-platform-dot.platform-wechat-mp { background: var(--accent-wechat-mp); }
 
 .ws-platform-chip-close {

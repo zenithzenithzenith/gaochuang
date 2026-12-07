@@ -34,13 +34,15 @@ const REPORT_PATH = path.resolve(
   jsonIndex >= 0 && args[jsonIndex + 1] ? args[jsonIndex + 1] : 'docs/round2-acceptance-results.json'
 );
 
-const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-mp'];
-const PLATFORM_LABELS = ['小红书', 'CSDN', '抖音', 'YouTube', '快手', '哔哩哔哩', '公众号'];
+const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'wechat-mp'];
+const LEGACY_V4_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-mp'];
+const PLATFORM_LABELS = ['小红书', 'CSDN', '抖音', 'YouTube', '快手', '哔哩哔哩', '视频号', '公众号'];
 const BRIDGE_TOKEN = 'round2-bridge-token-123456';
 const PACKAGED_EXE = path.join(PROJECT_ROOT, 'release', 'win-unpacked', 'GaoChuang.exe');
 
 const { ProjectDiskStore } = await import('../dist-electron/main/project-disk-store.js');
 const { createDefaultProjectV3 } = await import('../dist-electron/shared/project-migration.js');
+const { exportVideoPublishBundle } = await import('../dist-electron/main/adapters/video-export.js');
 const { startFakeWechatApi } = await import('./fixtures/wechat/fake-wechat-api.mjs');
 
 function nowIso() {
@@ -113,6 +115,7 @@ function seedMedia(root) {
 
 function seedProject(root, media) {
   const workspaceDir = path.join(root, 'workspace');
+  fs.mkdirSync(workspaceDir, { recursive: true });
   const store = new ProjectDiskStore(workspaceDir);
   const initial = createDefaultProjectV3(store.projectFilePath);
   const videoNote = {
@@ -139,18 +142,20 @@ function seedProject(root, media) {
     path: media.bodyPath,
     sizeBytes: media.bodySizeBytes
   };
-  const project = {
-    ...initial,
-    projectName: 'round2 Windows 七平台实窗工作区',
+  // 写入真实 v4 七平台原档，验证打包版 GaoChuang.exe 启动时自动 v4→v5 迁移、
+  // 首次写盘保留 .v4.bak 原档备份，并逐字节保留既有七个平台稿件。
+  const legacyV4Project = {
+    version: 4,
+    projectName: 'round2 Windows 七平台→八平台实窗工作区',
     material: {
-      title: '稿窗七平台 Windows 实窗回归',
+      title: '稿窗八平台 Windows 实窗回归',
       sourcePath: null,
-      content: '# Windows 实窗回归\n\n仅使用本地素材与模拟响应，不访问真实平台。版本 v0.1.0，命令 npm test。',
+      content: '# Windows 实窗回归\n\n仅使用本地素材与模拟响应，不访问真实平台。版本 v0.1.0，命令 npm test。限制：视频号登录验证、原创声明与最终发表由作者操作。',
       importedAt: '2026-12-07 09:00:00',
       images: [cover, bodyImage]
     },
     notes: [videoNote],
-    openPlatforms: [...ALL_PLATFORMS],
+    openPlatforms: [...LEGACY_V4_PLATFORMS],
     drafts: {
       xhs: { ...initial.drafts.xhs, title: '实窗小红书稿', body: '实窗小红书正文' },
       csdn: { ...initial.drafts.csdn, title: '实窗 CSDN 稿', body: '## 实窗 CSDN 正文' },
@@ -190,8 +195,10 @@ function seedProject(root, media) {
         coverAssetId: cover.id
       }
     },
+    revisions: [],
     status: {
       ...initial.status,
+      localSavedAt: '2026-12-07 09:00:00',
       douyin: {
         stage: 'draft_save_requested',
         filledAt: '2026-12-07 09:01:00',
@@ -223,15 +230,23 @@ function seedProject(root, media) {
       }
     }
   };
-  const saved = store.saveProject(project, 'round2 Windows 实窗初始存档', 'all');
-  if (!saved.ok) throw new Error(`seed project save failed: ${saved.error || 'unknown'}`);
-  return { workspaceDir, projectFilePath: store.projectFilePath };
+  delete legacyV4Project.status['wechat-channels'];
+  const v4Raw = JSON.stringify(legacyV4Project, null, 2);
+  fs.writeFileSync(store.projectFilePath, v4Raw, 'utf8');
+  return {
+    workspaceDir,
+    projectFilePath: store.projectFilePath,
+    v4Raw,
+    legacyV4Drafts: legacyV4Project.drafts
+  };
 }
 
 async function runSimulation() {
   const files = [
     'tests/round2-regression.test.mjs',
+    'tests/video-migration-and-drafts.test.mjs',
     'tests/bilibili-adapter.test.mjs',
+    'tests/wechat-channels-adapter.test.mjs',
     'tests/wechat-draft-bridge.test.mjs',
     'tests/wechat-draft-bridge-config.test.mjs',
     'tests/wechat-mp-receipt.test.mjs'
@@ -496,7 +511,9 @@ async function runWindows() {
     remoteDebuggingPort: port,
     started: false,
     uiFirstFrame: false,
-    sevenPlatforms: null,
+    v4ToV5Migration: null,
+    eightPlatforms: null,
+    wechatChannels: null,
     wechat: {
       configured: false,
       firstSave: null,
@@ -517,18 +534,120 @@ async function runWindows() {
     result.started = true;
     const cdp = await connectCdp(ui.webSocketDebuggerUrl);
     try {
+      const initialProbe = await poll(async () => {
+        const p = await cdp.evaluate(UI_PROBE);
+        return p?.wxFound && p?.chipCount === 8 && p?.cardCount === 7 ? p : null;
+      }, 30000, 'initial seven legacy cards + 8 platform chips + WeChat card');
+      result.uiFirstFrame = true;
+
+      // 打开第 8 张卡片（微信视频号），同时触发首次 v5 落盘并生成 .v4.bak 原档备份
+      const openWxCh = await cdp.evaluate(`window.gaoChuangApi.setPlatformCardOpen('wechat-channels', true)`);
+      if (!openWxCh?.ok) throw new Error(`open wechat-channels card failed: ${JSON.stringify(openWxCh)}`);
       const probe = await poll(async () => {
         const p = await cdp.evaluate(UI_PROBE);
-        return p?.wxFound && p?.chipCount === 7 && p?.cardCount === 7 ? p : null;
-      }, 30000, 'seven platform cards + WeChat card');
-      result.uiFirstFrame = true;
-      result.sevenPlatforms = {
+        return p?.wxFound && p?.chipCount === 8 && p?.cardCount === 8 ? p : null;
+      }, 20000, 'all eight platform cards including wechat-channels');
+
+      const v4BakPath = path.join(seeded.workspaceDir, 'project-workspace.v4.bak');
+      const v5DiskAfterOpen = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      const v4BakMatches = fs.existsSync(v4BakPath) && fs.readFileSync(v4BakPath, 'utf8') === seeded.v4Raw;
+      const preservedSeven = LEGACY_V4_PLATFORMS.every(
+        (pid) => v5DiskAfterOpen.drafts?.[pid]?.title === seeded.legacyV4Drafts[pid].title
+      );
+      result.v4ToV5Migration = {
+        diskVersion: v5DiskAfterOpen.version,
+        v4BackupExists: fs.existsSync(v4BakPath),
+        v4BackupExactBytes: v4BakMatches,
+        legacySevenPreserved: preservedSeven
+      };
+      if (v5DiskAfterOpen.version !== 5) throw new Error(`expected v5 archive on disk, got ${v5DiskAfterOpen.version}`);
+      if (!v4BakMatches) throw new Error('.v4.bak missing or does not match original v4 archive bytes');
+      if (!preservedSeven) throw new Error('v4 -> v5 migration failed to preserve all 7 legacy platforms');
+
+      result.eightPlatforms = {
         chipCount: probe.chipCount,
         cardCount: probe.cardCount,
         labels: PLATFORM_LABELS.map((label) => ({
           label,
           present: probe.chips.some((text) => text.includes(label)) || probe.cards.some((text) => text.includes(label))
         }))
+      };
+      if (result.eightPlatforms.labels.some((item) => !item.present)) {
+        throw new Error(`missing platform labels in live window: ${JSON.stringify(result.eightPlatforms.labels)}`);
+      }
+
+      // 验证视频号独立 WebContentsView、视频+封面绑定、单平台 AI 生成及发布包导出
+      const beforeWxChOthers = Object.fromEntries(
+        LEGACY_V4_PLATFORMS.map((pid) => [pid, JSON.stringify(v5DiskAfterOpen.drafts[pid])])
+      );
+      v5DiskAfterOpen.drafts['wechat-channels'] = {
+        ...v5DiskAfterOpen.drafts['wechat-channels'],
+        videoAssetId: 'note_round2_mp4',
+        coverAssetId: 'img_round2_cover'
+      };
+      const bindSaved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(v5DiskAfterOpen)})`);
+      if (!bindSaved?.ok) throw new Error(`save wechat-channels binding failed: ${JSON.stringify(bindSaved)}`);
+
+      await poll(async () => {
+        const rt = await cdp.evaluate(`window.gaoChuangApi.getCreatorRuntimeState()`);
+        return rt?.openPlatforms?.some((p) => p.platform === 'wechat-channels') ? rt : null;
+      }, 10000, 'wechat-channels registered in creator runtime openPlatforms');
+
+      const runWxCh = await cdp.evaluate(
+        `window.gaoChuangApi.runCreator(${JSON.stringify({
+          instruction: '生成微信视频号口语简介与短标题',
+          materialIds: ['note_round2_mp4'],
+          platformIds: ['wechat-channels']
+        })})`
+      );
+      if (!runWxCh?.accepted) throw new Error(`wechat-channels AI run rejected: ${JSON.stringify(runWxCh)}`);
+
+      const diskAfterWxChAi = await poll(async () => {
+        const d = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+        return d.drafts?.['wechat-channels']?.title ? d : null;
+      }, 15000, 'wechat-channels AI draft persisted');
+
+      const otherSevenUntouched = LEGACY_V4_PLATFORMS.every(
+        (pid) => JSON.stringify(diskAfterWxChAi.drafts[pid]) === beforeWxChOthers[pid]
+      );
+      if (!otherSevenUntouched) {
+        throw new Error('wechat-channels AI generation modified one of the other 7 platforms');
+      }
+      const wxChDraft = diskAfterWxChAi.drafts['wechat-channels'];
+      if (wxChDraft.videoAssetId !== 'note_round2_mp4' || wxChDraft.coverAssetId !== 'img_round2_cover') {
+        throw new Error(`wechat-channels media binding lost after AI generation: ${JSON.stringify(wxChDraft)}`);
+      }
+
+      const wxChBundle = await exportVideoPublishBundle(
+        'wechat-channels',
+        wxChDraft,
+        {
+          videoAssetId: 'note_round2_mp4',
+          videoPath: media.videoPath,
+          videoName: 'round2-demo-release.mp4',
+          coverAssetId: 'img_round2_cover',
+          coverPath: media.coverPath,
+          coverName: 'round2-cover.png'
+        },
+        path.join(seeded.workspaceDir, 'exports')
+      );
+      if (!wxChBundle.ok || !wxChBundle.videoFilePath || !wxChBundle.coverFilePath) {
+        throw new Error(`wechat-channels bundle export failed: ${JSON.stringify(wxChBundle)}`);
+      }
+      result.wechatChannels = {
+        cardOpened: true,
+        aiGeneratedTitle: wxChDraft.title,
+        videoAssetId: wxChDraft.videoAssetId,
+        coverAssetId: wxChDraft.coverAssetId,
+        otherSevenUntouched,
+        bundleExported: true,
+        bundleFiles: {
+          video: fs.existsSync(wxChBundle.videoFilePath),
+          cover: fs.existsSync(wxChBundle.coverFilePath),
+          caption: fs.existsSync(wxChBundle.captionFilePath),
+          manifest: fs.existsSync(wxChBundle.manifestFilePath)
+        },
+        liveOnlineDraftSave: '待实测（无真实视频号账号）'
       };
 
       const configOpen = await cdp.evaluate(OPEN_WECHAT_CONFIG);
@@ -908,8 +1027,13 @@ async function runWindows() {
 function realAccountStatus() {
   return {
     status: 'not-run',
-    reason: '当前环境没有作者本人的 B 站账号、公众号 AppID/AppSecret、固定出口 IP 白名单，也没有开放平台应用。',
+    reason: '当前环境没有作者本人的微信视频号账号、B 站账号、公众号 AppID/AppSecret、固定出口 IP 白名单，也没有开放平台应用。',
+    wechatChannels: {
+      status: 'not-run',
+      note: '无真实微信视频号账号，真实在线存稿与重开核对标为待实测。'
+    },
     requiredFromAuthor: [
+      '微信视频号：作者在独立会话卡片（persist:gaochuang-wechat-channels）扫码登录，实测发表页视频/封面/描述/短标题填入、保存草稿及从草稿箱重开同一条草稿的读回核对；登录验证、原创声明与最终发表由作者本人操作。',
       'B 站：作者扫码登录网页投稿页，确认登录态、存草稿按钮、退出后草稿箱重开路径与保留规则。',
       'B 站开放平台：完成开发者入驻、创建应用、申请 ARC_BASE、完成 OAuth；确认停在 add-by-utoken 之前。',
       '公众号：提供测试公众号 AppID/AppSecret 与固定出口 IP，并加入 API IP 白名单；确认草稿与素材权限实际开通。',

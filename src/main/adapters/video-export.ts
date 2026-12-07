@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   composeKuaishouCaption,
+  composeWechatChannelsDescription,
+  deriveWechatChannelsShortTitle,
   OFFICIAL_CREATOR_URLS,
   PLATFORM_DISPLAY_NAMES,
   type PlatformDraft,
@@ -50,6 +52,18 @@ function buildUtf8CaptionText(
     lines.push('');
   }
 
+  if (platform === 'wechat-channels') {
+    const merged = composeWechatChannelsDescription(draft.title, draft.body);
+    const fullCaption = tagLine ? `${merged}\n${tagLine}`.trim() : merged;
+    const shortTitleCandidate = deriveWechatChannelsShortTitle(draft.title);
+    lines.push('=== 微信视频号描述文案（可直接整段粘贴至视频号「视频描述」框） ===');
+    lines.push(fullCaption);
+    lines.push('');
+    lines.push('=== 短标题候选（6-16 字，选填） ===');
+    lines.push(shortTitleCandidate || '（当前标题不足 6 字，留空不强行补字）');
+    lines.push('');
+  }
+
   lines.push('=== 标题 ===');
   lines.push(draft.title || '');
   lines.push('');
@@ -63,6 +77,12 @@ function buildUtf8CaptionText(
     lines.push('=== B 站人工确认清单 ===');
     lines.push('分区、原创/转载声明、最终投稿需作者在 B 站官方页面亲自完成，稿窗仅填表不发布。');
     lines.push('B 站选择器证据仍为 simulated（未取得登录后真实页面证据），如需自动填表请先人工实测。');
+    lines.push('');
+  }
+  if (platform === 'wechat-channels') {
+    lines.push('=== 微信视频号人工确认清单 ===');
+    lines.push('登录验证（扫码/实名验证）、原创声明与最终发表需由作者本人在微信视频号官方页面亲自完成。');
+    lines.push('如需草稿核对，请点击「保存草稿」后从视频号草稿箱重新打开同一条草稿再执行读回核对。');
     lines.push('');
   }
   if (platform === 'youtube') {
@@ -131,6 +151,13 @@ export async function exportVideoPublishBundle(
       title: draft.title || '',
       description: draft.body || '',
       ...(platform === 'kuaishou' ? { mergedCaption: composeKuaishouCaption(draft.title, draft.body) } : {}),
+      ...(platform === 'wechat-channels'
+        ? {
+            wechatDescription: composeWechatChannelsDescription(draft.title, draft.body),
+            shortTitleCandidate: deriveWechatChannelsShortTitle(draft.title),
+            authorManualFields: ['登录验证', '原创声明', '最终发布']
+          }
+        : {}),
       tags: Array.isArray(draft.topics) ? draft.topics : [],
       videoFile: exportedVideoName,
       coverFile: exportedCoverName,

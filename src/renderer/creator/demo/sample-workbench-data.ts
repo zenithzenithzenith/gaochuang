@@ -102,6 +102,18 @@ export const DEMO_DRAFTS: Record<PlatformId, PlatformDraft> = {
     generatedBy: 'manual',
     modelLabel: '尚未生成'
   },
+  'wechat-channels': {
+    platform: 'wechat-channels',
+    title: '稿窗视频号创作演示',
+    body: '共用本地 MP4 与封面，通过独立视频号会话填入编辑页或存为平台草稿；登录验证、原创声明与发表始终留给作者本人。',
+    topics: ['视频创作', '效率工具', '独立开发'],
+    imageIds: [],
+    videoAssetId: null,
+    coverAssetId: null,
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
+  },
   'wechat-mp': {
     platform: 'wechat-mp',
     title: '稿窗图文同步到公众号草稿箱（演示）',

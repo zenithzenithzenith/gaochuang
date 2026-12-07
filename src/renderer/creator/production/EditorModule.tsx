@@ -3,12 +3,15 @@ import type { CSSProperties } from 'react';
 import { isVideoPlatformId } from '../../../shared/creator-contract';
 import {
   composeKuaishouCaption,
+  composeWechatChannelsDescription,
   BILIBILI_LIMITS,
   DOUYIN_LIMITS,
   KUAISHOU_LIMITS,
+  WECHAT_CHANNELS_LIMITS,
   validateBilibiliDraft,
   validateDouyinDraft,
   validateKuaishouDraft,
+  validateWechatChannelsDraft,
   validateYouTubeDraft,
   YOUTUBE_LIMITS
 } from '../../../shared/video-adapters';
@@ -139,7 +142,11 @@ const PlatformEditCard = ({
   const [topicInput, setTopicInput] = useState('');
   const isVideoPlatform = isVideoPlatformId(platform.platform);
   const isYouTube = platform.platform === 'youtube';
-  const isWebVideo = platform.platform === 'douyin' || platform.platform === 'kuaishou' || platform.platform === 'bilibili';
+  const isWebVideo =
+    platform.platform === 'douyin' ||
+    platform.platform === 'kuaishou' ||
+    platform.platform === 'bilibili' ||
+    platform.platform === 'wechat-channels';
   const selectedVideoNote = draft.videoAssetId
     ? videoNotes.find((n) => n.id === draft.videoAssetId) ?? null
     : null;
@@ -167,13 +174,19 @@ const PlatformEditCard = ({
         ? validateKuaishouDraft(draft, videoMedia)
         : platform.platform === 'bilibili'
           ? validateBilibiliDraft(draft, videoMedia)
-          : platform.platform === 'youtube'
-            ? validateYouTubeDraft(draft, videoMedia)
-            : null;
+          : platform.platform === 'wechat-channels'
+            ? validateWechatChannelsDraft(draft, videoMedia)
+            : platform.platform === 'youtube'
+              ? validateYouTubeDraft(draft, videoMedia)
+              : null;
 
   const kuaishouCombinedChars =
     platform.platform === 'kuaishou'
       ? Array.from(composeKuaishouCaption(draft.title, draft.body)).length
+      : 0;
+  const wechatChannelsCombinedChars =
+    platform.platform === 'wechat-channels'
+      ? Array.from(composeWechatChannelsDescription(draft.title, draft.body)).length
       : 0;
 
   const paragraphs = draft.body
@@ -198,9 +211,11 @@ const PlatformEditCard = ({
             ? '快手作品标题（填入时与简介合并）'
             : platform.platform === 'bilibili'
               ? 'B 站视频标题'
-              : platform.platform === 'wechat-mp'
-                ? '公众号图文标题'
-                : 'YouTube 视频标题';
+              : platform.platform === 'wechat-channels'
+                ? '视频号标题（将与描述合并，6–16 字同步填入短标题）'
+                : platform.platform === 'wechat-mp'
+                  ? '公众号图文标题'
+                  : 'YouTube 视频标题';
 
   const titlePlaceholder =
     platform.platform === 'xhs'
@@ -211,11 +226,13 @@ const PlatformEditCard = ({
           ? '输入快手标题（将与简介合并填入同一文案框）'
           : platform.platform === 'bilibili'
             ? `输入 B 站标题（≤ ${BILIBILI_LIMITS.maxTitleChars} 字）`
-            : platform.platform === 'wechat-mp'
-              ? '输入公众号图文标题（≤ 64 字）'
-              : platform.platform === 'youtube'
-                ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
-                : '输入文章标题';
+            : platform.platform === 'wechat-channels'
+              ? '输入视频号标题（推荐 6–16 字用于短标题）'
+              : platform.platform === 'wechat-mp'
+                ? '输入公众号图文标题（≤ 64 字）'
+                : platform.platform === 'youtube'
+                  ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
+                  : '输入文章标题';
 
   const bodyFieldLabel =
     platform.platform === 'csdn'
@@ -226,11 +243,13 @@ const PlatformEditCard = ({
           ? '作品简介（与标题合并 ≤ 1000 字）'
           : platform.platform === 'bilibili'
             ? '视频简介'
-            : platform.platform === 'wechat-mp'
-              ? '图文正文（支持 HTML 段落）'
-              : platform.platform === 'youtube'
-                ? '视频简介（Description）'
-                : '作品简介';
+            : platform.platform === 'wechat-channels'
+              ? '视频描述（与标题+话题合计 ≤ 1000 字）'
+              : platform.platform === 'wechat-mp'
+                ? '图文正文（支持 HTML 段落）'
+                : platform.platform === 'youtube'
+                  ? '视频简介（Description）'
+                  : '作品简介';
 
   const titleLimitSuffix =
     platform.platform === 'xhs'
@@ -509,7 +528,9 @@ const PlatformEditCard = ({
                   <span className="ct-char-count">
                     {platform.platform === 'kuaishou'
                       ? `合并 ${kuaishouCombinedChars} / ${KUAISHOU_LIMITS.maxCaptionWithTagsChars} 字`
-                      : `${Array.from(draft.body).length} 字 · ${paragraphs.length} 段`}
+                      : platform.platform === 'wechat-channels'
+                        ? `合并 ${wechatChannelsCombinedChars} / ${WECHAT_CHANNELS_LIMITS.maxDescriptionWithTagsChars} 字`
+                        : `${Array.from(draft.body).length} 字 · ${paragraphs.length} 段`}
                   </span>
                 </span>
                 <textarea
@@ -530,7 +551,9 @@ const PlatformEditCard = ({
                       ? ` / ${KUAISHOU_LIMITS.maxTags}`
                       : platform.platform === 'douyin'
                         ? ` / ${DOUYIN_LIMITS.maxTags}`
-                        : ''}
+                        : platform.platform === 'wechat-channels'
+                          ? ` / ${WECHAT_CHANNELS_LIMITS.maxTags}`
+                          : ''}
                   </span>
                 </span>
                 <div className="ct-topic-row">

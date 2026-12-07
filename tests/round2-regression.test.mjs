@@ -30,8 +30,8 @@ import { createTempVideoFixtures } from './fixtures/video/sample-media.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_CANVAS_SOURCE = path.join(HERE, '..', 'src', 'renderer', 'components', 'WorkspaceCanvas.tsx');
-const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-mp'];
-const VIDEO_PLATFORMS = new Set(['douyin', 'youtube', 'kuaishou', 'bilibili']);
+const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'wechat-mp'];
+const VIDEO_PLATFORMS = new Set(['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels']);
 
 const LOCAL_ONLY_SETTINGS = {
   mode: 'structured-local',
@@ -75,7 +75,7 @@ function seedSevenPlatformProject(store, media, overrides = {}) {
     updatedAt: '2026-12-06 10:00:00',
     placement: { kind: 'tray' },
     canvasPosition: null,
-    boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili']
+    boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels']
   };
   const cover = {
     id: 'img_cover_shared',
@@ -146,6 +146,13 @@ function seedSevenPlatformProject(store, media, overrides = {}) {
         ...initial.drafts.bilibili,
         title: '初始 B 站标题',
         body: '初始 B 站简介',
+        videoAssetId: videoNote.id,
+        coverAssetId: cover.id
+      },
+      'wechat-channels': {
+        ...initial.drafts['wechat-channels'],
+        title: '初始视频号标题测试',
+        body: '初始视频号简介',
         videoAssetId: videoNote.id,
         coverAssetId: cover.id
       },
@@ -237,6 +244,7 @@ test('round2 isolation: generating one platform leaves the other six drafts byte
     youtube: 'Generate a YouTube description with chapters',
     kuaishou: '生成快手简洁版文案',
     bilibili: '生成 B 站视频简介与标签',
+    'wechat-channels': '生成微信视频号口语简介与短标题',
     'wechat-mp': '生成公众号图文草稿'
   };
 
@@ -368,7 +376,7 @@ test('round2 restore: save then restart recovers seven-platform workspace (draft
         updatedAt: '2026-12-06 10:00:00',
         placement: { kind: 'canvas', canvasX: 320, canvasY: 180 },
         canvasPosition: { canvasX: 320, canvasY: 180, width: 260, height: 180, contentZoom: 1.1 },
-        boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili']
+        boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels']
       },
       {
         id: 'note_canvas_release',
@@ -389,7 +397,7 @@ test('round2 restore: save then restart recovers seven-platform workspace (draft
   assert.equal(diskText.includes('previewDataUrl'), false, '磁盘存档不得包含 previewDataUrl');
 
   const reloaded = new ProjectDiskStore(dir).loadProject();
-  assert.equal(reloaded.version, 4);
+  assert.equal(reloaded.version, 5);
   assert.deepEqual(reloaded.openPlatforms, ALL_PLATFORMS);
   assert.deepEqual(
     reloaded.notes.map((note) => note.id).sort(),
@@ -412,11 +420,11 @@ test('round2 restore: save then restart recovers seven-platform workspace (draft
   assert.equal(reloaded.status.csdnDraftUrl, 'https://editor.csdn.net/md/?articleId=round2');
 });
 
-test('round2 read-only: newer archive (version 5) is never overwritten by load, save, or revision restore', (t) => {
+test('round2 read-only: newer archive (version 6) is never overwritten by load, save, or revision restore', (t) => {
   const dir = makeTempDir(t, 'gaochuang-round2-readonly-');
   const future = {
-    version: 5,
-    projectName: '未来版七平台工作区',
+    version: 6,
+    projectName: '未来版八平台工作区',
     openPlatforms: ALL_PLATFORMS,
     drafts: Object.fromEntries(
       ALL_PLATFORMS.map((platform) => [
@@ -437,14 +445,14 @@ test('round2 read-only: newer archive (version 5) is never overwritten by load, 
   const pure = migrateProjectDocument(future, projectFile);
   assert.equal(pure.ok, false);
   assert.equal(pure.readOnlyFutureVersion, true);
-  assert.equal(pure.migratedFromVersion, 5);
+  assert.equal(pure.migratedFromVersion, 6);
 
   const store = new ProjectDiskStore(dir);
   const loaded = store.loadProjectWithMeta();
   assert.equal(loaded.meta.readOnlyFutureVersion, true);
   assert.equal(store.isReadOnlyFutureVersion(), true);
 
-  const saveAttempt = store.saveProject(loaded.project, '七平台回归试图覆写未来存档', 'all');
+  const saveAttempt = store.saveProject(loaded.project, '八平台回归试图覆写未来存档', 'all');
   assert.equal(saveAttempt.ok, false);
   assert.equal(saveAttempt.readOnlyBlocked, true);
 
@@ -452,7 +460,7 @@ test('round2 read-only: newer archive (version 5) is never overwritten by load, 
   assert.equal(restoreAttempt.ok, false);
   assert.equal(restoreAttempt.readOnlyBlocked, true);
 
-  assert.equal(sha256(fs.readFileSync(projectFile, 'utf8')), sha256(rawText), 'version 5 原文件必须逐字节不变');
+  assert.equal(sha256(fs.readFileSync(projectFile, 'utf8')), sha256(rawText), 'version 6 原文件必须逐字节不变');
   assert.equal(fs.readdirSync(dir).some((name) => /\.(tmp\.|bak)/.test(name)), false, '只读态不得产生写盘残留');
 });
 

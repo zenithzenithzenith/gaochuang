@@ -20,6 +20,18 @@
   background: var(--accent-kuaishou);
 }
 
+.creator-root .ct-dot.platform-bilibili {
+  background: var(--accent-bilibili);
+}
+
+.creator-root .ct-dot.platform-wechat-channels {
+  background: var(--accent-wechat-channels);
+}
+
+.creator-root .ct-dot.platform-wechat-mp {
+  background: var(--accent-wechat-mp);
+}
+
 .creator-root .ct-platform-mark.platform-douyin {
   background: var(--accent-douyin-soft);
   color: var(--accent-douyin);
@@ -33,6 +45,21 @@
 .creator-root .ct-platform-mark.platform-kuaishou {
   background: var(--accent-kuaishou-soft);
   color: var(--accent-kuaishou);
+}
+
+.creator-root .ct-platform-mark.platform-bilibili {
+  background: var(--accent-bilibili-soft);
+  color: var(--accent-bilibili);
+}
+
+.creator-root .ct-platform-mark.platform-wechat-channels {
+  background: var(--accent-wechat-channels-soft);
+  color: var(--accent-wechat-channels);
+}
+
+.creator-root .ct-platform-mark.platform-wechat-mp {
+  background: var(--accent-wechat-mp-soft);
+  color: var(--accent-wechat-mp);
 }
 
 .ct-platform-quick-open {

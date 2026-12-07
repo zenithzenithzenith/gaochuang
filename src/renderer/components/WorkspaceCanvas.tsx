@@ -281,6 +281,22 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
       </span>
     );
   }
+  if (platform === 'wechat-channels') {
+    const fontSize = Math.max(10, Math.round(tilePx * 0.26));
+    return (
+      <span
+        style={{
+          fontSize,
+          fontWeight: 800,
+          lineHeight: 1,
+          color: '#ffffff',
+          letterSpacing: '-0.02em'
+        }}
+      >
+        视频号
+      </span>
+    );
+  }
   if (platform === 'wechat-mp') {
     const svgSize = Math.max(22, Math.round(tilePx * 0.56));
     return (
@@ -311,7 +327,16 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
 }
 
 function createPlatformRecord<T>(value: T): Record<PlatformId, T> {
-  return { xhs: value, csdn: value, douyin: value, youtube: value, kuaishou: value, bilibili: value, 'wechat-mp': value };
+  return {
+    xhs: value,
+    csdn: value,
+    douyin: value,
+    youtube: value,
+    kuaishou: value,
+    bilibili: value,
+    'wechat-channels': value,
+    'wechat-mp': value
+  };
 }
 
 export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({

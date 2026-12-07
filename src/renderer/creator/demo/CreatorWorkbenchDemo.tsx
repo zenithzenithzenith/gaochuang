@@ -133,6 +133,7 @@ export const CreatorWorkbenchDemo = () => {
     youtube: cloneDraft(DEMO_DRAFTS.youtube),
     kuaishou: cloneDraft(DEMO_DRAFTS.kuaishou),
     bilibili: cloneDraft(DEMO_DRAFTS.bilibili),
+    'wechat-channels': cloneDraft(DEMO_DRAFTS['wechat-channels']),
     'wechat-mp': cloneDraft(DEMO_DRAFTS['wechat-mp'])
   });
   const [notes, setNotes] = useState<WorkbenchNote[]>(() => DEMO_NOTES.map(cloneNote));

@@ -11,7 +11,7 @@ This distribution incorporates or references the following third-party open-sour
 
 ## Referenced Upstream Form Flows & Fill-Only Guard Concepts (Rewritten in TypeScript)
 
-The Douyin and Kuaishou adapters in `src/main/adapters/` are clean TypeScript implementations for Electron `WebContentsView` + CDP without Playwright, Python, auto-login, or publish-click code. Selector sets, upload-completion checks, field limits, and the fill-only click allowlist policy reference the following MIT-licensed projects:
+The Douyin, Kuaishou, Bilibili, and WeChat Channels (`wechat-channels`) adapters in `src/main/adapters/` are clean TypeScript implementations for Electron `WebContentsView` + CDP without Playwright, Python, auto-login, original-declaration clicks, or publish-click code. Selector sets, Shadow DOM / Wujie traversal, upload-completion checks, field limits, and the fill-only click allowlist policy reference the following MIT-licensed projects:
 
 2. **huiguyy/douyin-fill**
    - Repository: https://github.com/huiguyy/douyin-fill
@@ -27,12 +27,19 @@ The Douyin and Kuaishou adapters in `src/main/adapters/` are clean TypeScript im
    - Repository: https://github.com/dreammis/social-auto-upload
    - Audited commit: `ea113097bd14956975129f0008ecccd221d02218`
    - License: MIT (`SAU-MIT.txt`)
+   - Usage: Referenced for Kuaishou fallback selectors, login/verification signals, and WeChat Channels (`channels.weixin.qq.com`) Wujie micro-frontend editor selectors, real-name verification dialog checks, and short-title constraints.
 
-5. **ZJU-REAL/Easel** (acknowledged via `douyin-fill` / `kuaishou-fill` NOTICE)
+5. **oil-oil/video-publisher-skill**
+   - Repository: https://github.com/oil-oil/video-publisher-skill
+   - Audited commit: `a3155191f8ade0f70ddb4456f7500ddf78dbb37e`
+   - License: MIT (`video-publisher-skill-MIT.txt`)
+   - Usage: Referenced for WeChat Channels (`wechat-channels`) QR scan state detection, Wujie lifecycle activation, Shadow DOM file injection, upload readiness signals, unified/legacy cover crop modal flows, and final publish/original-declaration safety guardrails.
+
+6. **ZJU-REAL/Easel** (acknowledged via `douyin-fill` / `kuaishou-fill` NOTICE)
    - Repository: https://github.com/ZJU-REAL/Easel
    - Referenced revision in upstream NOTICE: `011e10d86711c7ace3cbb01153f8915dbd018020`
    - License: Apache License 2.0 (`Easel-Apache-2.0.txt`)
 
 ## Platform Trademarks
 
-Douyin (抖音), Kuaishou (快手), YouTube, Xiaohongshu (小红书), and CSDN are trademarks of their respective owners. GaoChuang is an independent desktop authoring tool and is not affiliated with or endorsed by any of these platforms.
+Douyin (抖音), Kuaishou (快手), Bilibili (哔哩哔哩), YouTube, Xiaohongshu (小红书), CSDN, WeChat Official Accounts (公众号), and WeChat Channels (微信视频号) are trademarks of their respective owners. GaoChuang is an independent desktop authoring tool and is not affiliated with or endorsed by any of these platforms.

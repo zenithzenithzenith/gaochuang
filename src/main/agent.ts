@@ -468,6 +468,52 @@ function buildLocalBilibiliDraft(
   };
 }
 
+function buildLocalWechatChannelsDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const primaryVersion = parsed.versions[0] ?? '';
+  const rawTitle = primaryVersion
+    ? `${cleanTitle.replace(primaryVersion, '').trim().slice(0, 10)} ${primaryVersion}`.trim()
+    : cleanTitle;
+  const title = normalizeSingleLineTitle(rawTitle, '新功能实测分享', 16);
+
+  const lines: string[] = [];
+  lines.push(
+    parsed.versions.length > 0
+      ? `一条视频讲清楚 ${parsed.title}（${parsed.versions.join(' / ')}）的核心亮点与实操细节。`
+      : `一条视频带你看完 ${parsed.title} 的核心亮点与上手要点。`
+  );
+  if (parsed.highlights.length > 0) {
+    lines.push(parsed.highlights.slice(0, 3).map((h) => `• ${h}`).join('\n'));
+  }
+  if (parsed.commands.length > 0) {
+    lines.push(`常用命令：${parsed.commands.slice(0, 2).join(' / ')}`);
+  }
+  if (parsed.constraints.length > 0) {
+    lines.push(`注意：${parsed.constraints.slice(0, 2).join('；')}`);
+  }
+  if (instruction?.trim()) {
+    lines.push(`重点：${instruction.trim()}`);
+  }
+
+  return {
+    platform: 'wechat-channels',
+    title,
+    body: lines.join('\n\n'),
+    topics: buildVideoTopics(parsed, material.content, 5),
+    imageIds: [],
+    videoAssetId: prevDraft?.videoAssetId ?? null,
+    coverAssetId: prevDraft?.coverAssetId ?? null,
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
 function buildLocalWechatMpDraft(
   material: ReleaseMaterial,
   parsed: ParsedMaterial,
@@ -532,6 +578,8 @@ export function generateLocalDraftForPlatform(
       return buildLocalKuaishouDraft(material, parsed, instruction, prevDraft);
     case 'bilibili':
       return buildLocalBilibiliDraft(material, parsed, instruction, prevDraft);
+    case 'wechat-channels':
+      return buildLocalWechatChannelsDraft(material, parsed, instruction, prevDraft);
     case 'wechat-mp':
       return buildLocalWechatMpDraft(material, parsed, instruction);
   }

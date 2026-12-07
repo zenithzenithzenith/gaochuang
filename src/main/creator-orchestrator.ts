@@ -383,6 +383,7 @@ export class CreatorOrchestrator {
     youtube: 0,
     kuaishou: 0,
     bilibili: 0,
+    'wechat-channels': 0,
     'wechat-mp': 0
   };
   private readonly runsById = new Map<string, CreatorRunSnapshot>();

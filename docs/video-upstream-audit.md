@@ -8,7 +8,8 @@
 |---|---|---|---|---|---|
 | `huiguyy/douyin-fill` | https://github.com/huiguyy/douyin-fill | `3b6d1352761575bc6226583eda926722521f5ea5` | MIT + NOTICE | 参考抖音上传页 URL、表单选择器、上传完成三信号、封面弹窗步骤与 `policy.py` 只填不发守卫，用 TypeScript + Electron CDP 重写 | 保留 `licenses/douyin-fill-MIT.txt`、`licenses/douyin-fill-NOTICE.txt` |
 | `huiguyy/kuaishou-fill` | https://github.com/huiguyy/kuaishou-fill | `f51e4ba0802815dccd828a6fad0732b1c98f54c7` | MIT + NOTICE | 参考快手上传页 URL、标题+简介合并单框与 `#tag` 规则、Ant Modal 封面弹窗与只填不发守卫，用 TypeScript + Electron CDP 重写 | 保留 `licenses/kuaishou-fill-MIT.txt`、`licenses/kuaishou-fill-NOTICE.txt` |
-| `dreammis/social-auto-upload` | https://github.com/dreammis/social-auto-upload | `ea113097bd14956975129f0008ecccd221d02218` | MIT | 参考快手多策略「描述」区回退定位、抖音/快手登录态判定信号与上传页流转 | 保留 `licenses/SAU-MIT.txt` |
+| `dreammis/social-auto-upload` | https://github.com/dreammis/social-auto-upload | `ea113097bd14956975129f0008ecccd221d02218` | MIT | 参考快手多策略「描述」区回退定位、抖音/快手登录态判定信号与上传页流转，以及微信视频号（`tencent_uploader`）Wujie 微前端选择器、实名验证弹窗拦截、短标题规范 | 保留 `licenses/SAU-MIT.txt` |
+| `oil-oil/video-publisher-skill` | https://github.com/oil-oil/video-publisher-skill | `a3155191f8ade0f70ddb4456f7500ddf78dbb37e` | MIT | 参考微信视频号（`wechat-channels.mjs`）扫码状态检测、Wujie 激活、Shadow DOM 文件注入、上传完成判定、统一/旧版封面裁剪弹窗与发表/原创声明安全守卫，用 TypeScript + Electron CDP 重写 | 保留 `licenses/video-publisher-skill-MIT.txt` |
 | `ZJU-REAL/Easel`（上游 NOTICE 引用） | https://github.com/ZJU-REAL/Easel | `011e10d86711c7ace3cbb01153f8915dbd018020` | Apache-2.0 | 上游 `douyin-fill`/`kuaishou-fill` 节拍设计来源；本仓未复制 Python 源码，按上游 NOTICE 一并保留许可文本 | 保留 `licenses/Easel-Apache-2.0.txt` |
 | `@simple-post/sdk` | https://github.com/simple-post/core | npm `1.5.0`（锁定精确版本；HEAD `ac8025a6bf5d89e43ce4cabdcf7a178b8d14899a`） | MIT | 主进程直接调用 `YouTubePublisher.validate` 与 `YouTubePublisher.postContent` 完成 YouTube 私密视频上传 | 保留 `licenses/simple-post-sdk-MIT.txt` 与 `THIRD_PARTY_NOTICES.md` |
 
@@ -79,3 +80,23 @@
     3. 并发防重入锁：同一上传任务进行中重复点击直接拦回，只保留一个上传任务。
     4. 先调用 `@simple-post/sdk` 的 `YouTubePublisher.postContent` 上传视频（不带封面参数），拿到 `videoId` 后立即调用 `videos.list(part=status)` 核实 `privacyStatus === 'private'` 并落盘记录 `videoId`，随后再单独上传可选封面 (`thumbnails.set`)。封面失败时保留已确认的 `videoId`，提供「仅重试封面」动作，绝不重传视频。
     5. 上传超时或连接中断导致结果未知时，记录 `unknown_timeout` 状态，**禁止自动重传**，提示作者直接前往 YouTube Studio 核对。
+
+---
+
+## 6. 微信视频号（`wechat-channels`）页面流程、Shadow DOM 与边界约束
+
+- **独立会话分区**：`persist:gaochuang-wechat-channels`（与小红书/CSDN、抖音、快手、B 站会话完全隔离，支持独立扫码登录与登录态保留）。
+- **官方页面 URL**：
+  - 首页：`https://channels.weixin.qq.com/platform`
+  - 发表编辑页：`https://channels.weixin.qq.com/platform/post/create`
+  - 动态/草稿列表页：`https://channels.weixin.qq.com/platform/post/list`
+- **参考来源与重写边界**：
+  - 参考 `dreammis/social-auto-upload`（MIT，`ea113097bd14956975129f0008ecccd221d02218`）与 `oil-oil/video-publisher-skill`（MIT，`a3155191f8ade0f70ddb4456f7500ddf78dbb37e`），完全复用稿窗 TypeScript + Electron `WebContentsView` + CDP 与现有视频平台卡片架构，不引入 Python/Playwright。
+  - **绝不自动化项（必须由作者本人操作）**：登录验证（扫码/实名验证/管理员扫码/安全验证）、原创声明（`声明原创` / `原创声明`）、最终发表（`发表` / `发表动态` / `定时发表`）。`decideFillOnlyClick` 硬性拦截以上所有控件。
+- **核心技术要点**：
+  1. **Wujie 微前端 Shadow DOM 遍历与激活**：发表页位于 `<wujie-app>` 开放 Shadow DOM 或同源 iframe 内；所有查询递归收集 `document`、`shadowRoot` 与同源 `iframe.contentDocument`，并在检查/填表前通过 CDP `Page.bringToFront`、`Page.setWebLifecycleState`、`Emulation.setFocusEmulationEnabled` 激活子应用生命周期。
+  2. **Shadow DOM 文件注入**：视频与封面文件优先通过 CDP `Runtime.evaluate` 获取精确 `objectId` 再调用 `DOM.setFileInputFiles({ objectId, files })`，避开 `DOM.getDocument(pierce: true)` 在 Wujie 中遗漏文件框的问题。
+  3. **字段规则与回读**：视频描述与标题合并填入 `div.input-editor` 并追加 `#tag`（合计 ≤ 1000 字，话题 ≤ 10 个）；短标题仅当标题清洗后满足 6–16 字时填入短标题框，不足 6 字绝不编造补字。
+  4. **上传完成与封面裁剪**：上传完成要求无 `%` / `取消上传` / `处理中` / `生成中` / `页面初始化中`，存在视频或封面预览且「发表」按钮只读可用（绝不点击）。自定义封面兼容新版「个人主页和分享卡片(3:4)」与旧版 `.vertical-cover-wrap` / `.horizon-cover-wrap`、`直接编辑` 浮层及「裁剪封面图 → 确定」+「确认」双弹窗。
+  5. **草稿存稿与重开核对**：点击明确「保存草稿」仅进入 `draft_save_requested`（待重开核对）并记录 `draftId` 与 `savedContent` 并在当前编辑节点打同页标记；只有离开保存页、从草稿箱重开**同一条草稿**且读回描述、话题、短标题（若存在）及媒体预览全部匹配后，才标记 `draft_text_verified`（已核对）。
+- **实测状态**：当前无真实微信视频号账号，适配器逻辑已通过模拟 Wujie Shadow DOM 单测与打包实窗冒烟验收；真实微信视频号在线存稿标为**待实测**。

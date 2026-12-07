@@ -12,11 +12,14 @@ import {
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus,
   createDefaultWechatMpStatus,
+  BILIBILI_DRAFTBOX_URL,
   BILIBILI_UPLOAD_URL,
   DOUYIN_DRAFTBOX_URL,
   DOUYIN_UPLOAD_URL,
   KUAISHOU_DRAFTBOX_URL,
   KUAISHOU_UPLOAD_URL,
+  WECHAT_CHANNELS_DRAFTBOX_URL,
+  WECHAT_CHANNELS_UPLOAD_URL,
   YOUTUBE_STUDIO_URL,
   type AdapterResult,
   type AppMenuCommand,
@@ -27,6 +30,7 @@ import {
   type PlatformPageStatus,
   type ProjectDocument,
   type VideoPlatformId,
+  type WebVideoPlatformStatus,
   type YouTubeAuthStatus,
 } from '../shared/types';
 import { FloatingToolDock, type ToolId } from './components/FloatingToolDock';
@@ -50,7 +54,7 @@ const INITIAL_CREATOR_RUNTIME: CreatorRuntimeState = {
   activeRun: null,
   latestResultsByPlatform: {},
   pendingCandidatesByPlatform: {},
-  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0, bilibili: 0, 'wechat-mp': 0 },
+  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0, bilibili: 0, 'wechat-channels': 0, 'wechat-mp': 0 },
   readOnlyFutureVersion: false,
   migrationWarnings: []
 };
@@ -160,7 +164,7 @@ export const DockApp: React.FC = () => {
     if (res.error) {
       setLastFeedback({ ok: false, message: res.error });
     } else if (res.noteIds.length > 0) {
-      setLastFeedback({ ok: true, message: `已导入 ${res.noteIds.length} 段本地视频，可在抖音 / YouTube / 快手编辑卡中共用。` });
+      setLastFeedback({ ok: true, message: `已导入 ${res.noteIds.length} 段本地视频，可在抖音 / YouTube / 快手 / B站 / 视频号编辑卡中共用。` });
     }
   }, []);
 
@@ -221,7 +225,7 @@ export const DockApp: React.FC = () => {
       } else if (migMeta.backupCreatedPath) {
         setMigrationBanner(migMeta.warnings[0] || `原损坏文件已备份至：${migMeta.backupCreatedPath}`);
       } else if (migMeta.migratedFromVersion !== null) {
-        setMigrationBanner(`已兼容读取旧版存档（v${migMeta.migratedFromVersion} → v3），首次保存前将自动保留原文件备份。`);
+        setMigrationBanner(`已兼容读取旧版存档（v${migMeta.migratedFromVersion} → v5），首次保存前将自动保留原文件备份。`);
       }
       if (loadedProject.drafts.xhs.title || loadedProject.drafts.csdn.title) {
         setActiveTool('note');
@@ -609,7 +613,12 @@ export const DockApp: React.FC = () => {
               csdnFillSummary: res.message
             }
           });
-        } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili') {
+        } else if (
+          platform === 'douyin' ||
+          platform === 'kuaishou' ||
+          platform === 'bilibili' ||
+          platform === 'wechat-channels'
+        ) {
           const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
           const draftSupported = Boolean(res.details?.draftSupported);
           const filledFields = Array.isArray(res.details?.filledFields)
@@ -628,12 +637,19 @@ export const DockApp: React.FC = () => {
                 draftSupported,
                 draftSaveRequestedAt: null,
                 draftTextVerifiedAt: null,
+                draftId: null,
+                savedContent: null,
                 lastError: null
               }
             }
           });
         }
-      } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili') {
+      } else if (
+        platform === 'douyin' ||
+        platform === 'kuaishou' ||
+        platform === 'bilibili' ||
+        platform === 'wechat-channels'
+      ) {
         const latest = projectRef.current ?? cur;
         const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
         await persistProject({
@@ -690,7 +706,12 @@ export const DockApp: React.FC = () => {
               csdnSavedContent: res.details?.savedContent as ProjectDocument['status']['csdnSavedContent']
             }
           });
-        } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili') {
+        } else if (
+          platform === 'douyin' ||
+          platform === 'kuaishou' ||
+          platform === 'bilibili' ||
+          platform === 'wechat-channels'
+        ) {
           const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
           await persistProject({
             ...latest,
@@ -702,6 +723,14 @@ export const DockApp: React.FC = () => {
                 draftSupported: true,
                 draftSaveRequestedAt: now,
                 draftTextVerifiedAt: null,
+                draftId:
+                  typeof res.details?.draftId === 'string'
+                    ? res.details.draftId
+                    : prevVid.draftId ?? null,
+                savedContent:
+                  (res.details?.savedContent as WebVideoPlatformStatus['savedContent']) ??
+                  prevVid.savedContent ??
+                  null,
                 fillSummary: res.message,
                 lastError: null
               }
@@ -727,7 +756,11 @@ export const DockApp: React.FC = () => {
           ? 'https://mp.csdn.net/mp_blog/manage/article'
           : platform === 'douyin'
             ? DOUYIN_DRAFTBOX_URL
-            : KUAISHOU_DRAFTBOX_URL;
+            : platform === 'bilibili'
+              ? BILIBILI_DRAFTBOX_URL
+              : platform === 'wechat-channels'
+                ? WECHAT_CHANNELS_DRAFTBOX_URL
+                : KUAISHOU_DRAFTBOX_URL;
     window.gaoChuangApi.navigateCard(platform, url);
     setLastFeedback({
       ok: true,
@@ -778,7 +811,12 @@ export const DockApp: React.FC = () => {
               csdnVerifyMethod: 'reopen-check' as const
             }
           });
-        } else if (platform === 'douyin' || platform === 'kuaishou') {
+        } else if (
+          platform === 'douyin' ||
+          platform === 'kuaishou' ||
+          platform === 'bilibili' ||
+          platform === 'wechat-channels'
+        ) {
           const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
           await persistProject({
             ...latest,
@@ -788,6 +826,10 @@ export const DockApp: React.FC = () => {
                 ...prevVid,
                 stage: 'draft_text_verified',
                 draftTextVerifiedAt: now,
+                draftId:
+                  typeof res.details?.draftId === 'string'
+                    ? res.details.draftId
+                    : prevVid.draftId ?? null,
                 fillSummary: res.message,
                 lastError: null
               }
@@ -914,16 +956,25 @@ export const DockApp: React.FC = () => {
     const isVideo = isVideoPlatformId(id);
     const isYouTube = id === 'youtube';
     const liveStatus = pageStatuses[id];
-    const webVideoStatus = id === 'douyin' || id === 'kuaishou' || id === 'bilibili' ? project.status[id] ?? createDefaultWebVideoStatus() : null;
+    const webVideoStatus =
+      id === 'douyin' || id === 'kuaishou' || id === 'bilibili' || id === 'wechat-channels'
+        ? project.status[id] ?? createDefaultWebVideoStatus()
+        : null;
     const ytStatus = isYouTube ? project.status.youtube ?? createDefaultYouTubeStatus() : null;
     const wechatMpStatus = id === 'wechat-mp' ? project.status.wechatMp ?? createDefaultWechatMpStatus() : null;
 
     const verifyState: EditorPlatformActions['verifyState'] =
       id === 'csdn' && project.status.csdnDraftSavedAt
         ? (project.status.csdnVerifyMethod === 'reopen-check' ? 'ok' : 'warn')
-        : webVideoStatus?.draftSaveRequestedAt || webVideoStatus?.draftTextVerifiedAt
-          ? 'warn'
-          : null;
+        : id === 'wechat-channels'
+          ? webVideoStatus?.stage === 'draft_text_verified' && webVideoStatus.draftTextVerifiedAt
+            ? 'ok'
+            : webVideoStatus?.draftSaveRequestedAt
+              ? 'warn'
+              : null
+          : webVideoStatus?.draftSaveRequestedAt || webVideoStatus?.draftTextVerifiedAt
+            ? 'warn'
+            : null;
 
     let deliveryStageLabel: string | null = null;
     let deliveryStageTone: EditorPlatformActions['deliveryStageTone'] = 'muted';
@@ -931,6 +982,23 @@ export const DockApp: React.FC = () => {
       if (id === 'bilibili') {
         // 产品约束：B 站只校验到「已填入 · 待人工确认」，分区/原创/发布一律留给作者官方页。
         if (webVideoStatus.stage === 'filled_awaiting_confirm' || webVideoStatus.stage === 'draft_save_requested' || webVideoStatus.stage === 'draft_text_verified') {
+          deliveryStageLabel = '已填入，待人工确认';
+          deliveryStageTone = 'ok';
+        } else if (webVideoStatus.stage === 'fallback_exported') {
+          deliveryStageLabel = '已导出发布包';
+          deliveryStageTone = 'ok';
+        } else if (webVideoStatus.stage === 'failed') {
+          deliveryStageLabel = '自动填入受阻 · 可导出包';
+          deliveryStageTone = 'warn';
+        }
+      } else if (id === 'wechat-channels') {
+        if (webVideoStatus.stage === 'draft_text_verified' && webVideoStatus.draftTextVerifiedAt) {
+          deliveryStageLabel = '草稿重开已核对';
+          deliveryStageTone = 'ok';
+        } else if (webVideoStatus.stage === 'draft_save_requested') {
+          deliveryStageLabel = '已请求存稿 · 待重开核对';
+          deliveryStageTone = 'warn';
+        } else if (webVideoStatus.stage === 'filled_awaiting_confirm') {
           deliveryStageLabel = '已填入，待人工确认';
           deliveryStageTone = 'ok';
         } else if (webVideoStatus.stage === 'fallback_exported') {
@@ -993,7 +1061,7 @@ export const DockApp: React.FC = () => {
     }
 
     const draftSupported =
-      id === 'douyin' || id === 'kuaishou' || id === 'bilibili'
+      id === 'douyin' || id === 'kuaishou' || id === 'bilibili' || id === 'wechat-channels'
         ? Boolean(liveStatus?.draftSupported ?? webVideoStatus?.draftSupported)
         : undefined;
 
@@ -1027,7 +1095,9 @@ export const DockApp: React.FC = () => {
                 ? KUAISHOU_UPLOAD_URL
                 : id === 'bilibili'
                   ? BILIBILI_UPLOAD_URL
-                  : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
+                  : id === 'wechat-channels'
+                    ? WECHAT_CHANNELS_UPLOAD_URL
+                    : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
         );
       },
       onCopyBody: () => {
@@ -1102,6 +1172,8 @@ export const DockApp: React.FC = () => {
             csdn: { fill: busyAction === 'fill-csdn', save: busyAction === 'save-csdn', reopen: busyAction === 'verify-csdn' },
             douyin: { fill: busyAction === 'fill-douyin', save: busyAction === 'save-douyin', reopen: busyAction === 'verify-douyin' },
             kuaishou: { fill: busyAction === 'fill-kuaishou', save: busyAction === 'save-kuaishou', reopen: busyAction === 'verify-kuaishou' },
+            bilibili: { fill: busyAction === 'fill-bilibili', save: busyAction === 'save-bilibili', reopen: busyAction === 'verify-bilibili' },
+            'wechat-channels': { fill: busyAction === 'fill-wechat-channels', save: busyAction === 'save-wechat-channels', reopen: busyAction === 'verify-wechat-channels' },
             youtube: { fill: busyAction === 'youtube-oauth', save: busyAction === 'youtube-cover' }
           },
           onEditDraft: handleUpdateDraft, onToggleNoteBinding: toggleBinding,

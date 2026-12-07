@@ -1,0 +1,14 @@
+{
+  "version": 6,
+  "projectName": "未来 v6 存档样本（用于验证只读保护）",
+  "futureCapabilities": {
+    "multiTrackTimeline": true
+  },
+  "material": {
+    "title": "v6 未来特性",
+    "sourcePath": null,
+    "content": "此文件版本高于 v5，稿窗必须只读并严禁覆写原字节。",
+    "importedAt": "2027-06-01 00:00:00",
+    "images": []
+  }
+}

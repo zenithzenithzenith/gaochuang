@@ -15,7 +15,13 @@ export type { PlatformId, TextPlatformId, VideoPlatformId, NativeArticlePlatform
 /* ============== 1. 工作区已打开平台卡片 ============== */
 
 export const TEXT_PLATFORM_IDS: readonly TextPlatformId[] = ['xhs', 'csdn'] as const;
-export const VIDEO_PLATFORM_IDS: readonly VideoPlatformId[] = ['douyin', 'youtube', 'kuaishou', 'bilibili'] as const;
+export const VIDEO_PLATFORM_IDS: readonly VideoPlatformId[] = [
+  'douyin',
+  'youtube',
+  'kuaishou',
+  'bilibili',
+  'wechat-channels'
+] as const;
 export const NATIVE_ARTICLE_PLATFORM_IDS: readonly NativeArticlePlatformId[] = ['wechat-mp'] as const;
 export const KNOWN_PLATFORM_IDS: readonly PlatformId[] = [
   'xhs',
@@ -24,7 +30,8 @@ export const KNOWN_PLATFORM_IDS: readonly PlatformId[] = [
   'youtube',
   'kuaishou',
   'bilibili',
-  'wechat-mp'
+  'wechat-mp',
+  'wechat-channels'
 ] as const;
 
 export const PLATFORM_DISPLAY_NAMES: Record<PlatformId, string> = {
@@ -34,7 +41,8 @@ export const PLATFORM_DISPLAY_NAMES: Record<PlatformId, string> = {
   youtube: 'YouTube',
   kuaishou: '快手',
   bilibili: '哔哩哔哩',
-  'wechat-mp': '公众号'
+  'wechat-mp': '公众号',
+  'wechat-channels': '视频号'
 };
 
 export const PLATFORM_CONTENT_KIND: Record<PlatformId, 'article' | 'video'> = {
@@ -44,7 +52,8 @@ export const PLATFORM_CONTENT_KIND: Record<PlatformId, 'article' | 'video'> = {
   youtube: 'video',
   kuaishou: 'video',
   bilibili: 'video',
-  'wechat-mp': 'article'
+  'wechat-mp': 'article',
+  'wechat-channels': 'video'
 };
 
 export const PLATFORM_CARD_MODE: Record<PlatformId, 'webview' | 'native-card'> = {
@@ -53,6 +62,7 @@ export const PLATFORM_CARD_MODE: Record<PlatformId, 'webview' | 'native-card'> =
   douyin: 'webview',
   kuaishou: 'webview',
   bilibili: 'webview',
+  'wechat-channels': 'webview',
   youtube: 'native-card',
   'wechat-mp': 'native-card'
 };
@@ -65,12 +75,19 @@ export function isPlatformId(value: unknown): value is PlatformId {
     value === 'youtube' ||
     value === 'kuaishou' ||
     value === 'bilibili' ||
-    value === 'wechat-mp'
+    value === 'wechat-mp' ||
+    value === 'wechat-channels'
   );
 }
 
 export function isVideoPlatformId(value: unknown): value is VideoPlatformId {
-  return value === 'douyin' || value === 'youtube' || value === 'kuaishou' || value === 'bilibili';
+  return (
+    value === 'douyin' ||
+    value === 'youtube' ||
+    value === 'kuaishou' ||
+    value === 'bilibili' ||
+    value === 'wechat-channels'
+  );
 }
 
 export function isTextPlatformId(value: unknown): value is TextPlatformId {
@@ -391,8 +408,8 @@ export interface ProjectDocumentV2 {
   status: DeliveryStageStatus;
 }
 
-export interface ProjectDocumentV4 {
-  version: 4;
+export interface ProjectDocumentV5 {
+  version: 5;
   projectName: string;
   /** 保留兼容字段，用于既有事实核对与图片池持久化（落盘仍剥离 previewDataUrl） */
   material: ReleaseMaterial;
@@ -400,18 +417,19 @@ export interface ProjectDocumentV4 {
   notes: MaterialNote[];
   /** 工作区已打开平台卡片列表（折叠或移出视野不算移除） */
   openPlatforms: PlatformId[];
-  /** 按平台槽位保存编辑栏草稿（小红书、CSDN、抖音、YouTube、快手、哔哩哔哩、公众号七平台独立稿件） */
+  /** 按平台槽位保存编辑栏草稿（小红书、CSDN、抖音、YouTube、快手、哔哩哔哩、公众号、视频号八平台独立稿件） */
   drafts: Record<PlatformId, PlatformDraft>;
   revisions: DraftRevision[];
   status: DeliveryStageStatus;
 }
 
-/** 兼容旧名：v4 起当前文档即 ProjectDocumentV4；ProjectDocumentV3 指向同一结构，历史调用无需改写。 */
-export type ProjectDocumentV3 = ProjectDocumentV4;
+/** 兼容旧名：v5 起当前文档即 ProjectDocumentV5；ProjectDocumentV4 / ProjectDocumentV3 指向同一结构。 */
+export type ProjectDocumentV4 = ProjectDocumentV5;
+export type ProjectDocumentV3 = ProjectDocumentV5;
 
 export interface MigrationResult {
   ok: boolean;
-  document: ProjectDocumentV4;
+  document: ProjectDocumentV5;
   migratedFromVersion: number | null;
   warnings: string[];
   /** 原始文件损坏或根节点非法时写入 .corrupt.<ts>.bak 后的路径 */

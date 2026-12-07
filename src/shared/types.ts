@@ -10,7 +10,8 @@ import type {
   NoteCanvasUpdate,
   ProjectDocumentV2,
   ProjectDocumentV3,
-  ProjectDocumentV4
+  ProjectDocumentV4,
+  ProjectDocumentV5
 } from './creator-contract';
 import type {
   CreatorPanelStatePayload,
@@ -83,6 +84,7 @@ export type AppMenuCommand =
   | 'reload-douyin'
   | 'reload-kuaishou'
   | 'reload-bilibili'
+  | 'reload-wechat-channels'
   | 'toggle-platform-xhs'
   | 'toggle-platform-csdn'
   | 'toggle-platform-douyin'
@@ -90,6 +92,7 @@ export type AppMenuCommand =
   | 'toggle-platform-kuaishou'
   | 'toggle-platform-bilibili'
   | 'toggle-platform-wechat-mp'
+  | 'toggle-platform-wechat-channels'
   | 'theme-light'
   | 'theme-dark';
 
@@ -157,6 +160,7 @@ export interface DeliveryStageStatus {
   douyin?: WebVideoPlatformStatus;
   kuaishou?: WebVideoPlatformStatus;
   bilibili?: WebVideoPlatformStatus;
+  'wechat-channels'?: WebVideoPlatformStatus;
   youtube?: YouTubeDeliveryStatus;
   wechatMp?: WechatMpDeliveryStatus;
 }
@@ -173,8 +177,8 @@ export interface ProjectDocumentV1 {
   status: DeliveryStageStatus;
 }
 
-export type ProjectDocument = ProjectDocumentV4;
-export type { ProjectDocumentV2, ProjectDocumentV3, ProjectDocumentV4 };
+export type ProjectDocument = ProjectDocumentV5;
+export type { ProjectDocumentV2, ProjectDocumentV3, ProjectDocumentV4, ProjectDocumentV5 };
 
 export interface AgentSettings {
   mode: 'auto' | 'llm' | 'structured-local';
