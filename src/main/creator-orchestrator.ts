@@ -399,7 +399,8 @@ export class CreatorOrchestrator {
     'wechat-mp': 0,
     devto: 0,
     juejin: 0,
-    zhihu: 0
+    zhihu: 0,
+    tiktok: 0
   };
   private readonly runsById = new Map<string, CreatorRunSnapshot>();
   private readonly runInputsById = new Map<string, SavedRunInput>();

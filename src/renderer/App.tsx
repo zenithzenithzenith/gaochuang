@@ -6,6 +6,7 @@ import {
   JUEJIN_EDITOR_URL,
   KUAISHOU_UPLOAD_URL,
   PLATFORM_DISPLAY_NAMES,
+  TIKTOK_STUDIO_URL,
   WECHAT_CHANNELS_UPLOAD_URL,
   WECHAT_MP_HOME_URL,
   YOUTUBE_STUDIO_URL,
@@ -16,6 +17,7 @@ import {
   type PlatformId,
   type PlatformPageStatus,
   type ProjectDocument,
+  type TikTokAuthStatusView,
   type TitleMenuId,
   type WechatMpAuthStatusView,
   type YouTubeAuthStatus
@@ -41,6 +43,7 @@ export const App: React.FC = () => {
   const [youtubeAuth, setYoutubeAuth] = useState<YouTubeAuthStatus | null>(null);
   const [wechatMpAuth, setWechatMpAuth] = useState<WechatMpAuthStatusView | null>(null);
   const [devtoAuth, setDevtoAuth] = useState<DevtoAuthStatusView | null>(null);
+  const [tiktokAuth, setTikTokAuth] = useState<TikTokAuthStatusView | null>(null);
   const [activeMenuIdx, setActiveMenuIdx] = useState(0);
   const [resetCameraTick, setResetCameraTick] = useState(0);
   const [pageStatuses, setPageStatuses] = useState<Record<PlatformId, PlatformPageStatus>>({
@@ -108,6 +111,12 @@ export const App: React.FC = () => {
       platform: 'zhihu',
       url: ZHIHU_EDITOR_URL,
       state: 'loading',
+      zoomFactor: 1
+    },
+    tiktok: {
+      platform: 'tiktok',
+      url: TIKTOK_STUDIO_URL,
+      state: 'login_required',
       zoomFactor: 1
     }
   });
@@ -217,12 +226,13 @@ export const App: React.FC = () => {
     let active = true;
 
     async function init() {
-      const [info, proj, ytAuth, wxAuth, dtAuth] = await Promise.all([
+      const [info, proj, ytAuth, wxAuth, dtAuth, ttAuth] = await Promise.all([
         window.gaoChuangApi.getBootstrapInfo(),
         window.gaoChuangApi.loadProject(),
         window.gaoChuangApi.getYouTubeAuthStatus(),
         window.gaoChuangApi.getWechatMpAuthStatus(),
-        window.gaoChuangApi.getDevtoAuthStatus()
+        window.gaoChuangApi.getDevtoAuthStatus(),
+        window.gaoChuangApi.getTikTokAuthStatus()
       ]);
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
@@ -231,9 +241,11 @@ export const App: React.FC = () => {
       setYoutubeAuth(ytAuth);
       setWechatMpAuth(wxAuth);
       setDevtoAuth(dtAuth);
+      setTikTokAuth(ttAuth);
       setPageStatuses((prev) => ({
         ...prev,
-        devto: { ...prev.devto, state: dtAuth.authorized ? 'editor_ready' : 'login_required' }
+        devto: { ...prev.devto, state: dtAuth.authorized ? 'editor_ready' : 'login_required' },
+        tiktok: { ...prev.tiktok, state: ttAuth.authorized ? 'editor_ready' : 'login_required' }
       }));
       requestAnimationFrame(() => {
         window.gaoChuangApi.notifyUiFirstFrame();
@@ -274,6 +286,17 @@ export const App: React.FC = () => {
         ...prev,
         devto: {
           ...prev.devto,
+          state: st.authorized ? 'editor_ready' : 'login_required'
+        }
+      }));
+    });
+
+    const offTikTokAuth = window.gaoChuangApi.onTikTokAuthChanged((st) => {
+      setTikTokAuth(st);
+      setPageStatuses((prev) => ({
+        ...prev,
+        tiktok: {
+          ...prev.tiktok,
           state: st.authorized ? 'editor_ready' : 'login_required'
         }
       }));
@@ -367,6 +390,7 @@ export const App: React.FC = () => {
       offYoutubeAuth();
       offWechatMpAuth();
       offDevtoAuth();
+      offTikTokAuth();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -453,6 +477,7 @@ export const App: React.FC = () => {
           youtubeAuth={youtubeAuth}
           wechatMpAuth={wechatMpAuth}
           devtoAuth={devtoAuth}
+          tiktokAuth={tiktokAuth}
           pageStatuses={pageStatuses}
           notes={project?.notes ?? []}
           images={project?.material.images ?? []}

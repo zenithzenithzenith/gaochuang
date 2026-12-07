@@ -53,11 +53,19 @@ import type {
   DevtoSaveDraftRequest,
   DevtoSaveDraftResponse
 } from './devto';
+import type {
+  TikTokAuthStatusView,
+  TikTokBridgeConfigInput,
+  TikTokDeliveryStatus,
+  TikTokStartOAuthResponse,
+  TikTokUploadResponse
+} from './tiktok';
 
 export * from './creator-contract';
 export * from './video-adapters';
 export * from './wechat-mp';
 export * from './devto';
+export * from './tiktok';
 
 import type { ConnectionInput, ConnectionTestSummary, ModelDiscoveryResult, ModelMode, ModelSettingsView } from './model-types';
 
@@ -111,6 +119,7 @@ export type AppMenuCommand =
   | 'toggle-platform-devto'
   | 'toggle-platform-juejin'
   | 'toggle-platform-zhihu'
+  | 'toggle-platform-tiktok'
   | 'theme-light'
   | 'theme-dark';
 
@@ -188,6 +197,7 @@ export interface DeliveryStageStatus {
   devto?: DevtoDeliveryStatus;
   juejin?: WebArticlePlatformStatus;
   zhihu?: WebArticlePlatformStatus;
+  tiktok?: TikTokDeliveryStatus;
 }
 
 export interface ProjectDocumentV1 {
@@ -477,6 +487,18 @@ export interface GaoChuangApi {
   devtoExportBundle: () => Promise<DevtoExportBundleResult>;
   openDevtoOfficialPage: () => Promise<boolean>;
 
+  // TikTok Content Posting Upload API (video.upload -> inbox only, via configurable bridge)
+  getTikTokAuthStatus: () => Promise<TikTokAuthStatusView>;
+  saveTikTokBridgeConfig: (
+    input: TikTokBridgeConfigInput
+  ) => Promise<{ ok: boolean; status: TikTokAuthStatusView; error?: string }>;
+  startTikTokOAuth: () => Promise<TikTokStartOAuthResponse>;
+  completeTikTokOAuthPaste: (pastedRedirectUrl: string) => Promise<{ ok: boolean; status: TikTokAuthStatusView; message: string; error?: string }>;
+  disconnectTikTok: () => Promise<{ ok: boolean; status: TikTokAuthStatusView }>;
+  uploadTikTokInbox: (confirmed: boolean) => Promise<TikTokUploadResponse>;
+  checkTikTokUploadStatus: () => Promise<TikTokUploadResponse>;
+  openTikTokStudio: () => Promise<boolean>;
+
   // Utilities, Native Menu & Recording
   popupAppMenu: (menuId: TitleMenuId, x: number, y: number, isRecording?: boolean) => void;
   setTheme: (theme: ThemeMode) => Promise<{ theme: ThemeMode }>;
@@ -509,5 +531,6 @@ export interface GaoChuangApi {
   onYouTubeAuthChanged: (cb: (status: YouTubeAuthStatus) => void) => () => void;
   onWechatMpAuthChanged: (cb: (status: WechatMpAuthStatusView) => void) => () => void;
   onDevtoAuthChanged: (cb: (status: DevtoAuthStatusView) => void) => () => void;
+  onTikTokAuthChanged: (cb: (status: TikTokAuthStatusView) => void) => () => void;
   onPlatformCardToggleRequested: (cb: (payload: { platform: PlatformId; open: boolean }) => void) => () => void;
 }

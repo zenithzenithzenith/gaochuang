@@ -1,13 +1,13 @@
 {
-  "generatedAt": "2026-12-07T03:44:54.249Z",
+  "generatedAt": "2026-12-07T13:06:08.950Z",
   "branch": "ai/antigravity-wechat-channels",
-  "head": "3bed3db647f5bd00d7697d97c63b7df9f144ac71",
-  "packageHash": "017142e0b36708fe4e0eaec22ca5f1988c128c837d94c32829f84acf66657775",
+  "head": "6ce9a0468982a654b7e119dbbb0b59131d3bbff0",
+  "packageHash": "ada411289b18403a4a8c523ead0b3790fe4af347e401014925b2fb7ce6e8f9a2",
   "simulation": {
-    "command": "node --test tests/round2-regression.test.mjs tests/video-migration-and-drafts.test.mjs tests/bilibili-adapter.test.mjs tests/wechat-channels-adapter.test.mjs tests/wechat-draft-bridge.test.mjs tests/wechat-draft-bridge-config.test.mjs tests/wechat-mp-receipt.test.mjs",
+    "command": "node --test tests/round2-regression.test.mjs tests/video-migration-and-drafts.test.mjs tests/bilibili-adapter.test.mjs tests/wechat-channels-adapter.test.mjs tests/wechat-draft-bridge.test.mjs tests/wechat-draft-bridge-config.test.mjs tests/wechat-mp-receipt.test.mjs tests/devto-service.test.mjs tests/juejin-zhihu-adapters.test.mjs tests/tiktok-bridge.test.mjs",
     "exitCode": 0,
-    "tests": 61,
-    "pass": 61,
+    "tests": 78,
+    "pass": 78,
     "fail": 0,
     "cancelled": 0,
     "skipped": 0,
@@ -19,29 +19,60 @@
       "tests/wechat-channels-adapter.test.mjs",
       "tests/wechat-draft-bridge.test.mjs",
       "tests/wechat-draft-bridge-config.test.mjs",
-      "tests/wechat-mp-receipt.test.mjs"
+      "tests/wechat-mp-receipt.test.mjs",
+      "tests/devto-service.test.mjs",
+      "tests/juejin-zhihu-adapters.test.mjs",
+      "tests/tiktok-bridge.test.mjs"
     ],
-    "outputTail": "# 2026-12-07T03:44:55.008Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:44:55.008Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":4}\n# 2026-12-07T03:44:55.012Z info cover.upload.start {\"bytes\":70,\"mime\":\"image/png\"}\n# 2026-12-07T03:44:55.013Z info cover.upload.ok {\"thumbMediaId\":\"cover_media_2\"}\n# 2026-12-07T03:44:55.014Z info draft.update.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:44:55.015Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T03:44:55.015Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":3}\n# Subtest: 并行首次保存直接拦住，绝不触发第二次 draft/add\nok 60 - 并行首次保存直接拦住，绝不触发第二次 draft/add\n  ---\n  duration_ms: 20.3762\n  type: 'test'\n  ...\n# Subtest: mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\nok 61 - mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\n  ---\n  duration_ms: 0.1318\n  type: 'test'\n  ...\n1..61\n# tests 61\n# suites 0\n# pass 61\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10500.4502\n\n"
+    "outputTail": "# 2026-12-07T13:06:10.055Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T13:06:10.055Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":6}\n# 2026-12-07T13:06:10.060Z info cover.upload.start {\"bytes\":70,\"mime\":\"image/png\"}\n# 2026-12-07T13:06:10.061Z info cover.upload.ok {\"thumbMediaId\":\"cover_media_2\"}\n# 2026-12-07T13:06:10.062Z info draft.update.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T13:06:10.062Z info draft.readback.ok {\"mediaId\":\"draft_media_1\"}\n# 2026-12-07T13:06:10.063Z info http.response {\"method\":\"POST\",\"path\":\"/drafts/save\",\"status\":200,\"ms\":4}\n# Subtest: 并行首次保存直接拦住，绝不触发第二次 draft/add\nok 77 - 并行首次保存直接拦住，绝不触发第二次 draft/add\n  ---\n  duration_ms: 25.561\n  type: 'test'\n  ...\n# Subtest: mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\nok 78 - mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间戳覆盖\n  ---\n  duration_ms: 0.1571\n  type: 'test'\n  ...\n1..78\n# tests 78\n# suites 0\n# pass 78\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10787.2028\n\n"
   },
   "windows": {
     "exe": "C:\\Users\\Zenith\\.codex\\worktrees\\gaochuang-antigravity-wechat\\gaochuang\\release\\win-unpacked\\GaoChuang.exe",
-    "dataDir": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-23gefM\\userdata",
-    "workspaceProject": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-round2-win-23gefM\\workspace\\project-workspace.json",
-    "fakeWechatPort": 3408,
-    "bridgePort": 3409,
-    "bridgeUrl": "http://127.0.0.1:3409",
-    "remoteDebuggingPort": 39605,
+    "dataDir": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-12plat-win-5mVTaq\\userdata",
+    "workspaceProject": "C:\\Users\\Zenith\\AppData\\Local\\Temp\\gaochuang-12plat-win-5mVTaq\\workspace\\project-workspace.json",
+    "packagedResources": {
+      "ok": true,
+      "entries": [
+        {
+          "file": "licenses/THIRD_PARTY_NOTICES.md",
+          "exists": true
+        },
+        {
+          "file": "licenses/devto-client-MIT.txt",
+          "exists": true
+        },
+        {
+          "file": "licenses/SyncCaster-MIT.txt",
+          "exists": true
+        },
+        {
+          "file": "licenses/pointman-tiktok-MIT.txt",
+          "exists": true
+        },
+        {
+          "file": "tiktok-upload-bridge/src/bridge.mjs",
+          "exists": true
+        },
+        {
+          "file": "tiktok-upload-bridge/src/index.mjs",
+          "exists": true
+        }
+      ]
+    },
+    "remoteDebuggingPort": 39576,
     "started": true,
     "uiFirstFrame": true,
-    "v4ToV5Migration": {
-      "diskVersion": 5,
-      "v4BackupExists": true,
-      "v4BackupExactBytes": true,
-      "legacySevenPreserved": true
+    "v5ToV6Migration": {
+      "diskVersion": 6,
+      "v5BackupExists": true,
+      "v5BackupExactBytes": true,
+      "legacyEightDraftsPreserved": true,
+      "legacyRevisionPreserved": true,
+      "legacyReceiptsPreserved": true
     },
-    "eightPlatforms": {
-      "chipCount": 8,
-      "cardCount": 8,
+    "twelvePlatforms": {
+      "chipCount": 12,
+      "cardCount": 12,
       "labels": [
         {
           "label": "小红书",
@@ -74,120 +105,76 @@
         {
           "label": "公众号",
           "present": true
+        },
+        {
+          "label": "DEV",
+          "present": true
+        },
+        {
+          "label": "稀土掘金",
+          "present": true
+        },
+        {
+          "label": "知乎专栏",
+          "present": true
+        },
+        {
+          "label": "TikTok",
+          "present": true
         }
       ]
     },
-    "wechatChannels": {
-      "cardOpened": true,
-      "aiGeneratedTitle": "round2-demo-rele",
-      "videoAssetId": "note_round2_mp4",
-      "coverAssetId": "img_round2_cover",
-      "otherSevenUntouched": true,
-      "bundleExported": true,
-      "bundleFiles": {
-        "video": true,
-        "cover": true,
-        "caption": true,
-        "manifest": true
-      },
-      "liveOnlineDraftSave": "待实测（无真实视频号账号）"
+    "singlePlatformGeneration": {
+      "devtoGeneratedTitle": "round2-demo-release.mp4",
+      "devtoOther11Untouched": true,
+      "tiktokGeneratedTitle": "round2-demo-release.mp4",
+      "tiktokOther11Untouched": true,
+      "tiktokVideoBindingPreserved": true,
+      "tiktokBundleExported": true
     },
-    "wechat": {
-      "configured": true,
-      "firstSave": {
-        "stage": "已核对",
-        "mediaIdShown": "draft_media_1",
-        "coverMediaIdShown": "cover_media_2",
-        "fakeMediaId": "draft_media_1",
-        "persistedMediaId": "draft_media_1",
-        "releaseTitleOnDisk": "首次存稿等待期间修改的发布说明标题",
-        "requestPaths": [
-          "/cgi-bin/token",
-          "/cgi-bin/media/uploadimg",
-          "/cgi-bin/material/add_material",
-          "/cgi-bin/draft/add",
-          "/cgi-bin/draft/get"
-        ],
-        "bodyUploads": 1,
-        "coverUploads": 1,
-        "draftAdds": 1
-      },
-      "parallelFirstSaveBlocked": {
-        "errcode": "local_save_in_flight",
-        "stage": "save_requested",
-        "message": "首次公众号草稿正在创建中，已拦住并行保存以避免重复建稿；请等待当前保存返回草稿 ID 后再继续。",
-        "draftAddsWhileHeld": 1
-      },
-      "ordinarySavePreservedReceipt": {
-        "releaseTitleOnDisk": "普通项目保存保留回执验证标题",
-        "persistedMediaId": "draft_media_1",
-        "persistedStage": "saved_verified"
-      },
-      "update": {
-        "stage": "已核对",
-        "mediaIdShown": "draft_media_1",
-        "coverMediaIdShown": "cover_media_4",
-        "fakeDraftCount": 1,
-        "draftAdds": 1,
-        "draftUpdates": 1,
-        "persistedMediaId": "draft_media_1",
-        "persistedCoverMediaId": "cover_media_4"
-      },
-      "sameImage": {
-        "stage": "已核对",
-        "bodyUploadsDelta": 1,
-        "coverUploadsDelta": 1,
-        "imageTags": 1,
-        "mediaId": "draft_media_1",
-        "coverMediaId": "cover_media_6",
-        "draftCount": 1
-      },
-      "concurrentEdit": {
-        "stage": "已核对",
-        "csdnTitleOnDisk": "并行编辑保留的 CSDN 标题",
-        "csdnTitleInUi": "并行编辑保留的 CSDN 标题",
-        "wechatMediaId": "draft_media_1",
-        "pendingVerification": false
-      },
-      "readbackMismatch": {
-        "stage": "已存草稿 · 待核对",
-        "hint": "待核对：已知草稿 ID draft_media_1，最近一次回读未通过或超时。请先到公众号草稿箱核对，确认前不要重复新建。",
-        "mediaIdShown": "draft_media_1",
-        "persistedMediaId": "draft_media_1",
-        "pendingVerification": true,
-        "lastError": "草稿已保存，但回读的标题、正文、封面素材 ID与提交内容不一致，请到公众号草稿箱人工核对。",
-        "fakeDraftCount": 1
-      },
-      "placeholder": {
-        "bodyUploadsDelta": 1,
-        "coverUploadsDelta": 1,
-        "imageTags": 1
-      }
+    "wechatMpRegression": {
+      "parallelFirstSaveBlocked": true,
+      "releaseTitlePreserved": true,
+      "draftAdds": 1,
+      "draftUpdates": 1,
+      "fakeDraftCount": 1,
+      "mediaId": "draft_media_1"
+    },
+    "devtoLiveWindow": {
+      "articleId": 8001,
+      "articlesCount": 1,
+      "publishedAlwaysFalse": true,
+      "verified": true,
+      "cardStage": "已核对（未发布）"
+    },
+    "tiktokLiveWindow": {
+      "scope": "user.info.basic,video.upload",
+      "publishId": "v_inbox_file~v2.fake_1",
+      "uploadStatus": "SEND_TO_USER_INBOX",
+      "deliveredToInbox": true,
+      "directPublishCalls": 0,
+      "cardStage": "已送达收件箱",
+      "persistedStage": "sent_to_inbox",
+      "persistedPublishId": "v_inbox_file~v2.fake_1"
     },
     "fatalStderr": [],
     "status": "passed",
-    "startedAt": "2026-12-07T03:45:05.465Z"
+    "startedAt": "2026-12-07T13:06:20.762Z"
   },
   "realAccount": {
     "status": "not-run",
-    "reason": "当前环境没有作者本人的微信视频号账号、B 站账号、公众号 AppID/AppSecret、固定出口 IP 白名单，也没有开放平台应用。",
-    "wechatChannels": {
-      "status": "not-run",
-      "note": "无真实微信视频号账号，真实在线存稿与重开核对标为待实测。"
-    },
-    "requiredFromAuthor": [
-      "微信视频号：作者在独立会话卡片（persist:gaochuang-wechat-channels）扫码登录，实测发表页视频/封面/描述/短标题填入、保存草稿及从草稿箱重开同一条草稿的读回核对；登录验证、原创声明与最终发表由作者本人操作。",
-      "B 站：作者扫码登录网页投稿页，确认登录态、存草稿按钮、退出后草稿箱重开路径与保留规则。",
-      "B 站开放平台：完成开发者入驻、创建应用、申请 ARC_BASE、完成 OAuth；确认停在 add-by-utoken 之前。",
-      "公众号：提供测试公众号 AppID/AppSecret 与固定出口 IP，并加入 API IP 白名单；确认草稿与素材权限实际开通。",
-      "公众号：确认 type=image 的永久素材 ID 能否作为 thumb_media_id；若不行，提供 ≤64KB JPG 封面用于 type=thumb。",
-      "抖音/快手：作者扫码登录，确认当前版本是否有草稿按钮；没有按钮时只导出发布包。",
-      "YouTube：提供 Google Desktop OAuth Client，确认频道与 private 可见性。"
-    ],
-    "steps": [
-      "按 docs/platform-capability-audit-bilibili-wechat.md 第 4.3 节逐项执行 B-01～B-05、W-01～W-04、D-01～D-02、K-01～K-02、Y-01。",
-      "每一步记录页面提示、接口返回码、草稿 ID/素材 ID、重开核对结果；不点发布、群发、提交审核。",
-      "出现登录验证、IP 白名单、权限 48001、内容审核或结果不确定时立即停止，保留本地稿件与已知 ID。"
-    ]
+    "reason": "当前环境未提供作者本人的各平台真实账号、DEV Community API Key、TikTok 开放平台应用及 video.upload 审批凭据，所有真实在线存稿与收件箱上传均诚实标为待实测。",
+    "platforms": {
+      "wechat-channels": "待实测（需作者在独立会话扫码登录并实测草稿箱重开核对）",
+      "devto": "待实测（需作者配置真实 DEV API Key 后实测 Forem 未发布草稿与列表核对）",
+      "juejin": "待实测（需作者在独立会话登录稀土掘金并实测编辑器填稿与草稿重开核对）",
+      "zhihu": "待实测（需作者在独立会话登录知乎「写文章」并实测富文本填入与草稿重开核对）",
+      "tiktok": "待实测（需部署 TikTok 桥接服务、具备通过审批的 Login Kit + Content Posting video.upload 应用并由作者授权后实测收件箱送达）",
+      "wechat-mp": "待实测（需真实测试公众号 AppID/AppSecret 与固定出口 IP 白名单）",
+      "bilibili": "待实测（需作者扫码登录实测）",
+      "douyin": "待实测（需作者扫码登录实测）",
+      "kuaishou": "待实测（需作者扫码登录实测）",
+      "youtube": "待实测（需作者提供 Google Desktop OAuth Client）"
+    }
   }
 }

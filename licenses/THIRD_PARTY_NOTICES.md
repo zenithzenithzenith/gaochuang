@@ -52,6 +52,12 @@ The Douyin, Kuaishou, Bilibili, and WeChat Channels (`wechat-channels`) adapters
    - License: MIT (`SyncCaster-MIT.txt`)
    - Usage: Referenced for Juejin (`juejin.cn/editor/drafts/new?v=2`, ByteMD / CodeMirror 5 editor selectors) and Zhihu (`zhuanlan.zhihu.com/write`, Draft.js rich-text editor selectors, HTML vs Markdown paste strategy, and format-parse confirmation guard) in `src/main/adapters/juejin.ts` and `src/main/adapters/zhihu.ts`.
 
+9. **jamescalam/pointman-tiktok**
+   - Repository: https://github.com/jamescalam/pointman-tiktok
+   - Audited commit: `847c3b117ed1bea04c39e6327786b49d53a1788e`
+   - License: MIT (`pointman-tiktok-MIT.txt`)
+   - Usage: Referenced for TikTok Login Kit for Desktop PKCE hex SHA-256 `code_challenge`, redirect URL parsing, Content Posting Upload API (`video.upload`) chunking plan (`5 MiB..64 MiB`, trailing remainder up to `128 MiB`, `416` `Content-Range` resync), and `SEND_TO_USER_INBOX` status handling in `src/shared/tiktok.ts`, `src/main/services/tiktok-service.ts`, and `tools/tiktok-upload-bridge/`.
+
 ## Platform Trademarks
 
-Douyin (抖音), Kuaishou (快手), Bilibili (哔哩哔哩), YouTube, Xiaohongshu (小红书), CSDN, WeChat Official Accounts (公众号), WeChat Channels (微信视频号), DEV Community / Forem, Juejin (稀土掘金), and Zhihu (知乎专栏) are trademarks of their respective owners. GaoChuang is an independent desktop authoring tool and is not affiliated with or endorsed by any of these platforms.
+Douyin (抖音), Kuaishou (快手), Bilibili (哔哩哔哩), YouTube, Xiaohongshu (小红书), CSDN, WeChat Official Accounts (公众号), WeChat Channels (微信视频号), DEV Community / Forem, Juejin (稀土掘金), Zhihu (知乎专栏), and TikTok are trademarks of their respective owners. GaoChuang is an independent desktop authoring tool and is not affiliated with or endorsed by any of these platforms.

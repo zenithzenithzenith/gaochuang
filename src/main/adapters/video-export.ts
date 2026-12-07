@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   composeKuaishouCaption,
+  composeTikTokCaption,
   composeWechatChannelsDescription,
   deriveWechatChannelsShortTitle,
   OFFICIAL_CREATOR_URLS,
@@ -64,6 +65,13 @@ function buildUtf8CaptionText(
     lines.push('');
   }
 
+  if (platform === 'tiktok') {
+    const tiktokCaption = composeTikTokCaption(draft.title, draft.body, tags);
+    lines.push('=== TikTok 合并文案（可直接粘贴至 TikTok 收件箱草稿或 TikTok Studio） ===');
+    lines.push(tiktokCaption);
+    lines.push('');
+  }
+
   lines.push('=== 标题 ===');
   lines.push(draft.title || '');
   lines.push('');
@@ -88,6 +96,12 @@ function buildUtf8CaptionText(
   if (platform === 'youtube') {
     lines.push('=== YouTube 私密上传说明 ===');
     lines.push('稿窗仅通过桌面 OAuth 上传为"私密"，公开/不公开/定时发布由作者在 Studio 后台亲自切换。');
+    lines.push('');
+  }
+  if (platform === 'tiktok') {
+    lines.push('=== TikTok 收件箱与 Studio 人工确认清单 ===');
+    lines.push('稿窗仅通过官方 video.upload 权限将视频上传至 TikTok 收件箱（或由作者在 TikTok Studio 手动上传）；');
+    lines.push('文案粘贴、封面选择、音乐/可见范围与最终发布均由作者本人在 TikTok App / TikTok Studio 完成。');
     lines.push('');
   }
   return lines.join('\n');
@@ -156,6 +170,12 @@ export async function exportVideoPublishBundle(
             wechatDescription: composeWechatChannelsDescription(draft.title, draft.body),
             shortTitleCandidate: deriveWechatChannelsShortTitle(draft.title),
             authorManualFields: ['登录验证', '原创声明', '最终发布']
+          }
+        : {}),
+      ...(platform === 'tiktok'
+        ? {
+            tiktokCaption: composeTikTokCaption(draft.title, draft.body, Array.isArray(draft.topics) ? draft.topics : []),
+            authorManualFields: ['TikTok App / Studio 文案与封面', '音乐与可见范围', '最终发布']
           }
         : {}),
       tags: Array.isArray(draft.topics) ? draft.topics : [],

@@ -36,6 +36,10 @@ import type {
   ProjectDocument,
   ShieldPointerEvent,
   ThemeMode,
+  TikTokAuthStatusView,
+  TikTokBridgeConfigInput,
+  TikTokStartOAuthResponse,
+  TikTokUploadResponse,
   TitleMenuId,
   VideoPlatformId,
   WebArticlePlatformId,
@@ -160,6 +164,23 @@ const api: GaoChuangApi = {
   devtoVerifyDraft: (): Promise<DevtoSaveDraftResponse> => ipcRenderer.invoke('devto:verify-draft'),
   devtoExportBundle: (): Promise<DevtoExportBundleResult> => ipcRenderer.invoke('devto:export-bundle'),
   openDevtoOfficialPage: (): Promise<boolean> => ipcRenderer.invoke('devto:open-official-page'),
+
+  getTikTokAuthStatus: (): Promise<TikTokAuthStatusView> => ipcRenderer.invoke('tiktok:get-auth-status'),
+  saveTikTokBridgeConfig: (
+    input: TikTokBridgeConfigInput
+  ): Promise<{ ok: boolean; status: TikTokAuthStatusView; error?: string }> =>
+    ipcRenderer.invoke('tiktok:save-bridge-config', input),
+  startTikTokOAuth: (): Promise<TikTokStartOAuthResponse> => ipcRenderer.invoke('tiktok:start-oauth'),
+  completeTikTokOAuthPaste: (
+    pastedRedirectUrl: string
+  ): Promise<{ ok: boolean; status: TikTokAuthStatusView; message: string; error?: string }> =>
+    ipcRenderer.invoke('tiktok:complete-oauth-paste', pastedRedirectUrl),
+  disconnectTikTok: (): Promise<{ ok: boolean; status: TikTokAuthStatusView }> =>
+    ipcRenderer.invoke('tiktok:disconnect'),
+  uploadTikTokInbox: (confirmed: boolean): Promise<TikTokUploadResponse> =>
+    ipcRenderer.invoke('tiktok:upload-inbox', { confirmed }),
+  checkTikTokUploadStatus: (): Promise<TikTokUploadResponse> => ipcRenderer.invoke('tiktok:check-status'),
+  openTikTokStudio: (): Promise<boolean> => ipcRenderer.invoke('tiktok:open-studio'),
 
   popupAppMenu: (menuId: TitleMenuId, x: number, y: number, isRecording?: boolean) =>
     ipcRenderer.send('app:popup-menu', { menuId, x, y, isRecording }),
@@ -286,6 +307,11 @@ const api: GaoChuangApi = {
     const handler = (_e: Electron.IpcRendererEvent, status: DevtoAuthStatusView) => cb(status);
     ipcRenderer.on('devto:auth-changed', handler);
     return () => ipcRenderer.removeListener('devto:auth-changed', handler);
+  },
+  onTikTokAuthChanged: (cb: (status: TikTokAuthStatusView) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, status: TikTokAuthStatusView) => cb(status);
+    ipcRenderer.on('tiktok:auth-changed', handler);
+    return () => ipcRenderer.removeListener('tiktok:auth-changed', handler);
   },
   onPlatformCardToggleRequested: (cb: (payload: { platform: PlatformId; open: boolean }) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, payload: { platform: PlatformId; open: boolean }) => cb(payload);

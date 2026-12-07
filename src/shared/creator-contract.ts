@@ -20,7 +20,8 @@ export const VIDEO_PLATFORM_IDS: readonly VideoPlatformId[] = [
   'youtube',
   'kuaishou',
   'bilibili',
-  'wechat-channels'
+  'wechat-channels',
+  'tiktok'
 ] as const;
 export const NATIVE_ARTICLE_PLATFORM_IDS: readonly NativeArticlePlatformId[] = ['wechat-mp', 'devto'] as const;
 export const KNOWN_PLATFORM_IDS: readonly PlatformId[] = [
@@ -34,7 +35,8 @@ export const KNOWN_PLATFORM_IDS: readonly PlatformId[] = [
   'wechat-channels',
   'devto',
   'juejin',
-  'zhihu'
+  'zhihu',
+  'tiktok'
 ] as const;
 
 export const PLATFORM_DISPLAY_NAMES: Record<PlatformId, string> = {
@@ -48,7 +50,8 @@ export const PLATFORM_DISPLAY_NAMES: Record<PlatformId, string> = {
   'wechat-channels': '视频号',
   devto: 'DEV',
   juejin: '稀土掘金',
-  zhihu: '知乎专栏'
+  zhihu: '知乎专栏',
+  tiktok: 'TikTok'
 };
 
 export const PLATFORM_CONTENT_KIND: Record<PlatformId, 'article' | 'video'> = {
@@ -62,7 +65,8 @@ export const PLATFORM_CONTENT_KIND: Record<PlatformId, 'article' | 'video'> = {
   'wechat-channels': 'video',
   devto: 'article',
   juejin: 'article',
-  zhihu: 'article'
+  zhihu: 'article',
+  tiktok: 'video'
 };
 
 export const PLATFORM_CARD_MODE: Record<PlatformId, 'webview' | 'native-card'> = {
@@ -76,7 +80,8 @@ export const PLATFORM_CARD_MODE: Record<PlatformId, 'webview' | 'native-card'> =
   zhihu: 'webview',
   youtube: 'native-card',
   'wechat-mp': 'native-card',
-  devto: 'native-card'
+  devto: 'native-card',
+  tiktok: 'native-card'
 };
 
 export function isPlatformId(value: unknown): value is PlatformId {
@@ -91,7 +96,8 @@ export function isPlatformId(value: unknown): value is PlatformId {
     value === 'wechat-channels' ||
     value === 'devto' ||
     value === 'juejin' ||
-    value === 'zhihu'
+    value === 'zhihu' ||
+    value === 'tiktok'
   );
 }
 
@@ -101,7 +107,8 @@ export function isVideoPlatformId(value: unknown): value is VideoPlatformId {
     value === 'youtube' ||
     value === 'kuaishou' ||
     value === 'bilibili' ||
-    value === 'wechat-channels'
+    value === 'wechat-channels' ||
+    value === 'tiktok'
   );
 }
 

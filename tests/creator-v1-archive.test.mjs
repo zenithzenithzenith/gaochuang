@@ -44,6 +44,7 @@ function withoutVolatileStatus(status) {
     devto: _devto,
     juejin: _juejin,
     zhihu: _zhihu,
+    tiktok: _tiktok,
     ...rest
   } = status;
   return rest;

@@ -44,6 +44,10 @@
   background: var(--accent-zhihu);
 }
 
+.creator-root .ct-dot.platform-tiktok {
+  background: var(--accent-tiktok);
+}
+
 .creator-root .ct-platform-mark.platform-douyin {
   background: var(--accent-douyin-soft);
   color: var(--accent-douyin);
@@ -87,6 +91,11 @@
 .creator-root .ct-platform-mark.platform-zhihu {
   background: var(--accent-zhihu-soft);
   color: var(--accent-zhihu);
+}
+
+.creator-root .ct-platform-mark.platform-tiktok {
+  background: var(--accent-tiktok-soft);
+  color: var(--accent-tiktok);
 }
 
 .ct-platform-quick-open {

@@ -162,6 +162,18 @@ export const DEMO_DRAFTS: Record<PlatformId, PlatformDraft> = {
     updatedAt: '2026-12-02T10:06:00.000Z',
     generatedBy: 'manual',
     modelLabel: '尚未生成'
+  },
+  tiktok: {
+    platform: 'tiktok',
+    title: 'Quick Desktop Walkthrough — 12-Platform Draft Workbench',
+    body: 'Upload your local MP4 directly to your TikTok Inbox via official video.upload, then polish caption, cover, and publish in TikTok Studio.',
+    topics: ['devtools', 'electron', 'indiedev'],
+    imageIds: [],
+    videoAssetId: null,
+    coverAssetId: null,
+    updatedAt: '2026-12-02T10:06:00.000Z',
+    generatedBy: 'manual',
+    modelLabel: '尚未生成'
   }
 };
 

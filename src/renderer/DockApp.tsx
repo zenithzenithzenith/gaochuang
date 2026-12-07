@@ -10,6 +10,7 @@ import {
 import { syncReleaseMaterialToNotes } from '../shared/project-migration';
 import {
   createDefaultDevtoStatus,
+  createDefaultTikTokStatus,
   createDefaultWebArticleStatus,
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus,
@@ -22,6 +23,7 @@ import {
   JUEJIN_EDITOR_URL,
   KUAISHOU_DRAFTBOX_URL,
   KUAISHOU_UPLOAD_URL,
+  TIKTOK_STUDIO_URL,
   WECHAT_CHANNELS_DRAFTBOX_URL,
   WECHAT_CHANNELS_UPLOAD_URL,
   YOUTUBE_STUDIO_URL,
@@ -61,7 +63,7 @@ const INITIAL_CREATOR_RUNTIME: CreatorRuntimeState = {
   activeRun: null,
   latestResultsByPlatform: {},
   pendingCandidatesByPlatform: {},
-  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0, bilibili: 0, 'wechat-channels': 0, 'wechat-mp': 0, devto: 0, juejin: 0, zhihu: 0 },
+  draftEditSeqByPlatform: { xhs: 0, csdn: 0, douyin: 0, youtube: 0, kuaishou: 0, bilibili: 0, 'wechat-channels': 0, 'wechat-mp': 0, devto: 0, juejin: 0, zhihu: 0, tiktok: 0 },
   readOnlyFutureVersion: false,
   migrationWarnings: []
 };
@@ -171,7 +173,7 @@ export const DockApp: React.FC = () => {
     if (res.error) {
       setLastFeedback({ ok: false, message: res.error });
     } else if (res.noteIds.length > 0) {
-      setLastFeedback({ ok: true, message: `已导入 ${res.noteIds.length} 段本地视频，可在抖音 / YouTube / 快手 / B站 / 视频号编辑卡中共用。` });
+      setLastFeedback({ ok: true, message: `已导入 ${res.noteIds.length} 段本地视频，可在抖音 / YouTube / 快手 / B站 / 视频号 / TikTok 编辑卡中共用。` });
     }
   }, []);
 
@@ -587,6 +589,11 @@ export const DockApp: React.FC = () => {
       setLastFeedback({ ok: true, message: 'YouTube 采用桌面私密上传卡，请在右侧卡片核对预览和频道后确认上传。' });
       return;
     }
+    if (platform === 'tiktok') {
+      window.gaoChuangApi.focusPlatformCard('tiktok');
+      setLastFeedback({ ok: true, message: 'TikTok 采用原生视频收件箱卡片，请在右侧卡片配置授权并上传至 TikTok 收件箱或导出发布包。' });
+      return;
+    }
     setBusyAction(`fill-${platform}`);
     setActivePlatform(platform);
     try {
@@ -713,7 +720,7 @@ export const DockApp: React.FC = () => {
 
   const handleSavePlatformDraft = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur || busyAction || platform === 'youtube' || platform === 'devto' || platform === 'wechat-mp') return;
+    if (!cur || busyAction || platform === 'youtube' || platform === 'devto' || platform === 'wechat-mp' || platform === 'tiktok') return;
     setActivePlatform(platform);
     setBusyAction(`save-${platform}`);
     try {
@@ -806,6 +813,10 @@ export const DockApp: React.FC = () => {
       void window.gaoChuangApi.openWechatMpOfficialPage();
       return;
     }
+    if (platform === 'tiktok') {
+      void window.gaoChuangApi.openTikTokStudio();
+      return;
+    }
     const url =
       platform === 'xhs'
         ? 'https://creator.xiaohongshu.com/new/note-manager'
@@ -836,7 +847,7 @@ export const DockApp: React.FC = () => {
 
   const handleVerifyReopened = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur || busyAction || platform === 'youtube' || platform === 'devto' || platform === 'wechat-mp') return;
+    if (!cur || busyAction || platform === 'youtube' || platform === 'devto' || platform === 'wechat-mp' || platform === 'tiktok') return;
     setActivePlatform(platform);
     setBusyAction(`verify-${platform}`);
     try {
@@ -1029,6 +1040,7 @@ export const DockApp: React.FC = () => {
     const ytStatus = isYouTube ? project.status.youtube ?? createDefaultYouTubeStatus() : null;
     const wechatMpStatus = id === 'wechat-mp' ? project.status.wechatMp ?? createDefaultWechatMpStatus() : null;
     const devtoStatus = id === 'devto' ? project.status.devto ?? createDefaultDevtoStatus() : null;
+    const tiktokStatus = id === 'tiktok' ? project.status.tiktok ?? createDefaultTikTokStatus() : null;
     const webArticleStatus = id === 'juejin' || id === 'zhihu' ? project.status[id] ?? createDefaultWebArticleStatus() : null;
 
     const verifyState: EditorPlatformActions['verifyState'] =
@@ -1152,6 +1164,26 @@ export const DockApp: React.FC = () => {
         deliveryStageLabel = '已配置 · 待存草稿';
         deliveryStageTone = 'muted';
       }
+    } else if (tiktokStatus) {
+      if (tiktokStatus.stage === 'sent_to_inbox' && tiktokStatus.uploadStatus === 'SEND_TO_USER_INBOX') {
+        deliveryStageLabel = '已送达收件箱';
+        deliveryStageTone = 'ok';
+      } else if (tiktokStatus.stage === 'timeout_pending_status') {
+        deliveryStageLabel = '超时待查状态';
+        deliveryStageTone = 'warn';
+      } else if (tiktokStatus.stage === 'uploading' || tiktokStatus.stage === 'processing_inbox') {
+        deliveryStageLabel = '处理中 · 待确认送达';
+        deliveryStageTone = 'warn';
+      } else if (tiktokStatus.stage === 'failed') {
+        deliveryStageLabel = '上传失败';
+        deliveryStageTone = 'err';
+      } else if (tiktokStatus.stage === 'authorized') {
+        deliveryStageLabel = '已授权 · 待上传';
+        deliveryStageTone = 'muted';
+      } else if (tiktokStatus.stage === 'configured') {
+        deliveryStageLabel = '桥接已配置 · 待授权';
+        deliveryStageTone = 'muted';
+      }
     } else if (webArticleStatus) {
       if (webArticleStatus.stage === 'draft_verified' && webArticleStatus.draftVerifiedAt) {
         deliveryStageLabel = '同稿重开已核对';
@@ -1200,6 +1232,10 @@ export const DockApp: React.FC = () => {
           void window.gaoChuangApi.openDevtoOfficialPage();
           return;
         }
+        if (id === 'tiktok') {
+          void window.gaoChuangApi.openExternalUrl(TIKTOK_STUDIO_URL);
+          return;
+        }
         window.gaoChuangApi.navigateCard(
           id,
           id === 'csdn'
@@ -1232,7 +1268,10 @@ export const DockApp: React.FC = () => {
       ...(isVideo
         ? {
             onExportPublishBundle: () => void handleExportPublishBundle(id as VideoPlatformId),
-            onOpenOfficialCreatorPage: () => void handleOpenOfficialCreatorPage(id as VideoPlatformId)
+            onOpenOfficialCreatorPage: () => void handleOpenOfficialCreatorPage(id as VideoPlatformId),
+            ...(id === 'tiktok'
+              ? { onFocusNativeCard: () => window.gaoChuangApi.focusPlatformCard('tiktok') }
+              : {})
           }
         : id === 'devto'
           ? {

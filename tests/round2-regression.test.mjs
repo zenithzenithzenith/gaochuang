@@ -30,8 +30,8 @@ import { createTempVideoFixtures } from './fixtures/video/sample-media.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_CANVAS_SOURCE = path.join(HERE, '..', 'src', 'renderer', 'components', 'WorkspaceCanvas.tsx');
-const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'wechat-mp', 'devto', 'juejin', 'zhihu'];
-const VIDEO_PLATFORMS = new Set(['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels']);
+const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'wechat-mp', 'devto', 'juejin', 'zhihu', 'tiktok'];
+const VIDEO_PLATFORMS = new Set(['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'tiktok']);
 
 const LOCAL_ONLY_SETTINGS = {
   mode: 'structured-local',
@@ -75,7 +75,7 @@ function seedSevenPlatformProject(store, media, overrides = {}) {
     updatedAt: '2026-12-06 10:00:00',
     placement: { kind: 'tray' },
     canvasPosition: null,
-    boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels']
+    boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'tiktok']
   };
   const cover = {
     id: 'img_cover_shared',
@@ -185,6 +185,15 @@ function seedSevenPlatformProject(store, media, overrides = {}) {
         body: '## 初始知乎正文\n\n保留原始知乎专栏内容。',
         topics: ['桌面应用'],
         imageIds: []
+      },
+      tiktok: {
+        ...initial.drafts.tiktok,
+        title: 'Initial TikTok Title',
+        body: 'Initial TikTok short video caption preserved unless tiktok is generated.',
+        topics: ['devtools'],
+        imageIds: [],
+        videoAssetId: videoNote.id,
+        coverAssetId: cover.id
       }
     },
     status: {
@@ -271,7 +280,8 @@ test('round2 isolation: generating one platform leaves the other six drafts byte
     'wechat-mp': '生成公众号图文草稿',
     devto: 'Write an English technical walkthrough for DEV Community',
     juejin: '生成稀土掘金技术实战 Markdown 文章',
-    zhihu: '生成知乎专栏深度拆解文章'
+    zhihu: '生成知乎专栏深度拆解文章',
+    tiktok: 'Generate a punchy TikTok short-video caption'
   };
 
   for (const target of ALL_PLATFORMS) {
@@ -402,7 +412,7 @@ test('round2 restore: save then restart recovers seven-platform workspace (draft
         updatedAt: '2026-12-06 10:00:00',
         placement: { kind: 'canvas', canvasX: 320, canvasY: 180 },
         canvasPosition: { canvasX: 320, canvasY: 180, width: 260, height: 180, contentZoom: 1.1 },
-        boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels']
+        boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'tiktok']
       },
       {
         id: 'note_canvas_release',

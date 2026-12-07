@@ -22,12 +22,14 @@ import type {
   PlatformPageStatus,
   ProjectDocument,
   ShieldPointerEvent,
+  TikTokAuthStatusView,
   WechatMpAuthStatusView,
   YouTubeAuthStatus
 } from '../../shared/types';
 import { YouTubeCard } from './YouTubeCard';
 import { WechatMpCard } from './WechatMpCard';
 import { DevtoCard } from './DevtoCard';
+import { TikTokCard } from './TikTokCard';
 
 /** 原生渲染卡片（非 WebContentsView 覆盖）：YouTube 与公众号都在 renderer 内直接画。 */
 function isNativeCardPlatform(platform: PlatformId): boolean {
@@ -102,6 +104,7 @@ interface WorkspaceCanvasProps {
   youtubeAuth: YouTubeAuthStatus | null;
   wechatMpAuth: WechatMpAuthStatusView | null;
   devtoAuth: DevtoAuthStatusView | null;
+  tiktokAuth: TikTokAuthStatusView | null;
   pageStatuses: Record<PlatformId, PlatformPageStatus>;
   notes: MaterialNote[];
   images: ImageAsset[];
@@ -362,6 +365,23 @@ function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
       </span>
     );
   }
+  if (platform === 'tiktok') {
+    const fontSize = Math.max(10, Math.round(tilePx * 0.27));
+    return (
+      <span
+        style={{
+          fontSize,
+          fontWeight: 900,
+          lineHeight: 1,
+          letterSpacing: '-0.02em',
+          color: '#ffffff',
+          textShadow: '-1px -1px 0 #25f4ee, 1px 1px 0 #fe2c55'
+        }}
+      >
+        TikTok
+      </span>
+    );
+  }
   const svgSize = Math.max(22, Math.round(tilePx * 0.56));
   return (
     <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
@@ -388,7 +408,8 @@ function createPlatformRecord<T>(value: T): Record<PlatformId, T> {
     'wechat-mp': value,
     devto: value,
     juejin: value,
-    zhihu: value
+    zhihu: value,
+    tiktok: value
   };
 }
 
@@ -398,6 +419,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   youtubeAuth,
   wechatMpAuth,
   devtoAuth,
+  tiktokAuth,
   pageStatuses,
   notes,
   images,
@@ -659,7 +681,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             ? wechatMpAuth?.authorized
               ? 'editor_ready'
               : 'login_required'
-            : pageStatusesRef.current[card.platform]?.state || 'unknown';
+            : card.platform === 'devto'
+              ? devtoAuth?.authorized
+                ? 'editor_ready'
+                : 'login_required'
+              : card.platform === 'tiktok'
+                ? tiktokAuth?.authorized
+                  ? 'editor_ready'
+                  : 'login_required'
+                : pageStatusesRef.current[card.platform]?.state || 'unknown';
 
       geometryCards.push({
         platform: card.platform,
@@ -696,7 +726,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       camera: { ...cameraRef.current },
       cards: geometryCards
     });
-  }, [getCardScreenRect, youtubeAuth?.authorized, wechatMpAuth?.authorized, wechatMpAuth?.configured]);
+  }, [getCardScreenRect, youtubeAuth?.authorized, wechatMpAuth?.authorized, wechatMpAuth?.configured, devtoAuth?.authorized, tiktokAuth?.authorized]);
 
   // Sync WebContentsView bounds and combined zoom (card.userZoom * camera.zoom) after layout updates
   useEffect(() => {
@@ -1665,6 +1695,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                           <DevtoCard
                             project={project}
                             authStatus={devtoAuth}
+                            onShowToast={onShowToast}
+                          />
+                        ) : card.platform === 'tiktok' ? (
+                          <TikTokCard
+                            project={project}
+                            authStatus={tiktokAuth}
                             onShowToast={onShowToast}
                           />
                         ) : (

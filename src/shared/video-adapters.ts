@@ -2,7 +2,7 @@ import type { PlatformDraft } from './types';
 
 export type TextPlatformId = 'xhs' | 'csdn' | 'juejin' | 'zhihu';
 export type WebArticlePlatformId = 'juejin' | 'zhihu';
-export type VideoPlatformId = 'douyin' | 'youtube' | 'kuaishou' | 'bilibili' | 'wechat-channels';
+export type VideoPlatformId = 'douyin' | 'youtube' | 'kuaishou' | 'bilibili' | 'wechat-channels' | 'tiktok';
 export type WebVideoPlatformId = 'douyin' | 'kuaishou' | 'bilibili' | 'wechat-channels';
 /** 公众号与 DEV Community 作为原生图文通道，独立于内嵌 WebView，走 API + 原生预览卡。 */
 export type NativeArticlePlatformId = 'wechat-mp' | 'devto';
@@ -38,7 +38,8 @@ export const OFFICIAL_CREATOR_URLS: Record<VideoPlatformId, string> = {
   kuaishou: KUAISHOU_UPLOAD_URL,
   youtube: YOUTUBE_STUDIO_URL,
   bilibili: BILIBILI_UPLOAD_URL,
-  'wechat-channels': WECHAT_CHANNELS_UPLOAD_URL
+  'wechat-channels': WECHAT_CHANNELS_UPLOAD_URL,
+  tiktok: 'https://www.tiktok.com/tiktokstudio/upload'
 };
 
 export const NATIVE_ARTICLE_URLS: Record<NativeArticlePlatformId, string> = {

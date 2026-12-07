@@ -38,6 +38,8 @@
   --accent-juejin-soft: #eaf2ff;
   --accent-zhihu: #0066ff;
   --accent-zhihu-soft: #e8f1ff;
+  --accent-tiktok: #fe2c55;
+  --accent-tiktok-soft: #fff1f5;
   --status-ok: #059669;
   --status-ok-bg: #ecfdf5;
   --status-ok-border: #a7f3d0;
@@ -216,6 +218,8 @@
   --accent-juejin-soft: rgba(30, 128, 255, 0.18);
   --accent-zhihu: #60a5fa;
   --accent-zhihu-soft: rgba(0, 102, 255, 0.18);
+  --accent-tiktok: #25f4ee;
+  --accent-tiktok-soft: rgba(254, 44, 85, 0.20);
   --status-ok: #34d399;
   --status-ok-bg: rgba(5, 150, 105, 0.14);
   --status-ok-border: rgba(52, 211, 153, 0.28);
@@ -2070,6 +2074,12 @@ details.disclosure[open] > summary {
   color: #ffffff;
 }
 
+.card-logo-tile.platform-tiktok {
+  background: linear-gradient(145deg, #111827 0%, #020617 100%);
+  box-shadow: 0 10px 26px rgba(254, 44, 85, 0.30);
+  color: #ffffff;
+}
+
 [data-theme="dark"] .card-logo-tile.platform-xhs {
   box-shadow: 0 12px 30px rgba(225, 29, 72, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
 }
@@ -2112,6 +2122,10 @@ details.disclosure[open] > summary {
 
 [data-theme="dark"] .card-logo-tile.platform-zhihu {
   box-shadow: 0 12px 30px rgba(0, 102, 255, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="dark"] .card-logo-tile.platform-tiktok {
+  box-shadow: 0 12px 30px rgba(37, 244, 238, 0.28), 0 4px 12px rgba(254, 44, 85, 0.36);
 }
 
 .card-board-surface {
@@ -3072,6 +3086,7 @@ details.disclosure[open] > summary {
 .ws-platform-dot.platform-devto { background: var(--accent-devto); }
 .ws-platform-dot.platform-juejin { background: var(--accent-juejin); }
 .ws-platform-dot.platform-zhihu { background: var(--accent-zhihu); }
+.ws-platform-dot.platform-tiktok { background: var(--accent-tiktok); }
 
 .ws-platform-chip-close {
   display: inline-flex;
@@ -3874,6 +3889,31 @@ dialog.yt-confirm-dialog::backdrop {
 [data-theme="dark"] .devto-card .wxmp-btn-primary {
   background: #f5f5f5;
   color: #0a0a0a;
+}
+
+.tiktok-logo-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  text-shadow: -1px -1px 0 #25f4ee, 1px 1px 0 #fe2c55;
+}
+
+.tiktok-card .wxmp-btn-primary {
+  background: #fe2c55;
+  color: #ffffff;
+}
+
+[data-theme="dark"] .tiktok-card .wxmp-btn-primary {
+  background: #fe2c55;
+  color: #ffffff;
 }
 
 .wxmp-btn-primary:hover:not(:disabled) {

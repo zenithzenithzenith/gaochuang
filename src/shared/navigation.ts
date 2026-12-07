@@ -13,7 +13,8 @@ export const PLATFORM_HOME_URLS: Record<PlatformId, string> = {
   'wechat-channels': 'https://channels.weixin.qq.com/platform/post/create',
   devto: 'https://dev.to/dashboard',
   juejin: 'https://juejin.cn/editor/drafts/new?v=2',
-  zhihu: 'https://zhuanlan.zhihu.com/write'
+  zhihu: 'https://zhuanlan.zhihu.com/write',
+  tiktok: 'https://www.tiktok.com/tiktokstudio/upload'
 };
 
 export type CardBackAction =

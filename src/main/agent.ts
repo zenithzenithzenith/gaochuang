@@ -749,6 +749,71 @@ function buildLocalZhihuDraft(
   };
 }
 
+function buildTikTokTags(content: string): string[] {
+  const candidates: string[] = [];
+  if (/electron/i.test(content)) candidates.push('electron');
+  if (/typescript|\bts\b/i.test(content)) candidates.push('typescript');
+  if (/ai|llm|agent|model/i.test(content)) candidates.push('aitools');
+  if (/windows/i.test(content)) candidates.push('windows');
+  candidates.push('devtools', 'techdemo', 'productivity', 'indiedev', 'buildinpublic');
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const tag of candidates) {
+    const k = tag.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(tag);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+function buildLocalTikTokDraft(
+  material: ReleaseMaterial,
+  parsed: ParsedMaterial,
+  instruction?: string,
+  prevDraft?: PlatformDraft
+): PlatformDraft {
+  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
+  const primaryVersion = parsed.versions[0] ?? '';
+  const rawTitle = primaryVersion && !cleanTitle.includes(primaryVersion)
+    ? `${cleanTitle} (${primaryVersion}) Quick Walkthrough`
+    : cleanTitle || 'Short Video Walkthrough';
+  const title = normalizeSingleLineTitle(rawTitle, 'Short Video Walkthrough', 80);
+
+  const lines: string[] = [];
+  lines.push(
+    primaryVersion
+      ? `Quick walkthrough of ${cleanTitle} (${parsed.versions.join(', ')}): what changed and how it works in practice.`
+      : `Quick walkthrough of ${cleanTitle}: key highlights and workflow demo.`
+  );
+  if (parsed.highlights.length > 0) {
+    lines.push(parsed.highlights.slice(0, 3).map((h) => `• ${h}`).join('\n'));
+  }
+  if (parsed.commands.length > 0) {
+    lines.push(`Commands: ${parsed.commands.slice(0, 2).join(' | ')}`);
+  }
+  if (parsed.constraints.length > 0) {
+    lines.push(`Note: ${parsed.constraints[0]}`);
+  }
+  if (instruction?.trim()) {
+    lines.push(`Focus: ${instruction.trim()}`);
+  }
+
+  return {
+    platform: 'tiktok',
+    title,
+    body: lines.join('\n\n'),
+    topics: buildTikTokTags(material.content),
+    imageIds: [],
+    videoAssetId: prevDraft?.videoAssetId ?? null,
+    coverAssetId: prevDraft?.coverAssetId ?? null,
+    updatedAt: nowIso(),
+    generatedBy: 'structured-local',
+    modelLabel: LOCAL_MODEL_LABEL
+  };
+}
+
 export function generateLocalDraftForPlatform(
   platform: PlatformId,
   material: ReleaseMaterial,
@@ -779,6 +844,8 @@ export function generateLocalDraftForPlatform(
       return buildLocalJuejinDraft(material, parsed, instruction, prevDraft);
     case 'zhihu':
       return buildLocalZhihuDraft(material, parsed, instruction, prevDraft);
+    case 'tiktok':
+      return buildLocalTikTokDraft(material, parsed, instruction, prevDraft);
   }
 }
 

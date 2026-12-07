@@ -6,6 +6,7 @@ import type {
   PlatformDraft,
   PlatformId,
   ReleaseMaterial,
+  TikTokDeliveryStatus,
   WebArticlePlatformStatus,
   WebVideoPlatformStatus,
   WechatMpDeliveryStatus,
@@ -34,6 +35,7 @@ import {
 } from './video-adapters';
 import { createDefaultWechatMpStatus } from './wechat-mp';
 import { createDefaultDevtoStatus } from './devto';
+import { createDefaultTikTokStatus } from './tiktok';
 
 export const CURRENT_PROJECT_VERSION = 6;
 /** 兼容旧引用：v3/v4/v5 结构形态与 v6 一致，v6 扩展 DEV Community 等新平台槽位。 */
@@ -85,6 +87,16 @@ const WEB_ARTICLE_STAGES = new Set([
   'draft_save_requested',
   'draft_verified',
   'fallback_exported',
+  'failed'
+]);
+const TIKTOK_STAGES = new Set([
+  'idle',
+  'configured',
+  'authorized',
+  'uploading',
+  'processing_inbox',
+  'sent_to_inbox',
+  'timeout_pending_status',
   'failed'
 ]);
 const GENERATED_BY_VALUES = new Set(['manual', 'structured-local', 'llm']);
@@ -180,7 +192,8 @@ export function createDefaultStatus(projectFilePath: string): DeliveryStageStatu
     wechatMp: createDefaultWechatMpStatus(),
     devto: createDefaultDevtoStatus(),
     juejin: createDefaultWebArticleStatus(),
-    zhihu: createDefaultWebArticleStatus()
+    zhihu: createDefaultWebArticleStatus(),
+    tiktok: createDefaultTikTokStatus()
   };
 }
 
@@ -208,7 +221,8 @@ export function createDefaultProjectV3(projectFilePath: string): ProjectDocument
       'wechat-channels': createEmptyDraft('wechat-channels'),
       devto: createEmptyDraft('devto'),
       juejin: createEmptyDraft('juejin'),
-      zhihu: createEmptyDraft('zhihu')
+      zhihu: createEmptyDraft('zhihu'),
+      tiktok: createEmptyDraft('tiktok')
     },
     revisions: [],
     status: createDefaultStatus(projectFilePath)
@@ -553,6 +567,36 @@ function sanitizeWebArticleStatus(raw: unknown): WebArticlePlatformStatus {
   };
 }
 
+function sanitizeTikTokStatus(raw: unknown): TikTokDeliveryStatus {
+  const fallback = createDefaultTikTokStatus();
+  if (!isPlainRecord(raw)) return fallback;
+  const uploadStatus = typeof raw.uploadStatus === 'string' && raw.uploadStatus.trim() ? raw.uploadStatus.trim() : null;
+  // 只有状态查询明确返回 SEND_TO_USER_INBOX 才允许保持 sent_to_inbox
+  const invalidSentToInbox = raw.stage === 'sent_to_inbox' && uploadStatus !== 'SEND_TO_USER_INBOX';
+  const stageRaw = invalidSentToInbox ? 'processing_inbox' : raw.stage;
+  return {
+    stage:
+      typeof stageRaw === 'string' && TIKTOK_STAGES.has(stageRaw)
+        ? (stageRaw as TikTokDeliveryStatus['stage'])
+        : 'idle',
+    publishId: typeof raw.publishId === 'string' && raw.publishId.trim() ? raw.publishId.trim() : null,
+    uploadStatus,
+    videoAssetId: typeof raw.videoAssetId === 'string' && raw.videoAssetId.trim() ? raw.videoAssetId.trim() : null,
+    videoFileFingerprint:
+      typeof raw.videoFileFingerprint === 'string' && raw.videoFileFingerprint.trim()
+        ? raw.videoFileFingerprint.trim()
+        : null,
+    uploadedAt: typeof raw.uploadedAt === 'string' ? raw.uploadedAt : null,
+    inboxDeliveredAt: invalidSentToInbox ? null : typeof raw.inboxDeliveredAt === 'string' ? raw.inboxDeliveredAt : null,
+    failReason: typeof raw.failReason === 'string' ? raw.failReason : null,
+    lastExportDir: typeof raw.lastExportDir === 'string' ? raw.lastExportDir : null,
+    lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
+    lastSummary: invalidSentToInbox
+      ? '尚未收到 SEND_TO_USER_INBOX 回执，请查询上传状态。'
+      : typeof raw.lastSummary === 'string' ? raw.lastSummary : ''
+  };
+}
+
 function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageStatus {
   const fallback = createDefaultStatus(projectFilePath);
   if (!isPlainRecord(raw)) {
@@ -604,7 +648,8 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
     wechatMp: sanitizeWechatMpStatus(raw.wechatMp),
     devto: sanitizeDevtoStatus(raw.devto),
     juejin: sanitizeWebArticleStatus(raw.juejin),
-    zhihu: sanitizeWebArticleStatus(raw.zhihu)
+    zhihu: sanitizeWebArticleStatus(raw.zhihu),
+    tiktok: sanitizeTikTokStatus(raw.tiktok)
   };
 }
 
@@ -892,7 +937,8 @@ export function migrateProjectDocument(
     'wechat-channels': sanitizeDraft('wechat-channels', rawDrafts['wechat-channels'], warnings),
     devto: sanitizeDraft('devto', rawDrafts.devto, warnings),
     juejin: sanitizeDraft('juejin', rawDrafts.juejin, warnings),
-    zhihu: sanitizeDraft('zhihu', rawDrafts.zhihu, warnings)
+    zhihu: sanitizeDraft('zhihu', rawDrafts.zhihu, warnings),
+    tiktok: sanitizeDraft('tiktok', rawDrafts.tiktok, warnings)
   };
   const revisions = sanitizeRevisions(raw.revisions, warnings);
   const status = sanitizeStatus(raw.status, projectFilePath);
@@ -959,7 +1005,8 @@ function buildRevisionDraftMap(drafts: Record<PlatformId, PlatformDraft>): Recor
     'wechat-channels': structuredClone(drafts['wechat-channels'] ?? createEmptyDraft('wechat-channels')),
     devto: structuredClone(drafts.devto ?? createEmptyDraft('devto')),
     juejin: structuredClone(drafts.juejin ?? createEmptyDraft('juejin')),
-    zhihu: structuredClone(drafts.zhihu ?? createEmptyDraft('zhihu'))
+    zhihu: structuredClone(drafts.zhihu ?? createEmptyDraft('zhihu')),
+    tiktok: structuredClone(drafts.tiktok ?? createEmptyDraft('tiktok'))
   };
 }
 
@@ -990,7 +1037,8 @@ export function prepareProjectForSave(
     'wechat-channels': project.drafts['wechat-channels'] ?? createEmptyDraft('wechat-channels'),
     devto: project.drafts.devto ?? createEmptyDraft('devto'),
     juejin: project.drafts.juejin ?? createEmptyDraft('juejin'),
-    zhihu: project.drafts.zhihu ?? createEmptyDraft('zhihu')
+    zhihu: project.drafts.zhihu ?? createEmptyDraft('zhihu'),
+    tiktok: project.drafts.tiktok ?? createEmptyDraft('tiktok')
   };
 
   if (revisionReason && revisionReason.trim()) {

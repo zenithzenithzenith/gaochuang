@@ -16,6 +16,7 @@ import {
   YOUTUBE_LIMITS
 } from '../../../shared/video-adapters';
 import { DEVTO_LIMITS, validateDevtoDraft } from '../../../shared/devto';
+import { composeTikTokCaption, TIKTOK_LIMITS, validateTikTokDraft } from '../../../shared/tiktok';
 import { CreatorIcon } from '../Icon';
 import { MaterialPreviewCard } from './MaterialPreviewCard';
 import type {
@@ -143,6 +144,7 @@ const PlatformEditCard = ({
   const [topicInput, setTopicInput] = useState('');
   const isVideoPlatform = isVideoPlatformId(platform.platform);
   const isYouTube = platform.platform === 'youtube';
+  const isTikTok = platform.platform === 'tiktok';
   const isDevto = platform.platform === 'devto';
   const isWechatMp = platform.platform === 'wechat-mp';
   const isNativeArticle = isDevto || isWechatMp;
@@ -183,7 +185,9 @@ const PlatformEditCard = ({
             ? validateWechatChannelsDraft(draft, videoMedia)
             : platform.platform === 'youtube'
               ? validateYouTubeDraft(draft, videoMedia)
-              : null;
+              : platform.platform === 'tiktok'
+                ? validateTikTokDraft(draft, videoMedia)
+                : null;
   const devtoValidation = isDevto ? validateDevtoDraft(draft) : null;
 
   const kuaishouCombinedChars =
@@ -193,6 +197,10 @@ const PlatformEditCard = ({
   const wechatChannelsCombinedChars =
     platform.platform === 'wechat-channels'
       ? Array.from(composeWechatChannelsDescription(draft.title, draft.body)).length
+      : 0;
+  const tiktokCombinedChars =
+    platform.platform === 'tiktok'
+      ? Array.from(composeTikTokCaption(draft.title, draft.body, draft.topics)).length
       : 0;
 
   const paragraphs = draft.body
@@ -227,7 +235,9 @@ const PlatformEditCard = ({
                       ? '稀土掘金技术文章标题'
                       : platform.platform === 'zhihu'
                         ? '知乎专栏「写文章」标题'
-                        : 'YouTube 视频标题';
+                        : platform.platform === 'tiktok'
+                          ? 'TikTok 短视频标题 / 钩子'
+                          : 'YouTube 视频标题';
 
   const titlePlaceholder =
     platform.platform === 'xhs'
@@ -248,9 +258,11 @@ const PlatformEditCard = ({
                     ? '输入稀土掘金技术文章标题'
                     : platform.platform === 'zhihu'
                       ? '输入知乎专栏文章标题'
-                      : platform.platform === 'youtube'
-                        ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
-                        : '输入文章标题';
+                      : platform.platform === 'tiktok'
+                        ? '输入 TikTok 短视频钩子标题（导出时合并入文案）'
+                        : platform.platform === 'youtube'
+                          ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
+                          : '输入文章标题';
 
   const bodyFieldLabel =
     platform.platform === 'csdn'
@@ -271,9 +283,11 @@ const PlatformEditCard = ({
                 ? '视频描述（与标题+话题合计 ≤ 1000 字）'
                 : platform.platform === 'wechat-mp'
                   ? '图文正文（支持 HTML 段落）'
-                  : platform.platform === 'youtube'
-                    ? '视频简介（Description）'
-                    : '作品简介';
+                  : platform.platform === 'tiktok'
+                    ? '短视频文案（与标题+话题合计 ≤ 2200 字，于 TikTok 粘贴）'
+                    : platform.platform === 'youtube'
+                      ? '视频简介（Description）'
+                      : '作品简介';
 
   const titleLimitSuffix =
     platform.platform === 'xhs'
@@ -556,7 +570,9 @@ const PlatformEditCard = ({
                       ? `合并 ${kuaishouCombinedChars} / ${KUAISHOU_LIMITS.maxCaptionWithTagsChars} 字`
                       : platform.platform === 'wechat-channels'
                         ? `合并 ${wechatChannelsCombinedChars} / ${WECHAT_CHANNELS_LIMITS.maxDescriptionWithTagsChars} 字`
-                        : `${Array.from(draft.body).length} 字 · ${paragraphs.length} 段`}
+                        : platform.platform === 'tiktok'
+                          ? `合并 ${tiktokCombinedChars} / ${TIKTOK_LIMITS.maxCaptionChars} 字`
+                          : `${Array.from(draft.body).length} 字 · ${paragraphs.length} 段`}
                   </span>
                 </span>
                 <textarea
@@ -581,7 +597,9 @@ const PlatformEditCard = ({
                           ? ` / ${WECHAT_CHANNELS_LIMITS.maxTags}`
                           : platform.platform === 'devto'
                             ? ` / ${DEVTO_LIMITS.maxTags}`
-                            : ''}
+                            : platform.platform === 'tiktok'
+                              ? ` / ${TIKTOK_LIMITS.maxTags}`
+                              : ''}
                   </span>
                 </span>
                 <div className="ct-topic-row">
@@ -720,6 +738,39 @@ const PlatformEditCard = ({
                         onClick={actions.onExportPublishBundle}
                       >
                         导出发布包
+                      </button>
+                    )}
+                  </>
+                ) : isTikTok ? (
+                  <>
+                    {actions.onFocusNativeCard && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onFocusNativeCard}
+                      >
+                        查看 TikTok 收件箱卡
+                      </button>
+                    )}
+                    {actions.onExportPublishBundle && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onExportPublishBundle}
+                      >
+                        导出发布包
+                      </button>
+                    )}
+                    {actions.onOpenOfficialCreatorPage && (
+                      <button
+                        className="ct-toolbar-btn"
+                        type="button"
+                        disabled={actions.disabled}
+                        onClick={actions.onOpenOfficialCreatorPage}
+                      >
+                        打开 TikTok Studio
                       </button>
                     )}
                   </>
@@ -909,6 +960,17 @@ const PlatformEditCard = ({
                 >
                   <CreatorIcon name="video" size={13} />
                   前往私密上传卡
+                </button>
+              ) : isTikTok ? (
+                <button
+                  type="button"
+                  className="ct-btn ct-btn-primary ct-btn-sm"
+                  disabled={!actions?.onFocusNativeCard}
+                  title="在右侧 TikTok 卡片配置授权、分块上传视频至 TikTok 收件箱或导出发布包"
+                  onClick={() => actions?.onFocusNativeCard?.()}
+                >
+                  <CreatorIcon name="video" size={13} />
+                  前往 TikTok 收件箱卡
                 </button>
               ) : isNativeArticle ? (
                 <button

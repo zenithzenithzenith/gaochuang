@@ -32,6 +32,11 @@
       from: 'tools/wechat-draft-bridge',
       to: 'wechat-draft-bridge',
       filter: ['**/*']
+    },
+    {
+      from: 'tools/tiktok-upload-bridge',
+      to: 'tiktok-upload-bridge',
+      filter: ['**/*']
     }
   ],
   asar: true,

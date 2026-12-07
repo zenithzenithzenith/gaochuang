@@ -1,15 +1,17 @@
-// 七平台 + 公众号桥接的 Windows 验收运行器（round 2 收尾）。
+// 12 平台完整验收运行器（含阶段 1 修复、DEV、掘金、知乎、TikTok 与既有 8 平台）。
 //
 // 结果分三段写入 docs/round2-acceptance-results.json：
-//   simulation：离线自动化（七平台隔离、B 站完整用例、公众号桥接闭环与配置）。
+//   simulation：离线自动化（两处修复回归、12 平台隔离、v4/v5->v6 备份失败回滚与升级、
+//               公众号/视频号/B 站/DEV/掘金/知乎/TikTok 完整闭环）。
 //   windows：用 release/win-unpacked/GaoChuang.exe 启动真实窗口，独立 --data-dir；
-//            - 检查七个平台入口；
-//            - 从公众号卡片配置本地桥接服务，带正文图与封面创建草稿；
-//            - 用同一草稿 ID 更新；
-//            - 把假微信接口切到 readbackMismatch，确认保留草稿 ID 并显示「待核对」。
-//   realAccount：真实 B 站/公众号账号验证，没有测试账号时记录 not-run，不伪造通过。
-//
-// 所有远端平台都通过 --host-resolver-rules 阻断；桥接与假微信只监听 127.0.0.1。
+//            - 注入真实 v5 八平台存档，验证升级到 v6 + 逐字节 .v5.bak + 既有 8 平台完整保留；
+//            - 验证全部 12 个平台入口与卡片；
+//            - 验证单平台 AI 生成（DEV / TikTok）且其余 11 平台逐字节不变；
+//            - 复跑公众号「首次等待 draft/get 期间改发布说明标题，两次保存只有 1 次 add、第二次走 update」；
+//            - 验证 DEV 本地假 Forem 服务创建/读回/同 ID 更新（恒为 published: false）；
+//            - 验证 TikTok 本地桥接 + 假 TikTok API（OAuth + 分块上传 + SEND_TO_USER_INBOX 收件箱回执）；
+//            - 校验打包产物随附的 MIT 许可文件与 TikTok 桥接服务资源。
+//   realAccount：真实在线账号与应用审批验收状态，未具备真实凭据时全部诚实标记待实测。
 //
 // 用法：
 //   node tests/round2-acceptance.mjs                 # 全部
@@ -17,6 +19,7 @@
 //   node tests/round2-acceptance.mjs --json <path>   # 自定义结果文件
 
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -34,16 +37,56 @@ const REPORT_PATH = path.resolve(
   jsonIndex >= 0 && args[jsonIndex + 1] ? args[jsonIndex + 1] : 'docs/round2-acceptance-results.json'
 );
 
-const ALL_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels', 'wechat-mp'];
-const LEGACY_V4_PLATFORMS = ['xhs', 'csdn', 'douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-mp'];
-const PLATFORM_LABELS = ['小红书', 'CSDN', '抖音', 'YouTube', '快手', '哔哩哔哩', '视频号', '公众号'];
-const BRIDGE_TOKEN = 'round2-bridge-token-123456';
+const ALL_PLATFORMS = [
+  'xhs',
+  'csdn',
+  'douyin',
+  'youtube',
+  'kuaishou',
+  'bilibili',
+  'wechat-channels',
+  'wechat-mp',
+  'devto',
+  'juejin',
+  'zhihu',
+  'tiktok'
+];
+const LEGACY_V5_PLATFORMS = [
+  'xhs',
+  'csdn',
+  'douyin',
+  'youtube',
+  'kuaishou',
+  'bilibili',
+  'wechat-channels',
+  'wechat-mp'
+];
+const NEW_FOUR_PLATFORMS = ['devto', 'juejin', 'zhihu', 'tiktok'];
+const PLATFORM_LABELS = [
+  '小红书',
+  'CSDN',
+  '抖音',
+  'YouTube',
+  '快手',
+  '哔哩哔哩',
+  '视频号',
+  '公众号',
+  'DEV',
+  '稀土掘金',
+  '知乎专栏',
+  'TikTok'
+];
+
+const WECHAT_BRIDGE_TOKEN = 'round2-bridge-token-123456';
+const TIKTOK_BRIDGE_TOKEN = 'tiktok-win-bridge-token-99887766';
+const DEVTO_API_KEY = 'devto_win_test_key_001122334455';
 const PACKAGED_EXE = path.join(PROJECT_ROOT, 'release', 'win-unpacked', 'GaoChuang.exe');
 
 const { ProjectDiskStore } = await import('../dist-electron/main/project-disk-store.js');
 const { createDefaultProjectV3 } = await import('../dist-electron/shared/project-migration.js');
 const { exportVideoPublishBundle } = await import('../dist-electron/main/adapters/video-export.js');
 const { startFakeWechatApi } = await import('./fixtures/wechat/fake-wechat-api.mjs');
+const { startFakeTikTokApi } = await import('./fixtures/tiktok/fake-tiktok-api.mjs');
 
 function nowIso() {
   return new Date().toISOString();
@@ -57,10 +100,14 @@ function makeRoot(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function listen(server) {
+function getFreePort() {
   return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
   });
 }
 
@@ -88,6 +135,105 @@ function stopProcessTree(pid) {
   spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
 }
 
+async function startFakeForemApi(expectedKey) {
+  let nextId = 8000;
+  const articles = new Map();
+  const requests = [];
+
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    const send = (status, data) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', Connection: 'close' });
+      res.end(JSON.stringify(data));
+    };
+
+    const key = req.headers['api-key'];
+    requests.push({ method: req.method, path: url.pathname, bodyText });
+    if (key !== expectedKey) {
+      send(401, { error: 'unauthorized', status: 401 });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/users/me') {
+      send(200, { id: 42, username: 'gaochuang_win', name: 'GaoChuang Win Tester' });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/articles/me/unpublished') {
+      send(200, [...articles.values()]);
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/articles') {
+      const payload = JSON.parse(bodyText || '{}')?.article || {};
+      if (payload.published !== false) {
+        send(400, { error: 'published must be false' });
+        return;
+      }
+      nextId += 1;
+      const record = {
+        id: nextId,
+        title: String(payload.title || ''),
+        body_markdown: String(payload.body_markdown || ''),
+        published: false,
+        tag_list: Array.isArray(payload.tags) ? payload.tags : [],
+        canonical_url: payload.canonical_url || null,
+        cover_image: payload.main_image || null,
+        url: `https://dev.to/gaochuang_win/draft-${nextId}`
+      };
+      articles.set(nextId, record);
+      send(201, record);
+      return;
+    }
+
+    const putMatch = url.pathname.match(/^\/api\/articles\/(\d+)$/);
+    if (req.method === 'PUT' && putMatch) {
+      const id = Number(putMatch[1]);
+      const existing = articles.get(id);
+      if (!existing) {
+        send(404, { error: 'not found' });
+        return;
+      }
+      const payload = JSON.parse(bodyText || '{}')?.article || {};
+      if (payload.published !== false) {
+        send(400, { error: 'published must be false' });
+        return;
+      }
+      const updated = {
+        ...existing,
+        title: String(payload.title || existing.title),
+        body_markdown: String(payload.body_markdown || existing.body_markdown),
+        published: false,
+        tag_list: Array.isArray(payload.tags) ? payload.tags : existing.tag_list
+      };
+      articles.set(id, updated);
+      send(200, updated);
+      return;
+    }
+
+    send(404, { error: 'not found' });
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const port = server.address().port;
+  return {
+    apiBase: `http://127.0.0.1:${port}`,
+    port,
+    articles,
+    requests,
+    async close() {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(() => resolve()));
+    }
+  };
+}
+
 function seedMedia(root) {
   const mediaDir = path.join(root, 'media');
   fs.mkdirSync(mediaDir, { recursive: true });
@@ -101,7 +247,8 @@ function seedMedia(root) {
     Buffer.from([0x00, 0x00, 0x00, 0x18]),
     Buffer.from('ftypisom', 'ascii'),
     Buffer.from([0x00, 0x00, 0x02, 0x00]),
-    Buffer.from('isomiso2avc1mp41', 'ascii')
+    Buffer.from('isomiso2avc1mp41', 'ascii'),
+    Buffer.alloc(4096, 0x2a)
   ]);
   fs.writeFileSync(videoPath, ftyp);
   return {
@@ -113,7 +260,7 @@ function seedMedia(root) {
   };
 }
 
-function seedProject(root, media) {
+function seedV5Project(root, media) {
   const workspaceDir = path.join(root, 'workspace');
   fs.mkdirSync(workspaceDir, { recursive: true });
   const store = new ProjectDiskStore(workspaceDir);
@@ -128,7 +275,7 @@ function seedProject(root, media) {
     updatedAt: '2026-12-07 09:00:00',
     placement: { kind: 'canvas', canvasX: 320, canvasY: 180 },
     canvasPosition: { canvasX: 320, canvasY: 180, width: 260, height: 180 },
-    boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili']
+    boundPlatformIds: ['douyin', 'youtube', 'kuaishou', 'bilibili', 'wechat-channels']
   };
   const cover = {
     id: 'img_round2_cover',
@@ -142,63 +289,82 @@ function seedProject(root, media) {
     path: media.bodyPath,
     sizeBytes: media.bodySizeBytes
   };
-  // 写入真实 v4 七平台原档，验证打包版 GaoChuang.exe 启动时自动 v4→v5 迁移、
-  // 首次写盘保留 .v4.bak 原档备份，并逐字节保留既有七个平台稿件。
-  const legacyV4Project = {
-    version: 4,
-    projectName: 'round2 Windows 七平台→八平台实窗工作区',
+
+  // 写入真实 v5 八平台原档，验证打包版 GaoChuang.exe 启动时自动 v5→v6 迁移、
+  // 首次写盘保留逐字节 .v5.bak 原档备份，并保留既有 8 个平台稿件、素材、历史与回执。
+  const legacyV5Project = {
+    version: 5,
+    projectName: 'v5 八平台→v6 十二平台实窗升级工作区',
     material: {
-      title: '稿窗八平台 Windows 实窗回归',
+      title: '稿窗十二平台 Windows 实窗回归',
       sourcePath: null,
-      content: '# Windows 实窗回归\n\n仅使用本地素材与模拟响应，不访问真实平台。版本 v0.1.0，命令 npm test。限制：视频号登录验证、原创声明与最终发表由作者操作。',
+      content:
+        '# Windows 实窗回归\n\n仅使用本地素材与模拟响应，不访问真实平台。版本 v0.2.0，命令 npm test。限制：所有平台公开发布均由作者手动确认。',
       importedAt: '2026-12-07 09:00:00',
       images: [cover, bodyImage]
     },
     notes: [videoNote],
-    openPlatforms: [...LEGACY_V4_PLATFORMS],
+    openPlatforms: [...LEGACY_V5_PLATFORMS],
     drafts: {
-      xhs: { ...initial.drafts.xhs, title: '实窗小红书稿', body: '实窗小红书正文' },
-      csdn: { ...initial.drafts.csdn, title: '实窗 CSDN 稿', body: '## 实窗 CSDN 正文' },
+      xhs: { ...initial.drafts.xhs, title: '实窗小红书 v5 原稿', body: '实窗小红书 v5 正文' },
+      csdn: { ...initial.drafts.csdn, title: '实窗 CSDN v5 原稿', body: '## 实窗 CSDN v5 正文' },
       douyin: {
         ...initial.drafts.douyin,
-        title: '实窗抖音标题',
-        body: '实窗抖音简介',
+        title: '实窗抖音 v5 标题',
+        body: '实窗抖音 v5 简介',
         videoAssetId: videoNote.id,
         coverAssetId: cover.id
       },
       youtube: {
         ...initial.drafts.youtube,
-        title: 'Windows 实窗 YouTube 私密上传布局回归：这是一段特意写得很长的标题，用于确认 Ctrl 滚轮缩放时卡片内部文字不会随宽度变化而重新换行。',
-        body: 'Windows 实窗 YouTube 简介，仅本地测试。',
+        title: 'Windows v5 YouTube Title Preserved',
+        body: 'Windows v5 YouTube description.',
         videoAssetId: videoNote.id,
         coverAssetId: null
       },
       kuaishou: {
         ...initial.drafts.kuaishou,
-        title: '实窗快手标题',
-        body: '实窗快手简介',
+        title: '实窗快手 v5 标题',
+        body: '实窗快手 v5 简介',
         videoAssetId: videoNote.id,
         coverAssetId: cover.id
       },
       bilibili: {
         ...initial.drafts.bilibili,
-        title: '实窗 B 站标题',
-        body: '实窗 B 站简介，仅本地测试。',
+        title: '实窗 B 站 v5 标题',
+        body: '实窗 B 站 v5 简介',
+        videoAssetId: videoNote.id,
+        coverAssetId: cover.id
+      },
+      'wechat-channels': {
+        ...initial.drafts['wechat-channels'],
+        title: '实窗视频号 v5 标题',
+        body: '实窗视频号 v5 描述',
         videoAssetId: videoNote.id,
         coverAssetId: cover.id
       },
       'wechat-mp': {
         ...initial.drafts['wechat-mp'],
-        title: '实窗公众号草稿',
-        body: '<p>这是公众号桥接实窗验收正文。</p><p>版本 v0.1.0，命令 npm test。</p>![正文图](image:img_round2_body)',
+        title: '实窗公众号 v5 草稿',
+        body: '<p>这是公众号桥接实窗验收正文。</p><p>版本 v0.2.0，命令 npm test。</p>![正文图](image:img_round2_body)',
         imageIds: [bodyImage.id],
         coverAssetId: cover.id
       }
     },
-    revisions: [],
+    revisions: [
+      {
+        id: 'rev_v5_snapshot_1',
+        createdAt: '2026-12-07 08:55:00',
+        reason: 'v5 既有八平台历史快照',
+        platform: 'all',
+        xhs: { ...initial.drafts.xhs, title: 'v5 历史小红书', body: 'v5 历史正文' },
+        csdn: { ...initial.drafts.csdn, title: 'v5 历史 CSDN', body: '## v5 历史 CSDN' }
+      }
+    ],
     status: {
       ...initial.status,
       localSavedAt: '2026-12-07 09:00:00',
+      xhsDraftId: 'xhs_v5_receipt_preserved',
       douyin: {
         stage: 'draft_save_requested',
         filledAt: '2026-12-07 09:01:00',
@@ -210,14 +376,17 @@ function seedProject(root, media) {
         lastExportDir: null,
         lastError: null
       },
-      kuaishou: {
+      'wechat-channels': {
         stage: 'draft_save_requested',
-        filledAt: '2026-12-07 09:02:00',
-        fillSummary: '保存结果待核实，请从草稿箱重开核对。',
+        filledAt: '2026-12-07 09:03:00',
+        fillSummary: '已请求存稿，待从视频号草稿箱重开核对。',
         filledFields: ['视频', '描述'],
         draftSupported: true,
-        draftSaveRequestedAt: '2026-12-07 09:02:00',
+        draftSaveRequestedAt: '2026-12-07 09:03:00',
         draftTextVerifiedAt: null,
+        draftId: 'wxch_v5_receipt_001',
+        draftEditUrl: 'https://channels.weixin.qq.com/platform/post/create?feedId=wxch_v5_receipt_001',
+        mediaVerified: false,
         lastExportDir: null,
         lastError: null
       },
@@ -230,14 +399,19 @@ function seedProject(root, media) {
       }
     }
   };
-  delete legacyV4Project.status['wechat-channels'];
-  const v4Raw = JSON.stringify(legacyV4Project, null, 2);
-  fs.writeFileSync(store.projectFilePath, v4Raw, 'utf8');
+  delete legacyV5Project.status.devto;
+  delete legacyV5Project.status.juejin;
+  delete legacyV5Project.status.zhihu;
+  delete legacyV5Project.status.tiktok;
+
+  const v5Raw = JSON.stringify(legacyV5Project, null, 2);
+  fs.writeFileSync(store.projectFilePath, v5Raw, 'utf8');
   return {
     workspaceDir,
     projectFilePath: store.projectFilePath,
-    v4Raw,
-    legacyV4Drafts: legacyV4Project.drafts
+    v5Raw,
+    legacyV5Drafts: legacyV5Project.drafts,
+    legacyV5RevisionId: 'rev_v5_snapshot_1'
   };
 }
 
@@ -249,7 +423,10 @@ async function runSimulation() {
     'tests/wechat-channels-adapter.test.mjs',
     'tests/wechat-draft-bridge.test.mjs',
     'tests/wechat-draft-bridge-config.test.mjs',
-    'tests/wechat-mp-receipt.test.mjs'
+    'tests/wechat-mp-receipt.test.mjs',
+    'tests/devto-service.test.mjs',
+    'tests/juejin-zhihu-adapters.test.mjs',
+    'tests/tiktok-bridge.test.mjs'
   ];
   const res = spawnSync(process.execPath, ['--test', '--test-reporter', 'tap', ...files], {
     cwd: PROJECT_ROOT,
@@ -275,8 +452,8 @@ async function runSimulation() {
   };
 }
 
-function startBridge(env) {
-  const child = spawn(process.execPath, [path.join(PROJECT_ROOT, 'tools', 'wechat-draft-bridge', 'src', 'index.mjs')], {
+function startNodeService(scriptPath, env) {
+  const child = spawn(process.execPath, [scriptPath], {
     cwd: PROJECT_ROOT,
     env: { ...process.env, ...env },
     windowsHide: true,
@@ -320,7 +497,7 @@ function connectCdp(wsUrl) {
                 pending.delete(id);
                 rej(new Error(`CDP ${method} timeout`));
               }
-            }, 15000);
+            }, 20000);
           });
         },
         evaluate(expression) {
@@ -386,37 +563,44 @@ async function poll(fn, timeoutMs, label) {
 const UI_PROBE = `(() => {
   const chips = [...document.querySelectorAll('.ws-platform-chip')].map((el) => el.textContent.trim());
   const cards = [...document.querySelectorAll('.card-board')].map((el) => el.getAttribute('aria-label') || '');
-  const wx = document.querySelector('.wxmp-card');
+  const wx = document.querySelector('.wxmp-card:not(.devto-card):not(.tiktok-card)');
+  const devto = document.querySelector('.devto-card');
+  const tiktok = document.querySelector('.tiktok-card');
   return {
     chipCount: chips.length,
     chips,
     cardCount: cards.length,
     cards,
     wxFound: Boolean(wx),
-    wxStage: document.querySelector('.wxmp-stage-pill')?.textContent?.trim() || null,
+    wxStage: wx?.querySelector('.wxmp-stage-pill')?.textContent?.trim() || null,
     wxTitle: wx?.querySelector('.wxmp-summary-grid dd')?.textContent?.trim() || null,
     wxMediaId: wx ? [...wx.querySelectorAll('.wxmp-summary-grid dd')][4]?.textContent?.trim() : null,
     wxCoverMediaId: wx ? [...wx.querySelectorAll('.wxmp-summary-grid dd')][5]?.textContent?.trim() : null,
-    wxHint: wx?.querySelector('.wxmp-inline-alert.is-ok, .wxmp-inline-alert.is-warn')?.textContent?.trim() || null,
-    confirmOpen: Boolean(document.querySelector('dialog.wxmp-confirm-dialog[open]'))
+    devtoFound: Boolean(devto),
+    devtoStage: devto?.querySelector('.wxmp-stage-pill')?.textContent?.trim() || null,
+    tiktokFound: Boolean(tiktok),
+    tiktokStage: tiktok?.querySelector('.wxmp-stage-pill')?.textContent?.trim() || null,
+    wxConfirmOpen: Boolean(wx?.querySelector('dialog.wxmp-confirm-dialog[open]'))
   };
 })()`;
 
 const OPEN_WECHAT_CONFIG = `(() => {
-  const btn = [...document.querySelectorAll('.wxmp-section button')].find((b) => /配置桥接|修改配置/.test(b.textContent));
+  const wx = document.querySelector('.wxmp-card:not(.devto-card):not(.tiktok-card)');
+  const btn = [...(wx?.querySelectorAll('.wxmp-section button') || [])].find((b) => /配置桥接|修改配置/.test(b.textContent));
   if (!btn) return { ok: false, reason: 'config button not found' };
   btn.click();
   return { ok: true };
 })()`;
 
 const FILL_WECHAT_CONFIG = (baseUrl, token) => `(() => {
+  const wx = document.querySelector('.wxmp-card:not(.devto-card):not(.tiktok-card)');
   const setVal = (el, value) => {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(el, value);
     el.dispatchEvent(new Event('input', { bubbles: true }));
   };
-  const base = document.querySelector('input[name="baseUrl"]');
-  const token = document.querySelector('input[name="accessToken"]');
+  const base = wx?.querySelector('input[name="baseUrl"]');
+  const token = wx?.querySelector('input[name="accessToken"]');
   if (!base || !token) return { ok: false, reason: 'config inputs not found' };
   setVal(base, ${JSON.stringify(baseUrl)});
   setVal(token, ${JSON.stringify(token)});
@@ -427,58 +611,91 @@ const FILL_WECHAT_CONFIG = (baseUrl, token) => `(() => {
 })()`;
 
 const SAVE_WECHAT = `(() => {
-  const btn = [...document.querySelectorAll('.wxmp-upload-actions button')].find((b) => /存入公众号草稿箱|更新同一公众号草稿/.test(b.textContent));
+  const wx = document.querySelector('.wxmp-card:not(.devto-card):not(.tiktok-card)');
+  const btn = [...(wx?.querySelectorAll('.wxmp-upload-actions button') || [])].find((b) => /存入公众号草稿箱|更新同一公众号草稿/.test(b.textContent));
   if (!btn || btn.disabled) return { ok: false, reason: btn ? 'disabled' : 'not found' };
   btn.click();
   return { ok: true };
 })()`;
 
 const CONFIRM_WECHAT = `(() => {
-  const btn = document.querySelector('dialog.wxmp-confirm-dialog[open] button[value="confirm"]');
+  const wx = document.querySelector('.wxmp-card:not(.devto-card):not(.tiktok-card)');
+  const btn = wx?.querySelector('dialog.wxmp-confirm-dialog[open] button[value="confirm"]');
   if (!btn) return { ok: false, reason: 'confirm dialog not open' };
   btn.click();
   return { ok: true };
 })()`;
 
-const SETUP_CSDN_PROJECT_LISTENER = `(() => {
-  window.__round2CsdnTitles = [];
-  window.__round2OffProjectUpdated = window.gaoChuangApi.onProjectUpdated((project) => {
-    window.__round2CsdnTitles.push(project?.drafts?.csdn?.title ?? null);
-  });
-  return true;
-})()`;
-
-const READ_LAST_CSDN_TITLE = `(() => {
-  const titles = window.__round2CsdnTitles || [];
-  return titles.length ? titles[titles.length - 1] : null;
-})()`;
+function verifyPackagedResources() {
+  const resDir = path.join(PROJECT_ROOT, 'release', 'win-unpacked', 'resources');
+  const expectedFiles = [
+    path.join(resDir, 'licenses', 'THIRD_PARTY_NOTICES.md'),
+    path.join(resDir, 'licenses', 'devto-client-MIT.txt'),
+    path.join(resDir, 'licenses', 'SyncCaster-MIT.txt'),
+    path.join(resDir, 'licenses', 'pointman-tiktok-MIT.txt'),
+    path.join(resDir, 'tiktok-upload-bridge', 'src', 'bridge.mjs'),
+    path.join(resDir, 'tiktok-upload-bridge', 'src', 'index.mjs')
+  ];
+  const entries = expectedFiles.map((filePath) => ({
+    file: path.relative(resDir, filePath).replace(/\\/g, '/'),
+    exists: fs.existsSync(filePath)
+  }));
+  return { ok: entries.every((e) => e.exists), entries };
+}
 
 async function runWindows() {
   if (!fs.existsSync(PACKAGED_EXE)) {
     throw new Error(`packaged exe missing: ${PACKAGED_EXE} (run npm run pack:dir first)`);
   }
-  const root = makeRoot('gaochuang-round2-win-');
+  const resourcesCheck = verifyPackagedResources();
+  const root = makeRoot('gaochuang-12plat-win-');
   const media = seedMedia(root);
-  const seeded = seedProject(root, media);
-  const fake = await startFakeWechatApi({});
-  const fakePort = Number(new URL(fake.apiBase).port);
-  const bridgePort = await new Promise((resolve) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const p = s.address().port;
-      s.close(() => resolve(p));
-    });
+  const seeded = seedV5Project(root, media);
+
+  // Local fake WeChat API + WeChat draft bridge
+  const fakeWechat = await startFakeWechatApi({});
+  const fakeWechatPort = Number(new URL(fakeWechat.apiBase).port);
+  const wechatBridgePort = await getFreePort();
+  const wechatBridge = startNodeService(
+    path.join(PROJECT_ROOT, 'tools', 'wechat-draft-bridge', 'src', 'index.mjs'),
+    {
+      WECHAT_MP_APPID: 'wx0000000000000000',
+      WECHAT_MP_APPSECRET: 'fake-appsecret-not-real-0000000000',
+      WECHAT_DRAFT_BRIDGE_TOKEN: WECHAT_BRIDGE_TOKEN,
+      WECHAT_DRAFT_BRIDGE_HOST: '127.0.0.1',
+      WECHAT_DRAFT_BRIDGE_PORT: String(wechatBridgePort),
+      WECHAT_DRAFT_BRIDGE_API_BASE: `http://127.0.0.1:${fakeWechatPort}`,
+      WECHAT_DRAFT_BRIDGE_TIMEOUT_MS: '8000'
+    }
+  );
+  await waitForPort(wechatBridgePort, 15000);
+
+  // Local fake Forem (DEV) API
+  const fakeForem = await startFakeForemApi(DEVTO_API_KEY);
+
+  // Local fake TikTok API + packaged TikTok upload bridge
+  const fakeTikTok = await startFakeTikTokApi({
+    statusSequence: ['SEND_TO_USER_INBOX']
   });
-  const bridge = startBridge({
-    WECHAT_MP_APPID: 'wx0000000000000000',
-    WECHAT_MP_APPSECRET: 'fake-appsecret-not-real-0000000000',
-    WECHAT_DRAFT_BRIDGE_TOKEN: BRIDGE_TOKEN,
-    WECHAT_DRAFT_BRIDGE_HOST: '127.0.0.1',
-    WECHAT_DRAFT_BRIDGE_PORT: String(bridgePort),
-    WECHAT_DRAFT_BRIDGE_API_BASE: `http://127.0.0.1:${fakePort}`,
-    WECHAT_DRAFT_BRIDGE_TIMEOUT_MS: '8000'
+  const tiktokBridgePort = await getFreePort();
+  const tiktokBridgeScript = fs.existsSync(
+    path.join(PROJECT_ROOT, 'release', 'win-unpacked', 'resources', 'tiktok-upload-bridge', 'src', 'index.mjs')
+  )
+    ? path.join(PROJECT_ROOT, 'release', 'win-unpacked', 'resources', 'tiktok-upload-bridge', 'src', 'index.mjs')
+    : path.join(PROJECT_ROOT, 'tools', 'tiktok-upload-bridge', 'src', 'index.mjs');
+  const tiktokBridge = startNodeService(tiktokBridgeScript, {
+    TIKTOK_CLIENT_KEY: 'fake_tt_client_key',
+    TIKTOK_CLIENT_SECRET: 'fake_tt_client_secret',
+    TIKTOK_REDIRECT_URI: 'https://example.invalid/tiktok/callback',
+    TIKTOK_BRIDGE_TOKEN: TIKTOK_BRIDGE_TOKEN,
+    HOST: '127.0.0.1',
+    PORT: String(tiktokBridgePort),
+    TIKTOK_BRIDGE_HOST: '127.0.0.1',
+    TIKTOK_BRIDGE_PORT: String(tiktokBridgePort),
+    TIKTOK_API_BASE: fakeTikTok.apiBase,
+    TIKTOK_TOKEN_FILE: path.join(root, 'tiktok-bridge-tokens.json')
   });
-  await waitForPort(bridgePort, 15000);
+  await waitForPort(tiktokBridgePort, 15000);
 
   const port = 39200 + Math.floor(Math.random() * 500);
   const child = spawn(
@@ -505,122 +722,141 @@ async function runWindows() {
     exe: PACKAGED_EXE,
     dataDir: path.join(root, 'userdata'),
     workspaceProject: seeded.projectFilePath,
-    fakeWechatPort: fakePort,
-    bridgePort,
-    bridgeUrl: `http://127.0.0.1:${bridgePort}`,
+    packagedResources: resourcesCheck,
     remoteDebuggingPort: port,
     started: false,
     uiFirstFrame: false,
-    v4ToV5Migration: null,
-    eightPlatforms: null,
-    wechatChannels: null,
-    wechat: {
-      configured: false,
-      firstSave: null,
-      parallelFirstSaveBlocked: null,
-      ordinarySavePreservedReceipt: null,
-      update: null,
-      sameImage: null,
-      concurrentEdit: null,
-      readbackMismatch: null
-    },
+    v5ToV6Migration: null,
+    twelvePlatforms: null,
+    singlePlatformGeneration: null,
+    wechatMpRegression: null,
+    devtoLiveWindow: null,
+    tiktokLiveWindow: null,
     fatalStderr: [],
     status: 'failed',
     startedAt: nowIso()
   };
 
   try {
+    if (!resourcesCheck.ok) {
+      throw new Error(`missing packaged resources: ${JSON.stringify(resourcesCheck.entries)}`);
+    }
     const ui = await waitForUiTarget(port, 40000);
     result.started = true;
     const cdp = await connectCdp(ui.webSocketDebuggerUrl);
     try {
-      const initialProbe = await poll(async () => {
+      // 1. Initial boot with v5 8-platform archive -> verify 12 platform chips & 8 open cards
+      await poll(async () => {
         const p = await cdp.evaluate(UI_PROBE);
-        return p?.wxFound && p?.chipCount === 8 && p?.cardCount === 7 ? p : null;
-      }, 30000, 'initial seven legacy cards + 8 platform chips + WeChat card');
+        return p?.wxFound && p?.chipCount === 12 && p?.cardCount === 8 ? p : null;
+      }, 30000, 'initial 8 legacy cards + 12 platform chips');
       result.uiFirstFrame = true;
 
-      // 打开第 8 张卡片（微信视频号），同时触发首次 v5 落盘并生成 .v4.bak 原档备份
-      const openWxCh = await cdp.evaluate(`window.gaoChuangApi.setPlatformCardOpen('wechat-channels', true)`);
-      if (!openWxCh?.ok) throw new Error(`open wechat-channels card failed: ${JSON.stringify(openWxCh)}`);
-      const probe = await poll(async () => {
+      // 2. Open all 4 new cards (devto, juejin, zhihu, tiktok) -> triggers first v5->v6 save + .v5.bak
+      for (const pid of NEW_FOUR_PLATFORMS) {
+        const openRes = await cdp.evaluate(`window.gaoChuangApi.setPlatformCardOpen(${JSON.stringify(pid)}, true)`);
+        if (!openRes?.ok) throw new Error(`open ${pid} card failed: ${JSON.stringify(openRes)}`);
+      }
+      const probe12 = await poll(async () => {
         const p = await cdp.evaluate(UI_PROBE);
-        return p?.wxFound && p?.chipCount === 8 && p?.cardCount === 8 ? p : null;
-      }, 20000, 'all eight platform cards including wechat-channels');
+        return p?.wxFound && p?.devtoFound && p?.tiktokFound && p?.chipCount === 12 && p?.cardCount === 12 ? p : null;
+      }, 25000, 'all 12 platform cards open');
 
-      const v4BakPath = path.join(seeded.workspaceDir, 'project-workspace.v4.bak');
-      const v5DiskAfterOpen = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      const v4BakMatches = fs.existsSync(v4BakPath) && fs.readFileSync(v4BakPath, 'utf8') === seeded.v4Raw;
-      const preservedSeven = LEGACY_V4_PLATFORMS.every(
-        (pid) => v5DiskAfterOpen.drafts?.[pid]?.title === seeded.legacyV4Drafts[pid].title
+      const v5BakPath = path.join(seeded.workspaceDir, 'project-workspace.v5.bak');
+      const v6Disk = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      const v5BakMatches = fs.existsSync(v5BakPath) && fs.readFileSync(v5BakPath, 'utf8') === seeded.v5Raw;
+      const legacyEightDraftsPreserved = LEGACY_V5_PLATFORMS.every(
+        (pid) => v6Disk.drafts?.[pid]?.title === seeded.legacyV5Drafts[pid].title
       );
-      result.v4ToV5Migration = {
-        diskVersion: v5DiskAfterOpen.version,
-        v4BackupExists: fs.existsSync(v4BakPath),
-        v4BackupExactBytes: v4BakMatches,
-        legacySevenPreserved: preservedSeven
-      };
-      if (v5DiskAfterOpen.version !== 5) throw new Error(`expected v5 archive on disk, got ${v5DiskAfterOpen.version}`);
-      if (!v4BakMatches) throw new Error('.v4.bak missing or does not match original v4 archive bytes');
-      if (!preservedSeven) throw new Error('v4 -> v5 migration failed to preserve all 7 legacy platforms');
+      const legacyRevisionPreserved = Array.isArray(v6Disk.revisions) && v6Disk.revisions.some((r) => r.id === seeded.legacyV5RevisionId);
+      const legacyReceiptsPreserved =
+        v6Disk.status?.xhsDraftId === 'xhs_v5_receipt_preserved' &&
+        v6Disk.status?.['wechat-channels']?.draftId === 'wxch_v5_receipt_001' &&
+        v6Disk.status?.douyin?.stage === 'draft_save_requested';
 
-      result.eightPlatforms = {
-        chipCount: probe.chipCount,
-        cardCount: probe.cardCount,
-        labels: PLATFORM_LABELS.map((label) => ({
-          label,
-          present: probe.chips.some((text) => text.includes(label)) || probe.cards.some((text) => text.includes(label))
-        }))
+      result.v5ToV6Migration = {
+        diskVersion: v6Disk.version,
+        v5BackupExists: fs.existsSync(v5BakPath),
+        v5BackupExactBytes: v5BakMatches,
+        legacyEightDraftsPreserved,
+        legacyRevisionPreserved,
+        legacyReceiptsPreserved
       };
-      if (result.eightPlatforms.labels.some((item) => !item.present)) {
-        throw new Error(`missing platform labels in live window: ${JSON.stringify(result.eightPlatforms.labels)}`);
+      if (v6Disk.version !== 6) throw new Error(`expected v6 on disk, got ${v6Disk.version}`);
+      if (!v5BakMatches) throw new Error('.v5.bak missing or bytes do not match original v5 archive');
+      if (!legacyEightDraftsPreserved || !legacyRevisionPreserved || !legacyReceiptsPreserved) {
+        throw new Error(`v5 -> v6 migration lost legacy data: ${JSON.stringify(result.v5ToV6Migration)}`);
       }
 
-      // 验证视频号独立 WebContentsView、视频+封面绑定、单平台 AI 生成及发布包导出
-      const beforeWxChOthers = Object.fromEntries(
-        LEGACY_V4_PLATFORMS.map((pid) => [pid, JSON.stringify(v5DiskAfterOpen.drafts[pid])])
+      result.twelvePlatforms = {
+        chipCount: probe12.chipCount,
+        cardCount: probe12.cardCount,
+        labels: PLATFORM_LABELS.map((label) => ({
+          label,
+          present: probe12.chips.some((text) => text.includes(label)) || probe12.cards.some((text) => text.includes(label))
+        }))
+      };
+      if (result.twelvePlatforms.labels.some((item) => !item.present)) {
+        throw new Error(`missing platform labels: ${JSON.stringify(result.twelvePlatforms.labels)}`);
+      }
+
+      // 3. Single-platform AI generation inside real packaged window (devto & tiktok) + 11-platform isolation check
+      await poll(async () => {
+        const rt = await cdp.evaluate(`window.gaoChuangApi.getCreatorRuntimeState()`);
+        return rt?.openPlatforms?.length === 12 ? rt : null;
+      }, 15000, 'all 12 open platforms synced to orchestrator');
+
+      const beforeDevtoGen = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      const runDevto = await cdp.evaluate(
+        `window.gaoChuangApi.runCreator(${JSON.stringify({
+          instruction: 'Generate an English DEV Community walkthrough',
+          materialIds: ['note_round2_mp4'],
+          platformIds: ['devto']
+        })})`
       );
-      v5DiskAfterOpen.drafts['wechat-channels'] = {
-        ...v5DiskAfterOpen.drafts['wechat-channels'],
+      if (!runDevto?.accepted) throw new Error(`devto single-platform run rejected: ${JSON.stringify(runDevto)}`);
+      const diskAfterDevtoAi = await poll(async () => {
+        const d = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+        return d.drafts?.devto?.title && d.drafts.devto.title !== beforeDevtoGen.drafts.devto.title ? d : null;
+      }, 15000, 'devto AI draft persisted');
+      const devtoOther11Untouched = ALL_PLATFORMS.filter((p) => p !== 'devto').every(
+        (pid) => JSON.stringify(diskAfterDevtoAi.drafts[pid]) === JSON.stringify(beforeDevtoGen.drafts[pid])
+      );
+      if (!devtoOther11Untouched) throw new Error('devto AI generation modified one of the other 11 platforms');
+
+      // Bind video & cover for TikTok, then run single-platform TikTok generation
+      diskAfterDevtoAi.drafts.tiktok = {
+        ...diskAfterDevtoAi.drafts.tiktok,
         videoAssetId: 'note_round2_mp4',
         coverAssetId: 'img_round2_cover'
       };
-      const bindSaved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(v5DiskAfterOpen)})`);
-      if (!bindSaved?.ok) throw new Error(`save wechat-channels binding failed: ${JSON.stringify(bindSaved)}`);
+      const ttBindSaved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(diskAfterDevtoAi)})`);
+      if (!ttBindSaved?.ok) throw new Error(`save tiktok binding failed: ${JSON.stringify(ttBindSaved)}`);
 
-      await poll(async () => {
-        const rt = await cdp.evaluate(`window.gaoChuangApi.getCreatorRuntimeState()`);
-        return rt?.openPlatforms?.some((p) => p.platform === 'wechat-channels') ? rt : null;
-      }, 10000, 'wechat-channels registered in creator runtime openPlatforms');
-
-      const runWxCh = await cdp.evaluate(
+      const beforeTtGen = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      const runTt = await cdp.evaluate(
         `window.gaoChuangApi.runCreator(${JSON.stringify({
-          instruction: '生成微信视频号口语简介与短标题',
+          instruction: 'Generate a concise TikTok short-video caption',
           materialIds: ['note_round2_mp4'],
-          platformIds: ['wechat-channels']
+          platformIds: ['tiktok']
         })})`
       );
-      if (!runWxCh?.accepted) throw new Error(`wechat-channels AI run rejected: ${JSON.stringify(runWxCh)}`);
-
-      const diskAfterWxChAi = await poll(async () => {
+      if (!runTt?.accepted) throw new Error(`tiktok single-platform run rejected: ${JSON.stringify(runTt)}`);
+      const diskAfterTtAi = await poll(async () => {
         const d = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-        return d.drafts?.['wechat-channels']?.title ? d : null;
-      }, 15000, 'wechat-channels AI draft persisted');
-
-      const otherSevenUntouched = LEGACY_V4_PLATFORMS.every(
-        (pid) => JSON.stringify(diskAfterWxChAi.drafts[pid]) === beforeWxChOthers[pid]
+        return d.drafts?.tiktok?.title && d.drafts.tiktok.title !== beforeTtGen.drafts.tiktok.title ? d : null;
+      }, 15000, 'tiktok AI draft persisted');
+      const ttOther11Untouched = ALL_PLATFORMS.filter((p) => p !== 'tiktok').every(
+        (pid) => JSON.stringify(diskAfterTtAi.drafts[pid]) === JSON.stringify(beforeTtGen.drafts[pid])
       );
-      if (!otherSevenUntouched) {
-        throw new Error('wechat-channels AI generation modified one of the other 7 platforms');
-      }
-      const wxChDraft = diskAfterWxChAi.drafts['wechat-channels'];
-      if (wxChDraft.videoAssetId !== 'note_round2_mp4' || wxChDraft.coverAssetId !== 'img_round2_cover') {
-        throw new Error(`wechat-channels media binding lost after AI generation: ${JSON.stringify(wxChDraft)}`);
+      if (!ttOther11Untouched) throw new Error('tiktok AI generation modified one of the other 11 platforms');
+      if (diskAfterTtAi.drafts.tiktok.videoAssetId !== 'note_round2_mp4') {
+        throw new Error('tiktok videoAssetId lost after AI generation');
       }
 
-      const wxChBundle = await exportVideoPublishBundle(
-        'wechat-channels',
-        wxChDraft,
+      const ttBundle = await exportVideoPublishBundle(
+        'tiktok',
+        diskAfterTtAi.drafts.tiktok,
         {
           videoAssetId: 'note_round2_mp4',
           videoPath: media.videoPath,
@@ -631,48 +867,37 @@ async function runWindows() {
         },
         path.join(seeded.workspaceDir, 'exports')
       );
-      if (!wxChBundle.ok || !wxChBundle.videoFilePath || !wxChBundle.coverFilePath) {
-        throw new Error(`wechat-channels bundle export failed: ${JSON.stringify(wxChBundle)}`);
+      if (!ttBundle.ok || !ttBundle.videoFilePath || !ttBundle.captionFilePath) {
+        throw new Error(`tiktok bundle export failed: ${JSON.stringify(ttBundle)}`);
       }
-      result.wechatChannels = {
-        cardOpened: true,
-        aiGeneratedTitle: wxChDraft.title,
-        videoAssetId: wxChDraft.videoAssetId,
-        coverAssetId: wxChDraft.coverAssetId,
-        otherSevenUntouched,
-        bundleExported: true,
-        bundleFiles: {
-          video: fs.existsSync(wxChBundle.videoFilePath),
-          cover: fs.existsSync(wxChBundle.coverFilePath),
-          caption: fs.existsSync(wxChBundle.captionFilePath),
-          manifest: fs.existsSync(wxChBundle.manifestFilePath)
-        },
-        liveOnlineDraftSave: '待实测（无真实视频号账号）'
+      result.singlePlatformGeneration = {
+        devtoGeneratedTitle: diskAfterDevtoAi.drafts.devto.title,
+        devtoOther11Untouched,
+        tiktokGeneratedTitle: diskAfterTtAi.drafts.tiktok.title,
+        tiktokOther11Untouched: ttOther11Untouched,
+        tiktokVideoBindingPreserved: diskAfterTtAi.drafts.tiktok.videoAssetId === 'note_round2_mp4',
+        tiktokBundleExported: ttBundle.ok
       };
 
+      // 4. WeChat MP duplicate-draft regression in packaged window:
+      //    Hold draft/get -> edit release material.title -> release -> second save MUST go draft/update (draftAdds === 1)!
       const configOpen = await cdp.evaluate(OPEN_WECHAT_CONFIG);
-      if (!configOpen?.ok) throw new Error(`open bridge config failed: ${JSON.stringify(configOpen)}`);
-      await poll(async () => Boolean(await cdp.evaluate(`Boolean(document.querySelector('input[name="baseUrl"]'))`)), 8000, 'bridge config inputs');
-      const configStart = await cdp.evaluate(FILL_WECHAT_CONFIG(result.bridgeUrl, BRIDGE_TOKEN));
-      if (!configStart?.ok) throw new Error(`configure bridge failed: ${JSON.stringify(configStart)}`);
-      try {
-        await poll(async () => {
-          const connected = await cdp.evaluate(`(() => document.querySelector('.wxmp-channel-info strong')?.textContent || '')()`);
-          return connected.includes('已连接桥接服务') ? connected : null;
-        }, 15000, 'bridge configured');
-      } catch (err) {
-        const p = await cdp.evaluate(UI_PROBE);
-        const formText = await cdp.evaluate(`(() => document.querySelector('.wxmp-config-form')?.innerText || document.body.innerText.slice(0, 1200))()`);
-        throw new Error(`${err.message}; probe=${JSON.stringify(p)}; ui=${JSON.stringify(formText)}; stderr=${stderr.join('').slice(-800)}`);
-      }
-      result.wechat.configured = true;
+      if (!configOpen?.ok) throw new Error(`open wechat bridge config failed: ${JSON.stringify(configOpen)}`);
+      await poll(
+        async () => Boolean(await cdp.evaluate(`Boolean(document.querySelector('.wxmp-card:not(.devto-card):not(.tiktok-card) input[name="baseUrl"]'))`)),
+        8000,
+        'wechat bridge config inputs'
+      );
+      const wxBridgeUrl = `http://127.0.0.1:${wechatBridgePort}`;
+      const configStart = await cdp.evaluate(FILL_WECHAT_CONFIG(wxBridgeUrl, WECHAT_BRIDGE_TOKEN));
+      if (!configStart?.ok) throw new Error(`configure wechat bridge failed: ${JSON.stringify(configStart)}`);
+      await poll(async () => {
+        const connected = await cdp.evaluate(
+          `(() => document.querySelector('.wxmp-card:not(.devto-card):not(.tiktok-card) .wxmp-channel-info strong')?.textContent || '')()`
+        );
+        return connected.includes('已连接桥接服务') ? connected : null;
+      }, 15000, 'wechat bridge configured');
 
-      // 第一次保存：带正文图 + 封面，走 draft/add；
-      // 刻意卡住首次保存的 draft/get：
-      // 1) 触发一次并行首次保存，确认主进程直接拦住、不产生第二次 draft/add；
-      // 2) 修改「发布说明标题」（material.title）并保存项目；
-      // 3) 放行 draft/get，确认发布说明标题与草稿 mediaId 同时保留；
-      // 4) 再用 mediaId=null 的旧快照做一次普通项目保存，确认主进程保留已记录的回执。
       let releaseFirstReadback;
       let markFirstReadbackStarted;
       const firstReadbackRelease = new Promise((resolve) => {
@@ -681,20 +906,19 @@ async function runWindows() {
       const firstReadbackStarted = new Promise((resolve) => {
         markFirstReadbackStarted = resolve;
       });
-      fake.options.readbackHold = { started: markFirstReadbackStarted, release: firstReadbackRelease };
+      fakeWechat.options.readbackHold = { started: markFirstReadbackStarted, release: firstReadbackRelease };
 
       const firstClick = await cdp.evaluate(SAVE_WECHAT);
-      if (!firstClick?.ok) throw new Error(`first save click failed: ${JSON.stringify(firstClick)}`);
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'first confirm dialog');
+      if (!firstClick?.ok) throw new Error(`wechat first save click failed: ${JSON.stringify(firstClick)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxConfirmOpen, 8000, 'wechat first confirm dialog');
       const firstConfirm = await cdp.evaluate(CONFIRM_WECHAT);
-      if (!firstConfirm?.ok) throw new Error(`first confirm failed: ${JSON.stringify(firstConfirm)}`);
+      if (!firstConfirm?.ok) throw new Error(`wechat first confirm failed: ${JSON.stringify(firstConfirm)}`);
       await Promise.race([
         firstReadbackStarted,
         new Promise((_, reject) => setTimeout(() => reject(new Error('first draft/get was not held')), 15000))
       ]);
 
-      // 并行首次保存必须被主进程拦住，且 draft/add 仍为 1 次
-      const parallelFirstResp = await cdp.evaluate(
+      const parallelBlock = await cdp.evaluate(
         `window.gaoChuangApi.wechatMpSaveDraft(${JSON.stringify({
           title: '并行首次保存应被拦住',
           body: '<p>并行首次保存</p>',
@@ -702,307 +926,185 @@ async function runWindows() {
           coverAssetId: 'img_round2_cover'
         })})`
       );
-      result.wechat.parallelFirstSaveBlocked = {
-        errcode: parallelFirstResp?.errcode ?? null,
-        stage: parallelFirstResp?.stage ?? null,
-        message: parallelFirstResp?.message ?? null,
-        draftAddsWhileHeld: fake.state.requests.filter((r) => r.path.endsWith('/draft/add')).length
-      };
-      if (parallelFirstResp?.errcode !== 'local_save_in_flight') {
-        throw new Error(`parallel first save was not blocked: ${JSON.stringify(parallelFirstResp)}`);
-      }
-      if (result.wechat.parallelFirstSaveBlocked.draftAddsWhileHeld !== 1) {
-        throw new Error(`parallel first save triggered extra draft/add: ${result.wechat.parallelFirstSaveBlocked.draftAddsWhileHeld}`);
+      if (parallelBlock?.errcode !== 'local_save_in_flight') {
+        throw new Error(`parallel first save not blocked: ${JSON.stringify(parallelBlock)}`);
       }
 
-      // 等待首次 draft/get 期间修改「发布说明标题」并落盘
-      const editedReleaseTitle = '首次存稿等待期间修改的发布说明标题';
-      const firstParallelProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      firstParallelProject.material.title = editedReleaseTitle;
-      const firstParallelSaved = await cdp.evaluate(
-        `window.gaoChuangApi.saveProject(${JSON.stringify(firstParallelProject)})`
-      );
-      if (!firstParallelSaved?.ok) {
-        throw new Error(`parallel release-title save failed: ${JSON.stringify(firstParallelSaved)}`);
-      }
-      await poll(
-        async () => JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8')).material.title === editedReleaseTitle,
-        8000,
-        'edited release title on disk during first draft/get'
-      );
+      const editedReleaseTitle = '等待读回时修改的发布说明标题';
+      const parallelProj = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      parallelProj.material.title = editedReleaseTitle;
+      const parallelSaveRes = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(parallelProj)})`);
+      if (!parallelSaveRes?.ok) throw new Error(`parallel release-title save failed: ${JSON.stringify(parallelSaveRes)}`);
 
       releaseFirstReadback();
-      fake.options.readbackHold = null;
+      fakeWechat.options.readbackHold = null;
 
-      try {
-        await poll(async () => {
-          const p = await cdp.evaluate(UI_PROBE);
-          return p.wxStage === '已核对' ? p : null;
-        }, 20000, 'first save readback verified');
-      } catch (err) {
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 20000, 'wechat first save verified');
+      const firstMediaId = [...fakeWechat.state.drafts.keys()][0];
+      const diskAfterFirstWx = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      if (diskAfterFirstWx.material.title !== editedReleaseTitle || diskAfterFirstWx.status.wechatMp.mediaId !== firstMediaId) {
+        throw new Error('wechat first save lost edited release title or mediaId');
+      }
+
+      // Second save -> must update same mediaId (draftAdds stays 1, draftUpdates === 1)
+      diskAfterFirstWx.drafts['wechat-mp'].title = '实窗公众号第二次保存更新同一草稿';
+      await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(diskAfterFirstWx)})`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxTitle?.includes('第二次保存'), 10000, 'wechat updated title');
+
+      const secondClick = await cdp.evaluate(SAVE_WECHAT);
+      if (!secondClick?.ok) throw new Error(`wechat second save click failed: ${JSON.stringify(secondClick)}`);
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxConfirmOpen, 8000, 'wechat second confirm dialog');
+      const secondConfirm = await cdp.evaluate(CONFIRM_WECHAT);
+      if (!secondConfirm?.ok) throw new Error(`wechat second confirm failed: ${JSON.stringify(secondConfirm)}`);
+      await poll(async () => fakeWechat.state.requests.some((r) => r.path.endsWith('/draft/update')), 15000, 'wechat draft/update');
+      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 15000, 'wechat update verified');
+
+      const wxDraftAdds = fakeWechat.state.requests.filter((r) => r.path.endsWith('/draft/add')).length;
+      const wxDraftUpdates = fakeWechat.state.requests.filter((r) => r.path.endsWith('/draft/update')).length;
+      result.wechatMpRegression = {
+        parallelFirstSaveBlocked: parallelBlock.errcode === 'local_save_in_flight',
+        releaseTitlePreserved: diskAfterFirstWx.material.title === editedReleaseTitle,
+        draftAdds: wxDraftAdds,
+        draftUpdates: wxDraftUpdates,
+        fakeDraftCount: fakeWechat.state.drafts.size,
+        mediaId: firstMediaId
+      };
+      if (wxDraftAdds !== 1 || wxDraftUpdates !== 1 || fakeWechat.state.drafts.size !== 1) {
+        throw new Error(`wechat duplicate-draft regression failed: ${JSON.stringify(result.wechatMpRegression)}`);
+      }
+
+      // 5. DEV Community live-window test against local fake Forem API (always published: false)
+      const devCfg = await cdp.evaluate(
+        `window.gaoChuangApi.saveDevtoConfig(${JSON.stringify({ apiKey: DEVTO_API_KEY, baseUrl: fakeForem.apiBase })})`
+      );
+      if (!devCfg?.ok || !devCfg.status?.authorized) {
+        throw new Error(`devto config failed: ${JSON.stringify(devCfg)}`);
+      }
+      const devDraftProj1 = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      devDraftProj1.drafts.devto.title = 'Packaged Window DEV Draft v1';
+      devDraftProj1.drafts.devto.body = '## Draft v1\n\nSaved as unpublished via Forem API.';
+      devDraftProj1.drafts.devto.topics = ['electron', 'typescript'];
+      await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(devDraftProj1)})`);
+
+      const devCreate = await cdp.evaluate(
+        `window.gaoChuangApi.devtoSaveDraft(${JSON.stringify({
+          title: devDraftProj1.drafts.devto.title,
+          bodyMarkdown: devDraftProj1.drafts.devto.body,
+          tags: devDraftProj1.drafts.devto.topics,
+          canonicalUrl: null,
+          coverImageUrl: null
+        })})`
+      );
+      if (!devCreate?.ok || !devCreate.articleId || devCreate.published !== false) {
+        throw new Error(`devto create failed: ${JSON.stringify(devCreate)}`);
+      }
+
+      const devDraftProj2 = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      devDraftProj2.drafts.devto.title = 'Packaged Window DEV Draft v2';
+      devDraftProj2.drafts.devto.body = '## Draft v2\n\nUpdated same unpublished ID.';
+      await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(devDraftProj2)})`);
+
+      const devUpdate = await cdp.evaluate(
+        `window.gaoChuangApi.devtoSaveDraft(${JSON.stringify({
+          articleId: devCreate.articleId,
+          title: devDraftProj2.drafts.devto.title,
+          bodyMarkdown: devDraftProj2.drafts.devto.body,
+          tags: devDraftProj2.drafts.devto.topics,
+          canonicalUrl: null,
+          coverImageUrl: null
+        })})`
+      );
+      if (!devUpdate?.ok || devUpdate.articleId !== devCreate.articleId || devUpdate.published !== false) {
+        throw new Error(`devto update failed: ${JSON.stringify(devUpdate)}`);
+      }
+      const devVerify = await cdp.evaluate(`window.gaoChuangApi.devtoVerifyDraft()`);
+      if (!devVerify?.ok || !devVerify.verified) {
+        throw new Error(`devto verify failed: ${JSON.stringify(devVerify)}`);
+      }
+      const probeAfterDev = await poll(async () => {
         const p = await cdp.evaluate(UI_PROBE);
-        const persisted = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-        throw new Error(`${err.message}; probe=${JSON.stringify(p)}; persisted=${JSON.stringify(persisted.status.wechatMp)}; requests=${JSON.stringify(fake.state.requests.map((r) => ({ p: r.path, status: r.status })))}; bridgeErr=${bridge.stderr.join('').slice(-1200)}`);
-      }
-      await poll(async () => fake.state.drafts.size === 1, 10000, 'fake WeChat draft created');
-      const firstProbe = await cdp.evaluate(UI_PROBE);
-      const firstDraftId = [...fake.state.drafts.keys()][0];
-      const diskAfterFirst = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      result.wechat.firstSave = {
-        stage: firstProbe.wxStage,
-        mediaIdShown: firstProbe.wxMediaId,
-        coverMediaIdShown: firstProbe.wxCoverMediaId,
-        fakeMediaId: firstDraftId,
-        persistedMediaId: diskAfterFirst.status.wechatMp.mediaId,
-        releaseTitleOnDisk: diskAfterFirst.material.title,
-        requestPaths: fake.state.requests.map((r) => r.path),
-        bodyUploads: fake.state.requests.filter((r) => r.path.endsWith('/media/uploadimg')).length,
-        coverUploads: fake.state.requests.filter((r) => r.path.endsWith('/material/add_material')).length,
-        draftAdds: fake.state.requests.filter((r) => r.path.endsWith('/draft/add')).length
+        return p?.devtoStage?.includes('已核对') ? p : null;
+      }, 10000, 'devto card stage 已核对');
+      result.devtoLiveWindow = {
+        articleId: devCreate.articleId,
+        articlesCount: fakeForem.articles.size,
+        publishedAlwaysFalse: [...fakeForem.articles.values()].every((a) => a.published === false),
+        verified: Boolean(devVerify?.verified),
+        cardStage: probeAfterDev.devtoStage
       };
-      if (firstProbe.wxStage !== '已核对') throw new Error('first save did not reach 已核对');
-      if (diskAfterFirst.material.title !== editedReleaseTitle) {
-        throw new Error(`edited release title lost after first readback: ${diskAfterFirst.material.title}`);
-      }
-      if (diskAfterFirst.status.wechatMp.mediaId !== firstDraftId) {
-        throw new Error(`first save lost mediaId after release title edit: ${diskAfterFirst.status.wechatMp.mediaId}`);
-      }
-      if (!firstProbe.wxMediaId || firstProbe.wxMediaId === firstProbe.wxCoverMediaId) {
-        throw new Error('draft id and cover media id must be distinct');
+      if (fakeForem.articles.size !== 1 || !result.devtoLiveWindow.publishedAlwaysFalse) {
+        throw new Error(`devto live-window invariant failed: ${JSON.stringify(result.devtoLiveWindow)}`);
       }
 
-      // 普通项目保存携带旧的空回执（mediaId: null, stage: idle），主进程必须保留已记录的回执。
-      const staleOrdinaryProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      const ordinaryTitle = '普通项目保存保留回执验证标题';
-      staleOrdinaryProject.material.title = ordinaryTitle;
-      staleOrdinaryProject.status.wechatMp = {
-        ...staleOrdinaryProject.status.wechatMp,
-        stage: 'idle',
-        mediaId: null,
-        coverMediaId: null,
-        lastSavedAt: null,
-        lastVerifiedAt: null
-      };
-      const ordinarySaved = await cdp.evaluate(
-        `window.gaoChuangApi.saveProject(${JSON.stringify(staleOrdinaryProject)})`
-      );
-      if (!ordinarySaved?.ok) throw new Error(`ordinary stale save failed: ${JSON.stringify(ordinarySaved)}`);
-      const diskAfterOrdinary = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      result.wechat.ordinarySavePreservedReceipt = {
-        releaseTitleOnDisk: diskAfterOrdinary.material.title,
-        persistedMediaId: diskAfterOrdinary.status.wechatMp.mediaId,
-        persistedStage: diskAfterOrdinary.status.wechatMp.stage
-      };
-      if (diskAfterOrdinary.material.title !== ordinaryTitle) {
-        throw new Error('ordinary project save did not persist updated release title');
-      }
-      if (diskAfterOrdinary.status.wechatMp.mediaId !== firstDraftId) {
-        throw new Error(`ordinary project save dropped recorded mediaId: ${diskAfterOrdinary.status.wechatMp.mediaId}`);
-      }
-
-      // 同稿更新：直接通过项目保存改标题/正文，再点“更新同一公众号草稿”。
-      const diskProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      diskProject.drafts['wechat-mp'].title = '实窗公众号更新稿';
-      diskProject.drafts['wechat-mp'].body = '<p>这是更新后的公众号正文。</p><p>版本 v0.1.0，命令 npm test。</p>![正文图](image:img_round2_body)';
-      const saved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(diskProject)})`);
-      if (!saved?.ok) throw new Error(`update project failed: ${JSON.stringify(saved)}`);
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxTitle?.includes('更新稿'), 10000, 'updated title in card');
-
-      const updateClick = await cdp.evaluate(SAVE_WECHAT);
-      if (!updateClick?.ok) throw new Error(`update click failed: ${JSON.stringify(updateClick)}`);
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'update confirm dialog');
-      const updateConfirm = await cdp.evaluate(CONFIRM_WECHAT);
-      if (!updateConfirm?.ok) throw new Error(`update confirm failed: ${JSON.stringify(updateConfirm)}`);
-      await poll(async () => fake.state.requests.some((r) => r.path.endsWith('/draft/update')), 15000, 'draft/update request');
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 15000, 'update readback verified');
-      const updateProbe = await cdp.evaluate(UI_PROBE);
-      const afterUpdate = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      result.wechat.update = {
-        stage: updateProbe.wxStage,
-        mediaIdShown: updateProbe.wxMediaId,
-        coverMediaIdShown: updateProbe.wxCoverMediaId,
-        fakeDraftCount: fake.state.drafts.size,
-        draftAdds: fake.state.requests.filter((r) => r.path.endsWith('/draft/add')).length,
-        draftUpdates: fake.state.requests.filter((r) => r.path.endsWith('/draft/update')).length,
-        persistedMediaId: afterUpdate.status.wechatMp.mediaId,
-        persistedCoverMediaId: afterUpdate.status.wechatMp.coverMediaId
-      };
-      if (fake.state.drafts.size !== 1) throw new Error('update created a second draft');
-      if (afterUpdate.status.wechatMp.mediaId !== firstDraftId) throw new Error('media id changed during update');
-      if (afterUpdate.status.wechatMp.coverMediaId === afterUpdate.status.wechatMp.mediaId) {
-        throw new Error('cover media id equals draft id after update');
-      }
-
-      // 同一张图既当封面又当正文图：正文没有占位符时自动补一张，且正文图/封面各上传一次。
-      const countRequests = (suffix) => fake.state.requests.filter((r) => r.path.endsWith(suffix)).length;
-      const beforeSameBody = countRequests('/media/uploadimg');
-      const beforeSameCover = countRequests('/material/add_material');
-      const beforeSameUpdates = countRequests('/draft/update');
-      const sameImageProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      sameImageProject.drafts['wechat-mp'].title = '同图封面正文测试';
-      sameImageProject.drafts['wechat-mp'].body = '<p>同一张图作为封面和正文图，正文不写占位符。</p>';
-      sameImageProject.drafts['wechat-mp'].imageIds = ['img_round2_body'];
-      sameImageProject.drafts['wechat-mp'].coverAssetId = 'img_round2_body';
-      const sameImageSaved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(sameImageProject)})`);
-      if (!sameImageSaved?.ok) throw new Error(`same-image project save failed: ${JSON.stringify(sameImageSaved)}`);
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxTitle?.includes('同图封面正文测试'), 10000, 'same-image project save reflected');
-
-      const sameImageClick = await cdp.evaluate(SAVE_WECHAT);
-      if (!sameImageClick?.ok) throw new Error(`same-image save click failed: ${JSON.stringify(sameImageClick)}`);
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'same-image confirm dialog');
-      const sameImageConfirm = await cdp.evaluate(CONFIRM_WECHAT);
-      if (!sameImageConfirm?.ok) throw new Error(`same-image confirm failed: ${JSON.stringify(sameImageConfirm)}`);
-      await poll(async () => countRequests('/draft/update') > beforeSameUpdates, 15000, 'same-image draft/update request');
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 20000, 'same-image readback verified');
-      const sameImageProbe = await cdp.evaluate(UI_PROBE);
-      const sameImageDisk = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      const sameImageDraft = fake.state.drafts.get(firstDraftId);
-      const sameImageTags = (String(sameImageDraft?.content ?? '').match(/<img\b/g) || []).length;
-      result.wechat.sameImage = {
-        stage: sameImageProbe.wxStage,
-        bodyUploadsDelta: countRequests('/media/uploadimg') - beforeSameBody,
-        coverUploadsDelta: countRequests('/material/add_material') - beforeSameCover,
-        imageTags: sameImageTags,
-        mediaId: sameImageDisk.status.wechatMp.mediaId,
-        coverMediaId: sameImageDisk.status.wechatMp.coverMediaId,
-        draftCount: fake.state.drafts.size
-      };
-      if (result.wechat.sameImage.bodyUploadsDelta !== 1) throw new Error('same image did not upload body image exactly once');
-      if (result.wechat.sameImage.coverUploadsDelta !== 1) throw new Error('same image did not upload cover exactly once');
-      if (sameImageTags !== 1) throw new Error(`same image body should contain exactly one image, got ${sameImageTags}`);
-      if (sameImageDisk.status.wechatMp.coverMediaId === sameImageDisk.status.wechatMp.mediaId) {
-        throw new Error('same image cover media id equals draft id');
-      }
-
-      // 正文已有占位符时保留原位置，不重复补图。
-      const beforePlaceholderBody = countRequests('/media/uploadimg');
-      const beforePlaceholderCover = countRequests('/material/add_material');
-      const beforePlaceholderUpdates = countRequests('/draft/update');
-      const placeholderProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      placeholderProject.drafts['wechat-mp'].title = '占位符不重复测试';
-      placeholderProject.drafts['wechat-mp'].body = '<p>正文已有图片占位符。</p>![正文图](image:img_round2_body)';
-      placeholderProject.drafts['wechat-mp'].imageIds = ['img_round2_body'];
-      placeholderProject.drafts['wechat-mp'].coverAssetId = 'img_round2_body';
-      const placeholderSaved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(placeholderProject)})`);
-      if (!placeholderSaved?.ok) throw new Error(`placeholder project save failed: ${JSON.stringify(placeholderSaved)}`);
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxTitle?.includes('占位符不重复测试'), 10000, 'placeholder project save reflected');
-
-      const placeholderClick = await cdp.evaluate(SAVE_WECHAT);
-      if (!placeholderClick?.ok) throw new Error(`placeholder save click failed: ${JSON.stringify(placeholderClick)}`);
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'placeholder confirm dialog');
-      const placeholderConfirm = await cdp.evaluate(CONFIRM_WECHAT);
-      if (!placeholderConfirm?.ok) throw new Error(`placeholder confirm failed: ${JSON.stringify(placeholderConfirm)}`);
-      await poll(async () => countRequests('/draft/update') > beforePlaceholderUpdates, 15000, 'placeholder draft/update request');
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 20000, 'placeholder readback verified');
-      const placeholderDraft = fake.state.drafts.get(firstDraftId);
-      const placeholderTags = (String(placeholderDraft?.content ?? '').match(/<img\b/g) || []).length;
-      result.wechat.placeholder = {
-        bodyUploadsDelta: countRequests('/media/uploadimg') - beforePlaceholderBody,
-        coverUploadsDelta: countRequests('/material/add_material') - beforePlaceholderCover,
-        imageTags: placeholderTags
-      };
-      if (placeholderTags !== 1) throw new Error(`existing placeholder must not duplicate image, got ${placeholderTags}`);
-      if (result.wechat.placeholder.bodyUploadsDelta !== 1) throw new Error('placeholder body image upload count mismatch');
-      if (result.wechat.placeholder.coverUploadsDelta !== 1) throw new Error('placeholder cover upload count mismatch');
-
-      // 回读期间并行编辑：卡住 draft/get，保存 CSDN 新标题，再放行回读；CSDN 标题不得被旧快照覆盖。
-      await cdp.evaluate(SETUP_CSDN_PROJECT_LISTENER);
-      let releaseReadback;
-      let markReadbackStarted;
-      const readbackRelease = new Promise((resolve) => {
-        releaseReadback = resolve;
+      // 6. TikTok live-window test against local fake TikTok API + packaged bridge
+      // Complete bridge-side OAuth PKCE exchange via bridge HTTP endpoints (so no external browser tab pops up on host desktop),
+      // then connect packaged GaoChuang.exe to the bridge, run uploadTikTokInbox(true), and verify TikTokCard renders 「已送达收件箱」.
+      const ttBridgeBase = `http://127.0.0.1:${tiktokBridgePort}`;
+      const ttOauthStartRes = await fetch(`${ttBridgeBase}/oauth/start`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${TIKTOK_BRIDGE_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        body: '{}'
       });
-      const readbackStarted = new Promise((resolve) => {
-        markReadbackStarted = resolve;
-      });
-      fake.options.readbackHold = { started: markReadbackStarted, release: readbackRelease };
-      const beforeConcurrentSavedAt = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8')).status.wechatMp.lastSavedAt;
-      const concurrentClick = await cdp.evaluate(SAVE_WECHAT);
-      if (!concurrentClick?.ok) throw new Error(`concurrent save click failed: ${JSON.stringify(concurrentClick)}`);
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'concurrent confirm dialog');
-      const concurrentConfirm = await cdp.evaluate(CONFIRM_WECHAT);
-      if (!concurrentConfirm?.ok) throw new Error(`concurrent confirm failed: ${JSON.stringify(concurrentConfirm)}`);
-      await Promise.race([
-        readbackStarted,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('draft/get was not held')), 15000))
-      ]);
-
-      const parallelTitle = '并行编辑保留的 CSDN 标题';
-      const parallelProject = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      parallelProject.drafts.csdn.title = parallelTitle;
-      parallelProject.drafts.csdn.body = '并行编辑后的 CSDN 正文，必须保留。';
-      const parallelSaved = await cdp.evaluate(`window.gaoChuangApi.saveProject(${JSON.stringify(parallelProject)})`);
-      if (!parallelSaved?.ok) throw new Error(`parallel CSDN save failed: ${JSON.stringify(parallelSaved)}`);
-      await poll(
-        async () => JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8')).drafts.csdn.title === parallelTitle,
-        8000,
-        'parallel CSDN title on disk before releasing readback'
-      );
-
-      releaseReadback();
-      fake.options.readbackHold = null;
-      await poll(
-        async () =>
-          JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8')).status.wechatMp.lastSavedAt !==
-          beforeConcurrentSavedAt,
-        20000,
-        'concurrent readback persisted'
-      );
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).wxStage === '已核对', 20000, 'concurrent readback completed');
-      const concurrentDisk = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      try {
-        await poll(async () => (await cdp.evaluate(READ_LAST_CSDN_TITLE)) === parallelTitle, 10000, 'parallel CSDN title in renderer state');
-      } catch (err) {
-        const dump = await cdp.evaluate(`(() => ({
-          seen: (window.__round2CsdnTitles || []).slice(-8),
-          body: document.body.innerText.slice(0, 1200)
-        }))()`);
-        throw new Error(`${err.message}; dump=${JSON.stringify(dump)}`);
+      const ttOauthStart = await ttOauthStartRes.json();
+      if (!ttOauthStartRes.ok || !ttOauthStart.authorizeUrl || !ttOauthStart.sessionId) {
+        throw new Error(`tiktok bridge /oauth/start failed: ${JSON.stringify(ttOauthStart)}`);
       }
-      const concurrentUiTitle = await cdp.evaluate(READ_LAST_CSDN_TITLE);
-      await cdp.evaluate(`(() => { window.__round2OffProjectUpdated?.(); return true; })()`);
-      result.wechat.concurrentEdit = {
-        stage: (await cdp.evaluate(UI_PROBE)).wxStage,
-        csdnTitleOnDisk: concurrentDisk.drafts.csdn.title,
-        csdnTitleInUi: concurrentUiTitle,
-        wechatMediaId: concurrentDisk.status.wechatMp.mediaId,
-        pendingVerification: concurrentDisk.status.wechatMp.pendingVerification
-      };
-      if (concurrentDisk.drafts.csdn.title !== parallelTitle) throw new Error('parallel CSDN title was overwritten on disk');
-      if (concurrentUiTitle !== parallelTitle) throw new Error('parallel CSDN title was overwritten in UI');
-      if (concurrentDisk.status.wechatMp.mediaId !== firstDraftId) throw new Error('concurrent receipt lost draft id');
+      const parsedTtAuth = new URL(ttOauthStart.authorizeUrl);
+      const ttState = parsedTtAuth.searchParams.get('state');
+      const ttScope = parsedTtAuth.searchParams.get('scope');
+      if (ttScope !== 'user.info.basic,video.upload') {
+        throw new Error(`tiktok scope mismatch: ${ttScope}`);
+      }
+      const ttOauthExchangeRes = await fetch(`${ttBridgeBase}/oauth/exchange`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${TIKTOK_BRIDGE_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          sessionId: ttOauthStart.sessionId,
+          code: 'win_tt_code_01',
+          state: ttState
+        })
+      });
+      if (!ttOauthExchangeRes.ok) {
+        throw new Error(`tiktok bridge /oauth/exchange failed: ${await ttOauthExchangeRes.text()}`);
+      }
 
-      // 回读不一致：切到 readbackMismatch，点更新，必须保留同一草稿 ID 并显示待核对。
-      fake.options.readbackMismatch = true;
-      const mismatchClick = await cdp.evaluate(SAVE_WECHAT);
-      if (!mismatchClick?.ok) throw new Error(`mismatch click failed: ${JSON.stringify(mismatchClick)}`);
-      await poll(async () => (await cdp.evaluate(UI_PROBE)).confirmOpen, 8000, 'mismatch confirm dialog');
-      const mismatchConfirm = await cdp.evaluate(CONFIRM_WECHAT);
-      if (!mismatchConfirm?.ok) throw new Error(`mismatch confirm failed: ${JSON.stringify(mismatchConfirm)}`);
-      try {
-        await poll(async () => {
-          const p = await cdp.evaluate(UI_PROBE);
-          return p.wxStage?.includes('待核对') ? p : null;
-        }, 20000, 'readback mismatch pending');
-      } catch (err) {
+      const ttCfg = await cdp.evaluate(
+        `window.gaoChuangApi.saveTikTokBridgeConfig(${JSON.stringify({
+          baseUrl: ttBridgeBase,
+          accessToken: TIKTOK_BRIDGE_TOKEN
+        })})`
+      );
+      if (!ttCfg?.ok || !ttCfg.status?.configured || !ttCfg.status?.authorized) {
+        throw new Error(`tiktok bridge config failed: ${JSON.stringify(ttCfg)}`);
+      }
+      const ttUpload = await cdp.evaluate(`window.gaoChuangApi.uploadTikTokInbox(true)`);
+      if (!ttUpload?.ok || !ttUpload.deliveredToInbox || ttUpload.uploadStatus !== 'SEND_TO_USER_INBOX') {
+        throw new Error(`tiktok uploadTikTokInbox failed: ${JSON.stringify(ttUpload)}`);
+      }
+      const probeAfterTt = await poll(async () => {
         const p = await cdp.evaluate(UI_PROBE);
-        const persisted = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-        throw new Error(`${err.message}; probe=${JSON.stringify(p)}; persisted=${JSON.stringify(persisted.status.wechatMp)}; requests=${JSON.stringify(fake.state.requests.map((r) => ({ p: r.path, body: r.bodyText?.slice(0, 200) })))}; bridgeErr=${bridge.stderr.join('').slice(-1200)}`);
-      }
-      const mismatchProbe = await cdp.evaluate(UI_PROBE);
-      const afterMismatch = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
-      result.wechat.readbackMismatch = {
-        stage: mismatchProbe.wxStage,
-        hint: mismatchProbe.wxHint,
-        mediaIdShown: mismatchProbe.wxMediaId,
-        persistedMediaId: afterMismatch.status.wechatMp.mediaId,
-        pendingVerification: afterMismatch.status.wechatMp.pendingVerification,
-        lastError: afterMismatch.status.wechatMp.lastError,
-        fakeDraftCount: fake.state.drafts.size
+        return p?.tiktokStage === '已送达收件箱' ? p : null;
+      }, 10000, 'tiktok card stage 已送达收件箱');
+      const finalDisk = JSON.parse(fs.readFileSync(seeded.projectFilePath, 'utf8'));
+      result.tiktokLiveWindow = {
+        scope: ttScope,
+        publishId: ttUpload.publishId,
+        uploadStatus: ttUpload.uploadStatus,
+        deliveredToInbox: ttUpload.deliveredToInbox,
+        directPublishCalls: fakeTikTok.state.directPublishCalls,
+        cardStage: probeAfterTt.tiktokStage,
+        persistedStage: finalDisk.status?.tiktok?.stage ?? null,
+        persistedPublishId: finalDisk.status?.tiktok?.publishId ?? null
       };
-      if (!mismatchProbe.wxStage?.includes('待核对')) throw new Error('mismatch did not show 待核对');
-      if (afterMismatch.status.wechatMp.mediaId !== firstDraftId) throw new Error('mismatch lost known draft id');
-      if (afterMismatch.status.wechatMp.pendingVerification !== true) throw new Error('mismatch not persisted pendingVerification');
+      if (fakeTikTok.state.directPublishCalls !== 0) {
+        throw new Error('tiktok direct publish endpoint must never be called');
+      }
 
       result.status = 'passed';
     } finally {
@@ -1010,11 +1112,14 @@ async function runWindows() {
     }
   } catch (error) {
     result.error = error instanceof Error ? error.message : String(error);
-    result.fatalStderr = stderr.join('').split(/\r?\n/).filter(Boolean).slice(-20);
+    result.fatalStderr = stderr.join('').split(/\r?\n/).filter(Boolean).slice(-25);
   } finally {
     stopProcessTree(child.pid);
-    bridge.child.kill();
-    await fake.close();
+    wechatBridge.child.kill();
+    tiktokBridge.child.kill();
+    await fakeWechat.close();
+    await fakeForem.close();
+    await fakeTikTok.close();
     try {
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
     } catch {
@@ -1027,25 +1132,20 @@ async function runWindows() {
 function realAccountStatus() {
   return {
     status: 'not-run',
-    reason: '当前环境没有作者本人的微信视频号账号、B 站账号、公众号 AppID/AppSecret、固定出口 IP 白名单，也没有开放平台应用。',
-    wechatChannels: {
-      status: 'not-run',
-      note: '无真实微信视频号账号，真实在线存稿与重开核对标为待实测。'
-    },
-    requiredFromAuthor: [
-      '微信视频号：作者在独立会话卡片（persist:gaochuang-wechat-channels）扫码登录，实测发表页视频/封面/描述/短标题填入、保存草稿及从草稿箱重开同一条草稿的读回核对；登录验证、原创声明与最终发表由作者本人操作。',
-      'B 站：作者扫码登录网页投稿页，确认登录态、存草稿按钮、退出后草稿箱重开路径与保留规则。',
-      'B 站开放平台：完成开发者入驻、创建应用、申请 ARC_BASE、完成 OAuth；确认停在 add-by-utoken 之前。',
-      '公众号：提供测试公众号 AppID/AppSecret 与固定出口 IP，并加入 API IP 白名单；确认草稿与素材权限实际开通。',
-      '公众号：确认 type=image 的永久素材 ID 能否作为 thumb_media_id；若不行，提供 ≤64KB JPG 封面用于 type=thumb。',
-      '抖音/快手：作者扫码登录，确认当前版本是否有草稿按钮；没有按钮时只导出发布包。',
-      'YouTube：提供 Google Desktop OAuth Client，确认频道与 private 可见性。'
-    ],
-    steps: [
-      '按 docs/platform-capability-audit-bilibili-wechat.md 第 4.3 节逐项执行 B-01～B-05、W-01～W-04、D-01～D-02、K-01～K-02、Y-01。',
-      '每一步记录页面提示、接口返回码、草稿 ID/素材 ID、重开核对结果；不点发布、群发、提交审核。',
-      '出现登录验证、IP 白名单、权限 48001、内容审核或结果不确定时立即停止，保留本地稿件与已知 ID。'
-    ]
+    reason:
+      '当前环境未提供作者本人的各平台真实账号、DEV Community API Key、TikTok 开放平台应用及 video.upload 审批凭据，所有真实在线存稿与收件箱上传均诚实标为待实测。',
+    platforms: {
+      'wechat-channels': '待实测（需作者在独立会话扫码登录并实测草稿箱重开核对）',
+      devto: '待实测（需作者配置真实 DEV API Key 后实测 Forem 未发布草稿与列表核对）',
+      juejin: '待实测（需作者在独立会话登录稀土掘金并实测编辑器填稿与草稿重开核对）',
+      zhihu: '待实测（需作者在独立会话登录知乎「写文章」并实测富文本填入与草稿重开核对）',
+      tiktok: '待实测（需部署 TikTok 桥接服务、具备通过审批的 Login Kit + Content Posting video.upload 应用并由作者授权后实测收件箱送达）',
+      'wechat-mp': '待实测（需真实测试公众号 AppID/AppSecret 与固定出口 IP 白名单）',
+      bilibili: '待实测（需作者扫码登录实测）',
+      douyin: '待实测（需作者扫码登录实测）',
+      kuaishou: '待实测（需作者扫码登录实测）',
+      youtube: '待实测（需作者提供 Google Desktop OAuth Client）'
+    }
   };
 }
 

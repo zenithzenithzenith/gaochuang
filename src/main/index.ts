@@ -50,6 +50,8 @@ import type {
   PlatformPageStatus,
   ProjectDocument,
   ThemeMode,
+  TikTokAuthStatusView,
+  TikTokBridgeConfigInput,
   TitleMenuId,
   VideoDraftMedia,
   VideoPlatformId,
@@ -62,6 +64,7 @@ import type {
 } from '../shared/types';
 import {
   createDefaultDevtoStatus,
+  createDefaultTikTokStatus,
   createDefaultWebArticleStatus,
   createDefaultWebVideoStatus,
   createDefaultYouTubeStatus,
@@ -74,6 +77,7 @@ import {
   OFFICIAL_CREATOR_URLS,
   PLATFORM_CARD_MODE,
   PLATFORM_DISPLAY_NAMES,
+  TIKTOK_STUDIO_URL,
   WECHAT_MP_HOME_URL,
   ZHIHU_EDITOR_URL
 } from '../shared/types';
@@ -191,6 +195,10 @@ import {
   hashDevtoContent,
   type DevtoService
 } from './services/devto-service';
+import {
+  createTikTokService,
+  type TikTokService
+} from './services/tiktok-service';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -881,6 +889,8 @@ function ensureDragOverlayView(): WebContentsView {
     .card-hit-frame.is-bilibili .card-hit-badge{background:#fb7299;}
     .card-hit-frame.is-wechat-channels{border-color:#fa9d3b;background:rgba(250,157,59,0.12);box-shadow:0 0 0 4px rgba(250,157,59,0.22),inset 0 0 24px rgba(250,157,59,0.12);}
     .card-hit-frame.is-wechat-channels .card-hit-badge{background:#fa9d3b;}
+    .card-hit-frame.is-tiktok{border-color:#fe2c55;background:rgba(15,23,42,0.12);box-shadow:0 0 0 4px rgba(37,244,238,0.24),inset 0 0 24px rgba(254,44,85,0.12);}
+    .card-hit-frame.is-tiktok .card-hit-badge{background:#0f172a;}
     .canvas-reticle{position:absolute;width:20px;height:20px;margin-left:-10px;margin-top:-10px;border-radius:50%;border:2px solid #059669;background:rgba(16,185,129,0.24);box-shadow:0 0 0 6px rgba(16,185,129,0.16);display:none;pointer-events:none;}
     .canvas-coord-badge{position:absolute;padding:5px 10px;border-radius:8px;background:#065f46;color:#ecfdf5;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:0 8px 20px rgba(0,0,0,0.24);display:none;pointer-events:none;}
     .outside-banner{position:fixed;top:46px;left:50%;transform:translateX(-50%);padding:7px 16px;border-radius:999px;background:rgba(220,38,38,0.94);color:#fff;font-size:12px;font-weight:700;box-shadow:0 10px 26px rgba(220,38,38,0.34);display:none;pointer-events:none;}
@@ -2051,7 +2061,8 @@ function registerIpcHandlers(
   modelHost: ModelHost,
   youtubeService: YouTubeDesktopService,
   wechatBridge: WechatDraftBridgeManager,
-  devtoService: DevtoService
+  devtoService: DevtoService,
+  tiktokService: TikTokService
 ): void {
   ipcMain.handle('app:get-bootstrap-info', (): BootstrapInfo => {
     const contentBounds = mainWindow ? mainWindow.getContentBounds() : { x: 0, y: 0, width: 1500, height: 920 };
@@ -2777,6 +2788,20 @@ function registerIpcHandlers(
         details: auth as unknown as Record<string, unknown>
       };
     }
+    if (payload.platform === 'tiktok') {
+      const auth = await tiktokService.getStatus();
+      return {
+        ok: auth.authorized,
+        platform: 'tiktok',
+        status: auth.authorized ? 'editor_ready' : 'login_required',
+        message: auth.authorized
+          ? `TikTok 已通过桥接服务授权（${auth.displayName || auth.openId || '已连接'}，仅收件箱 video.upload）。`
+          : auth.configured
+            ? 'TikTok 桥接服务已配置，但尚未完成系统浏览器授权。'
+            : 'TikTok 尚未配置上传桥接服务；仍可本地创作、导出发布包或打开 TikTok Studio。',
+        details: auth as unknown as Record<string, unknown>
+      };
+    }
     const runtime = platforms.get(payload.platform);
     if (!runtime || runtime.view.webContents.isDestroyed()) {
       return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
@@ -2810,6 +2835,14 @@ function registerIpcHandlers(
           platform: 'youtube',
           status: 'use_youtube_upload',
           message: 'YouTube 通过稿窗内「确认并私密上传」流程交付，不使用网页填表。'
+        };
+      }
+      if (payload.platform === 'tiktok') {
+        return {
+          ok: false,
+          platform: 'tiktok',
+          status: 'use_tiktok_inbox_upload',
+          message: 'TikTok 通过稿窗原生视频卡片上传至 TikTok 收件箱或导出发布包，不使用网页填表。'
         };
       }
       const runtime = platforms.get(payload.platform);
@@ -2855,6 +2888,9 @@ function registerIpcHandlers(
     async (_event, payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }) => {
       if (payload.platform === 'youtube') {
         return { ok: false, platform: 'youtube', status: 'unsupported', message: 'YouTube 请使用私密上传。' };
+      }
+      if (payload.platform === 'tiktok') {
+        return { ok: false, platform: 'tiktok', status: 'unsupported', message: 'TikTok 请在视频卡片中上传至 TikTok 收件箱。' };
       }
       const runtime = platforms.get(payload.platform);
       if (!runtime || runtime.view.webContents.isDestroyed()) {
@@ -2963,6 +2999,9 @@ function registerIpcHandlers(
     async (_event, payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }) => {
       if (payload.platform === 'youtube') {
         return { ok: false, platform: 'youtube', status: 'unsupported', message: 'YouTube 请在 YouTube Studio 核对私密状态。' };
+      }
+      if (payload.platform === 'tiktok') {
+        return { ok: false, platform: 'tiktok', status: 'unsupported', message: 'TikTok 请在视频卡片点击「查询收件箱状态」核对 SEND_TO_USER_INBOX。' };
       }
       const runtime = platforms.get(payload.platform);
       if (!runtime || runtime.view.webContents.isDestroyed()) {
@@ -3136,6 +3175,23 @@ function registerIpcHandlers(
                 ? prev.stage
                 : 'fallback_exported',
               lastExportDir: result.bundleDir
+            }
+          }
+        };
+        const saved = saveProjectPreservingWechatReceipt(nextProject);
+        currentProject = saved.ok ? saved.project : nextProject;
+        broadcastToUiViews('project:updated', currentProject);
+      } else if (payload.platform === 'tiktok') {
+        const latestProj = ensureProjectLoaded();
+        const prev = latestProj.status.tiktok ?? createDefaultTikTokStatus();
+        const nextProject: ProjectDocument = {
+          ...latestProj,
+          status: {
+            ...latestProj.status,
+            tiktok: {
+              ...prev,
+              lastExportDir: result.bundleDir,
+              lastSummary: result.message
             }
           }
         };
@@ -3566,6 +3622,244 @@ function registerIpcHandlers(
     return true;
   });
 
+  // TikTok Content Posting Upload API (video.upload -> inbox only, via configurable bridge)
+  ipcMain.handle('tiktok:get-auth-status', async (): Promise<TikTokAuthStatusView> => {
+    return tiktokService.getStatus();
+  });
+
+  ipcMain.handle(
+    'tiktok:save-bridge-config',
+    async (
+      _event,
+      input: TikTokBridgeConfigInput
+    ): Promise<{ ok: boolean; status: TikTokAuthStatusView; error?: string }> => {
+      try {
+        const status = await tiktokService.saveConfig(input);
+        const cur = ensureProjectLoaded();
+        const prev = cur.status.tiktok ?? createDefaultTikTokStatus();
+        if (prev.stage === 'idle' || prev.stage === 'failed') {
+          const saved = saveProjectPreservingWechatReceipt({
+            ...cur,
+            status: {
+              ...cur.status,
+              tiktok: {
+                ...prev,
+                stage: status.authorized ? 'authorized' : 'configured',
+                lastError: null
+              }
+            }
+          });
+          if (saved.ok) {
+            currentProject = saved.project;
+            broadcastToUiViews('project:updated', currentProject);
+          }
+        }
+        broadcastToUiViews('tiktok:auth-changed', status);
+        return { ok: true, status };
+      } catch (err) {
+        const status = await tiktokService.getStatus();
+        broadcastToUiViews('tiktok:auth-changed', status);
+        return { ok: false, status, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+
+  ipcMain.handle('tiktok:start-oauth', async () => {
+    const res = await tiktokService.startOAuth();
+    if (res.ok && res.status.authorized) {
+      const latest = ensureProjectLoaded();
+      const prev = latest.status.tiktok ?? createDefaultTikTokStatus();
+      if (prev.stage === 'idle' || prev.stage === 'configured' || prev.stage === 'failed') {
+        const saved = saveProjectPreservingWechatReceipt({
+          ...latest,
+          status: {
+            ...latest.status,
+            tiktok: {
+              ...prev,
+              stage: 'authorized',
+              lastError: null,
+              lastSummary: res.message
+            }
+          }
+        });
+        if (saved.ok) {
+          currentProject = saved.project;
+          broadcastToUiViews('project:updated', currentProject);
+        }
+      }
+    }
+    return res;
+  });
+
+  ipcMain.handle('tiktok:complete-oauth-paste', async (_event, pastedRedirectUrl: string) => {
+    const res = await tiktokService.completeOAuthPaste(pastedRedirectUrl);
+    if (res.ok && res.status.authorized) {
+      const latest = ensureProjectLoaded();
+      const prev = latest.status.tiktok ?? createDefaultTikTokStatus();
+      if (prev.stage === 'idle' || prev.stage === 'configured' || prev.stage === 'failed') {
+        const saved = saveProjectPreservingWechatReceipt({
+          ...latest,
+          status: {
+            ...latest.status,
+            tiktok: {
+              ...prev,
+              stage: 'authorized',
+              lastError: null,
+              lastSummary: res.message
+            }
+          }
+        });
+        if (saved.ok) {
+          currentProject = saved.project;
+          broadcastToUiViews('project:updated', currentProject);
+        }
+      }
+    }
+    return res;
+  });
+
+  ipcMain.handle(
+    'tiktok:disconnect',
+    async (): Promise<{ ok: boolean; status: TikTokAuthStatusView }> => {
+      const status = await tiktokService.disconnect();
+      broadcastToUiViews('tiktok:auth-changed', status);
+      return { ok: true, status };
+    }
+  );
+
+  ipcMain.handle('tiktok:upload-inbox', async (_event, payload: { confirmed: boolean }) => {
+    if (!payload?.confirmed) {
+      return {
+        ok: false,
+        stage: 'failed' as const,
+        publishId: null,
+        uploadStatus: null,
+        deliveredToInbox: false,
+        message: '需作者在确认弹窗点击确认后才会把视频上传至 TikTok 收件箱。',
+        errorCode: 'CONFIRMATION_REQUIRED'
+      };
+    }
+    const startArchivePath = store.projectFilePath;
+    const initialProj = ensureProjectLoaded();
+    const draft = initialProj.drafts.tiktok;
+    const media = resolveVideoDraftMedia(initialProj, draft);
+    if (!media.videoPath) {
+      return {
+        ok: false,
+        stage: 'failed' as const,
+        publishId: initialProj.status.tiktok?.publishId ?? null,
+        uploadStatus: initialProj.status.tiktok?.uploadStatus ?? null,
+        deliveredToInbox: false,
+        message: '请先在 TikTok 卡片绑定本地视频文件，再上传至 TikTok 收件箱。',
+        errorCode: 'MISSING_VIDEO'
+      };
+    }
+
+    const res = await tiktokService.uploadToInbox({
+      videoPath: media.videoPath,
+      videoAssetId: media.videoAssetId,
+      existingStatus: initialProj.status.tiktok ?? createDefaultTikTokStatus(),
+      onPersistPublishId: async ({ publishId, videoAssetId, videoFileFingerprint }) => {
+        if (store.projectFilePath !== startArchivePath) return;
+        const latest = ensureProjectLoaded();
+        const prev = latest.status.tiktok ?? createDefaultTikTokStatus();
+        const now = formatLocalTimestamp();
+        const nextTikTok = {
+          ...prev,
+          stage: 'uploading' as const,
+          publishId,
+          uploadStatus: 'PROCESSING_UPLOAD',
+          videoAssetId,
+          videoFileFingerprint,
+          uploadedAt: now,
+          failReason: null,
+          lastError: null,
+          lastSummary: `已拿到 publish_id（${publishId}），正在分块上传视频至 TikTok 官方上传地址…`
+        };
+        const saved = saveProjectPreservingWechatReceipt({
+          ...latest,
+          status: { ...latest.status, tiktok: nextTikTok }
+        });
+        currentProject = saved.ok ? saved.project : { ...latest, status: { ...latest.status, tiktok: nextTikTok } };
+        broadcastToUiViews('project:updated', currentProject);
+      }
+    });
+
+    if (store.projectFilePath === startArchivePath) {
+      const latest = ensureProjectLoaded();
+      const prev = latest.status.tiktok ?? createDefaultTikTokStatus();
+      const now = formatLocalTimestamp();
+      const delivered = res.deliveredToInbox && res.uploadStatus === 'SEND_TO_USER_INBOX';
+      const nextTikTok = {
+        ...prev,
+        stage: delivered ? ('sent_to_inbox' as const) : res.stage === 'sent_to_inbox' ? ('processing_inbox' as const) : res.stage,
+        publishId: res.publishId ?? prev.publishId,
+        uploadStatus: res.uploadStatus ?? prev.uploadStatus,
+        videoAssetId: media.videoAssetId,
+        uploadedAt: prev.uploadedAt ?? now,
+        inboxDeliveredAt: delivered ? now : prev.inboxDeliveredAt,
+        failReason: res.failReason ?? (delivered ? null : prev.failReason),
+        lastError: res.ok ? null : res.message,
+        lastSummary: res.message
+      };
+      const saved = saveProjectPreservingWechatReceipt({
+        ...latest,
+        status: { ...latest.status, tiktok: nextTikTok }
+      });
+      currentProject = saved.ok ? saved.project : { ...latest, status: { ...latest.status, tiktok: nextTikTok } };
+      broadcastToUiViews('project:updated', currentProject);
+    }
+
+    return res;
+  });
+
+  ipcMain.handle('tiktok:check-status', async () => {
+    const startArchivePath = store.projectFilePath;
+    const proj = ensureProjectLoaded();
+    const prev = proj.status.tiktok ?? createDefaultTikTokStatus();
+    if (!prev.publishId) {
+      return {
+        ok: false,
+        stage: prev.stage,
+        publishId: null,
+        uploadStatus: prev.uploadStatus,
+        deliveredToInbox: false,
+        message: '尚未记录 TikTok 上传任务 publish_id，请先上传视频到 TikTok 收件箱。',
+        errorCode: 'MISSING_PUBLISH_ID'
+      };
+    }
+
+    const res = await tiktokService.checkStatus(prev.publishId);
+    if (store.projectFilePath === startArchivePath) {
+      const latest = ensureProjectLoaded();
+      const cur = latest.status.tiktok ?? createDefaultTikTokStatus();
+      const now = formatLocalTimestamp();
+      const delivered = res.deliveredToInbox && res.uploadStatus === 'SEND_TO_USER_INBOX';
+      const nextTikTok = {
+        ...cur,
+        stage: delivered ? ('sent_to_inbox' as const) : res.stage === 'sent_to_inbox' ? ('processing_inbox' as const) : res.stage,
+        publishId: res.publishId ?? cur.publishId,
+        uploadStatus: res.uploadStatus ?? cur.uploadStatus,
+        inboxDeliveredAt: delivered ? now : cur.inboxDeliveredAt,
+        failReason: res.failReason ?? (delivered ? null : cur.failReason),
+        lastError: res.ok ? null : res.message,
+        lastSummary: res.message
+      };
+      const saved = saveProjectPreservingWechatReceipt({
+        ...latest,
+        status: { ...latest.status, tiktok: nextTikTok }
+      });
+      currentProject = saved.ok ? saved.project : { ...latest, status: { ...latest.status, tiktok: nextTikTok } };
+      broadcastToUiViews('project:updated', currentProject);
+    }
+    return res;
+  });
+
+  ipcMain.handle('tiktok:open-studio', async () => {
+    await shell.openExternal(TIKTOK_STUDIO_URL);
+    return true;
+  });
+
   ipcMain.handle('util:open-external', async (_event, rawUrl: string) => {
     if (typeof rawUrl !== 'string') return false;
     try {
@@ -3648,6 +3942,7 @@ function registerIpcHandlers(
           { label: '切换「DEV」图文卡片', click: () => sendMenuCommand('toggle-platform-devto') },
           { label: '切换「稀土掘金」创作卡片', click: () => sendMenuCommand('toggle-platform-juejin') },
           { label: '切换「知乎专栏」创作卡片', click: () => sendMenuCommand('toggle-platform-zhihu') },
+          { label: '切换「TikTok」视频卡片', click: () => sendMenuCommand('toggle-platform-tiktok') },
           { type: 'separator' },
           {
             label: '浅色主题',
@@ -4124,6 +4419,13 @@ app.whenReady().then(async () => {
     cipher: safeStorage ? createSafeStorageCipher(safeStorage) : null,
     fetchImpl: (url, init) => modelSession.fetch(url, init)
   });
+  const tiktokService = createTikTokService({
+    storageDir: options.workspaceStoreDir,
+    cipher: safeStorage ? createSafeStorageCipher(safeStorage) : null,
+    fetchImpl: (url, init) => modelSession.fetch(url, init),
+    openExternal: (url) => shell.openExternal(url),
+    onAuthChanged: (status) => broadcastToUiViews('tiktok:auth-changed', status)
+  });
   creatorOrchestrator.setExecutor((input) =>
     modelHost.executePlatform({
       ...input,
@@ -4147,7 +4449,7 @@ app.whenReady().then(async () => {
       return { availableImageIds: input.availableImageIds, selectedImageIds, images };
     })
   );
-  registerIpcHandlers(modelHost, youtubeService, wechatBridge, devtoService);
+  registerIpcHandlers(modelHost, youtubeService, wechatBridge, devtoService, tiktokService);
   createMainWindow();
 });
 
