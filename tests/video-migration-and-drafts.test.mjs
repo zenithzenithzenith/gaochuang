@@ -246,6 +246,90 @@ test('v4 -> v5 migration preserves all seven legacy platforms byte-for-byte, app
   assert.equal(reloaded.project.drafts['wechat-channels'].platform, 'wechat-channels');
 });
 
+test('migration backup safety: write failure or conflicting existing .v4.bak aborts save without overwriting original archive, preserves pending state, and succeeds on retry', (t) => {
+  // 场景 A：备份写入失败（模拟 EACCES/ENOSPC）
+  const dirA = makeTempDir(t, 'gaochuang-v4-bak-fail-');
+  const v4Bytes = fs.readFileSync(V4_FIXTURE_PATH);
+  const projectFileA = path.join(dirA, 'project-workspace.json');
+  const v4BakA = path.join(dirA, 'project-workspace.v4.bak');
+  fs.writeFileSync(projectFileA, v4Bytes);
+
+  let shouldFailBackup = true;
+  const storeA = new ProjectDiskStore(dirA, {
+    writeBackupBytes: (targetPath, content) => {
+      if (shouldFailBackup) {
+        const err = new Error('EACCES: permission denied while writing backup');
+        err.code = 'EACCES';
+        throw err;
+      }
+      fs.writeFileSync(targetPath, content);
+    }
+  });
+  const loadedA = storeA.loadProjectWithMeta();
+  assert.equal(loadedA.meta.migratedFromVersion, 4);
+  assert.equal(storeA.hasPendingLegacyMigration(), true);
+
+  const failedSave = storeA.saveProject(loadedA.project, '备份失败时尝试升级保存', 'all');
+  assert.equal(failedSave.ok, false, '备份写入失败必须返回保存失败');
+  assert.equal(failedSave.backupFailed, true);
+  assert.equal(failedSave.backupPath, v4BakA);
+  assert.ok(failedSave.error.includes(v4BakA), '错误提示必须包含备份路径');
+  assert.match(failedSave.error, /EACCES|permission denied/, '错误提示必须包含具体失败原因');
+  assert.equal(fs.readFileSync(projectFileA).equals(v4Bytes), true, '原 v4 存档字节必须完全未变');
+  assert.equal(storeA.hasPendingLegacyMigration(), true, '失败后必须保留待迁移状态');
+
+  // 恢复写入后重试保存：生成逐字节一致的 .v4.bak 并完成升级
+  shouldFailBackup = false;
+  const retrySave = storeA.saveProject(loadedA.project, '恢复写入后重试升级保存', 'all');
+  assert.equal(retrySave.ok, true, retrySave.error);
+  assert.equal(retrySave.legacyBackupPath, v4BakA);
+  assert.equal(fs.readFileSync(v4BakA).equals(v4Bytes), true, '重试后 .v4.bak 必须与原 v4 字节完全一致');
+  assert.equal(storeA.hasPendingLegacyMigration(), false);
+  assert.equal(JSON.parse(fs.readFileSync(projectFileA, 'utf8')).version, 5);
+
+  // 场景 B：已有冲突的 .v4.bak -> 拒绝覆盖原档并提示冲突；内容匹配时则直接复用
+  const dirB = makeTempDir(t, 'gaochuang-v4-bak-conflict-');
+  const projectFileB = path.join(dirB, 'project-workspace.json');
+  const v4BakB = path.join(dirB, 'project-workspace.v4.bak');
+  fs.writeFileSync(projectFileB, v4Bytes);
+  fs.writeFileSync(v4BakB, '{"version":4,"projectName":"另一份冲突备份"}', 'utf8');
+
+  const storeB = new ProjectDiskStore(dirB);
+  const loadedB = storeB.loadProjectWithMeta();
+  const conflictSave = storeB.saveProject(loadedB.project, '冲突备份测试', 'all');
+  assert.equal(conflictSave.ok, false, '已有备份内容冲突时必须拒绝覆盖原档');
+  assert.equal(conflictSave.backupFailed, true);
+  assert.equal(conflictSave.backupPath, v4BakB);
+  assert.ok(conflictSave.error.includes(v4BakB));
+  assert.match(conflictSave.error, /冲突|不一致/);
+  assert.equal(fs.readFileSync(projectFileB).equals(v4Bytes), true, '冲突时原 v4 文件字节必须完全未变');
+  assert.equal(storeB.hasPendingLegacyMigration(), true);
+
+  // 替换为内容匹配的已有备份 -> 直接复用并成功升级
+  fs.writeFileSync(v4BakB, v4Bytes);
+  const reusedSave = storeB.saveProject(loadedB.project, '复用匹配备份升级', 'all');
+  assert.equal(reusedSave.ok, true, reusedSave.error);
+  assert.equal(reusedSave.legacyBackupPath, v4BakB);
+  assert.equal(fs.readFileSync(v4BakB).equals(v4Bytes), true);
+  assert.equal(JSON.parse(fs.readFileSync(projectFileB, 'utf8')).version, 5);
+
+  // 场景 C：备份目标位置被目录占据（真实文件系统错误 EISDIR）-> 拒绝覆写原档
+  const dirC = makeTempDir(t, 'gaochuang-v4-bak-dir-');
+  const projectFileC = path.join(dirC, 'project-workspace.json');
+  const v4BakDirC = path.join(dirC, 'project-workspace.v4.bak');
+  fs.writeFileSync(projectFileC, v4Bytes);
+  fs.mkdirSync(v4BakDirC);
+
+  const storeC = new ProjectDiskStore(dirC);
+  const loadedC = storeC.loadProjectWithMeta();
+  const dirBlockSave = storeC.saveProject(loadedC.project, '目录占位备份失败', 'all');
+  assert.equal(dirBlockSave.ok, false);
+  assert.equal(dirBlockSave.backupFailed, true);
+  assert.equal(dirBlockSave.backupPath, v4BakDirC);
+  assert.equal(fs.readFileSync(projectFileC).equals(v4Bytes), true);
+  assert.equal(storeC.hasPendingLegacyMigration(), true);
+});
+
 test('existing v3 receipts retain IDs and timestamps while downgrading unverified status claims', () => {
   const fixture = JSON.parse(fs.readFileSync(V2_FIXTURE_PATH, 'utf8'));
   fixture.version = 3;

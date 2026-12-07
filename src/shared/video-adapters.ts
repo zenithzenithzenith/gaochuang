@@ -465,8 +465,12 @@ export interface WebVideoPlatformStatus {
   draftSupported: boolean;
   draftSaveRequestedAt: string | null;
   draftTextVerifiedAt: string | null;
-  /** 已知平台草稿 ID 或草稿 URL（视频号等同稿重开核对用，未取到时为 null） */
+  /** 已知平台草稿 ID（视频号等同稿重开核对用，未取到时必须清空为 null） */
   draftId?: string | null;
+  /** 能唯一定位同一条草稿的官方编辑地址（未取到时必须清空为 null） */
+  draftEditUrl?: string | null;
+  /** 仅当读回明确匹配的素材证据时为 true；封面卡片或视频预览不构成素材一致证据 */
+  mediaVerified?: boolean;
   /** 保存草稿时的文案快照，用于重开同一条草稿时比对读回内容 */
   savedContent?: {
     title: string;

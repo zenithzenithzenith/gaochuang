@@ -334,6 +334,8 @@ export interface GaoChuangApi {
     savedAt: string;
     project: ProjectDocument;
     readOnlyBlocked?: boolean;
+    backupFailed?: boolean;
+    backupPath?: string;
     error?: string;
   }>;
   restoreRevisionForPlatform: (

@@ -101,10 +101,10 @@ export const DockApp: React.FC = () => {
       const res = await window.gaoChuangApi.saveProject(synced, revisionReason, revisionPlatform);
       if (res.ok) {
         setProject(res.project);
-      } else if (res.readOnlyBlocked) {
+      } else if (res.readOnlyBlocked || res.backupFailed || res.error) {
         setLastFeedback({
           ok: false,
-          message: res.error || '当前处于高版本只读保护态，已阻止覆写磁盘原文件。'
+          message: res.error || '保存项目失败，原磁盘文件已保留。'
         });
       }
     },
@@ -638,6 +638,8 @@ export const DockApp: React.FC = () => {
                 draftSaveRequestedAt: null,
                 draftTextVerifiedAt: null,
                 draftId: null,
+                draftEditUrl: null,
+                mediaVerified: false,
                 savedContent: null,
                 lastError: null
               }
@@ -713,6 +715,14 @@ export const DockApp: React.FC = () => {
           platform === 'wechat-channels'
         ) {
           const prevVid = latest.status[platform] ?? createDefaultWebVideoStatus();
+          const nextDraftId =
+            typeof res.details?.draftId === 'string' && res.details.draftId.trim()
+              ? res.details.draftId.trim()
+              : null;
+          const nextDraftEditUrl =
+            typeof res.details?.draftEditUrl === 'string' && res.details.draftEditUrl.trim()
+              ? res.details.draftEditUrl.trim()
+              : null;
           await persistProject({
             ...latest,
             status: {
@@ -723,10 +733,9 @@ export const DockApp: React.FC = () => {
                 draftSupported: true,
                 draftSaveRequestedAt: now,
                 draftTextVerifiedAt: null,
-                draftId:
-                  typeof res.details?.draftId === 'string'
-                    ? res.details.draftId
-                    : prevVid.draftId ?? null,
+                draftId: platform === 'wechat-channels' ? nextDraftId : nextDraftId ?? prevVid.draftId ?? null,
+                draftEditUrl: platform === 'wechat-channels' ? nextDraftEditUrl : prevVid.draftEditUrl ?? null,
+                mediaVerified: false,
                 savedContent:
                   (res.details?.savedContent as WebVideoPlatformStatus['savedContent']) ??
                   prevVid.savedContent ??
@@ -827,9 +836,14 @@ export const DockApp: React.FC = () => {
                 stage: 'draft_text_verified',
                 draftTextVerifiedAt: now,
                 draftId:
-                  typeof res.details?.draftId === 'string'
-                    ? res.details.draftId
+                  typeof res.details?.draftId === 'string' && res.details.draftId.trim()
+                    ? res.details.draftId.trim()
                     : prevVid.draftId ?? null,
+                draftEditUrl:
+                  typeof res.details?.draftEditUrl === 'string' && res.details.draftEditUrl.trim()
+                    ? res.details.draftEditUrl.trim()
+                    : prevVid.draftEditUrl ?? null,
+                mediaVerified: Boolean(res.details?.mediaVerified),
                 fillSummary: res.message,
                 lastError: null
               }
@@ -967,7 +981,9 @@ export const DockApp: React.FC = () => {
       id === 'csdn' && project.status.csdnDraftSavedAt
         ? (project.status.csdnVerifyMethod === 'reopen-check' ? 'ok' : 'warn')
         : id === 'wechat-channels'
-          ? webVideoStatus?.stage === 'draft_text_verified' && webVideoStatus.draftTextVerifiedAt
+          ? webVideoStatus?.stage === 'draft_text_verified' &&
+            webVideoStatus.draftTextVerifiedAt &&
+            Boolean(webVideoStatus.draftId || webVideoStatus.draftEditUrl)
             ? 'ok'
             : webVideoStatus?.draftSaveRequestedAt
               ? 'warn'
@@ -992,11 +1008,15 @@ export const DockApp: React.FC = () => {
           deliveryStageTone = 'warn';
         }
       } else if (id === 'wechat-channels') {
-        if (webVideoStatus.stage === 'draft_text_verified' && webVideoStatus.draftTextVerifiedAt) {
-          deliveryStageLabel = '草稿重开已核对';
+        if (
+          webVideoStatus.stage === 'draft_text_verified' &&
+          webVideoStatus.draftTextVerifiedAt &&
+          Boolean(webVideoStatus.draftId || webVideoStatus.draftEditUrl)
+        ) {
+          deliveryStageLabel = webVideoStatus.mediaVerified ? '文字与素材已核对' : '文字已核对 · 素材待人工核对';
           deliveryStageTone = 'ok';
         } else if (webVideoStatus.stage === 'draft_save_requested') {
-          deliveryStageLabel = '已请求存稿 · 待重开核对';
+          deliveryStageLabel = '已请求存稿 · 待核对';
           deliveryStageTone = 'warn';
         } else if (webVideoStatus.stage === 'filled_awaiting_confirm') {
           deliveryStageLabel = '已填入，待人工确认';

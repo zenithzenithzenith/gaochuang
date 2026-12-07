@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   composeWechatChannelsDescription,
   decideFillOnlyClick,
@@ -47,11 +48,15 @@ export interface WechatChannelsDomSnapshot extends WebVideoDomSnapshot {
   unifiedCover: boolean;
   hasOriginalCheckbox: boolean;
   draftId: string | null;
+  draftEditUrl: string | null;
+  videoFileName: string | null;
+  coverFileName: string | null;
   samePageSaveToken: string | null;
 }
 
 export interface WechatChannelsDraftReceipt {
   draftId?: string | null;
+  draftEditUrl?: string | null;
   draftSaveRequestedAt?: string | null;
   savedContent?: {
     title: string;
@@ -122,25 +127,78 @@ function stripTag(raw: string): string {
   return raw.replace(/^#+/, '').trim();
 }
 
-function extractDraftIdFromUrl(rawUrl: string): string | null {
+const DRAFT_ID_PARAM_KEYS = ['draftId', 'draft_id', 'id', 'feedId', 'objectId', 'exportId', 'postId'] as const;
+
+export function extractDraftIdFromUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
-    for (const key of ['draftId', 'draft_id', 'id', 'feedId', 'objectId']) {
+    for (const key of DRAFT_ID_PARAM_KEYS) {
       const val = parsed.searchParams.get(key)?.trim();
       if (val) return val;
     }
     const hashQueryIdx = parsed.hash.indexOf('?');
     if (hashQueryIdx >= 0) {
       const hashParams = new URLSearchParams(parsed.hash.slice(hashQueryIdx + 1));
-      for (const key of ['draftId', 'draft_id', 'id', 'feedId', 'objectId']) {
+      for (const key of DRAFT_ID_PARAM_KEYS) {
         const val = hashParams.get(key)?.trim();
         if (val) return val;
       }
+    }
+    const pathMatch = parsed.pathname.match(/\/platform\/post\/(?:edit|draft)\/([^/?#]+)/i);
+    if (pathMatch?.[1]?.trim()) {
+      return decodeURIComponent(pathMatch[1].trim());
     }
   } catch {
     // ignore malformed URL
   }
   return null;
+}
+
+/**
+ * 仅当地址属于官方视频号编辑页且能唯一定位单条草稿时才返回规范化地址；
+ * 裸 `/platform/post/create` 或不含唯一定位标识的通用地址一律返回 null。
+ */
+export function extractUniqueOfficialEditUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'channels.weixin.qq.com') {
+      return null;
+    }
+    const isEditorPath = /^\/platform\/post\/(?:create|edit(?:\/[^/?#]+)?|draft(?:\/[^/?#]+)?)\/?$/i.test(
+      parsed.pathname
+    );
+    if (!isEditorPath) return null;
+
+    const idEntries: Array<[string, string]> = [];
+    for (const key of DRAFT_ID_PARAM_KEYS) {
+      const val = parsed.searchParams.get(key)?.trim();
+      if (val) idEntries.push([key, val]);
+    }
+    const hashQueryIdx = parsed.hash.indexOf('?');
+    let hashIdEntries: Array<[string, string]> = [];
+    if (hashQueryIdx >= 0) {
+      const hashParams = new URLSearchParams(parsed.hash.slice(hashQueryIdx + 1));
+      for (const key of DRAFT_ID_PARAM_KEYS) {
+        const val = hashParams.get(key)?.trim();
+        if (val) hashIdEntries.push([key, val]);
+      }
+    }
+    const hasPathId = /^\/platform\/post\/(?:edit|draft)\/([^/?#]+)\/?$/i.test(parsed.pathname);
+    if (!hasPathId && idEntries.length === 0 && hashIdEntries.length === 0) {
+      return null;
+    }
+
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const query = idEntries.length > 0
+      ? `?${idEntries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}`
+      : '';
+    const hashPart = hashIdEntries.length > 0
+      ? `#?${hashIdEntries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}`
+      : '';
+    return `${parsed.origin}${cleanPath}${query}${hashPart}`;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -386,6 +444,9 @@ export async function snapshotWechatChannelsDom(
     unifiedCover: false,
     hasOriginalCheckbox: false,
     draftId: extractDraftIdFromUrl(url),
+    draftEditUrl: extractUniqueOfficialEditUrl(url),
+    videoFileName: null,
+    coverFileName: null,
     samePageSaveToken: null
   };
   if (wc.isDestroyed()) return empty;
@@ -520,6 +581,26 @@ export async function snapshotWechatChannelsDom(
         const draftAttrNode = roots.flatMap((r) => [...r.querySelectorAll('[data-draft-id]')])[0] || null;
         const attrDraftId = draftAttrNode ? String(draftAttrNode.getAttribute('data-draft-id') || '').trim() : '';
 
+        // 仅当页面明确暴露素材文件名/素材证据属性时才读取；绝不把通用 <video> 或封面卡片当作素材一致证据
+        const videoEvidenceNode =
+          roots.flatMap((r) => [...r.querySelectorAll('[data-video-name], [data-media-filename]')])[0] || null;
+        const videoFileName = videoEvidenceNode
+          ? String(
+              videoEvidenceNode.getAttribute('data-video-name') ||
+                videoEvidenceNode.getAttribute('data-media-filename') ||
+                ''
+            ).trim() || null
+          : null;
+        const coverEvidenceNode =
+          roots.flatMap((r) => [...r.querySelectorAll('[data-cover-name], [data-cover-filename]')])[0] || null;
+        const coverFileName = coverEvidenceNode
+          ? String(
+              coverEvidenceNode.getAttribute('data-cover-name') ||
+                coverEvidenceNode.getAttribute('data-cover-filename') ||
+                ''
+            ).trim() || null
+          : null;
+
         let state = 'unknown';
         if (loginHit) state = 'login_required';
         else if (/\\/platform\\/post\\/list/i.test(href) && !descEl) state = 'draftbox';
@@ -553,6 +634,9 @@ export async function snapshotWechatChannelsDom(
           unifiedCover,
           hasOriginalCheckbox: Boolean(originalInput),
           draftId: attrDraftId || null,
+          draftEditUrl: null,
+          videoFileName,
+          coverFileName,
           samePageSaveToken:
             (descEl && descEl.dataset && descEl.dataset.gcWechatSaveToken) ||
             (typeof window.__gcWechatChannelsSaveToken === 'string' ? window.__gcWechatChannelsSaveToken : null)
@@ -561,9 +645,11 @@ export async function snapshotWechatChannelsDom(
       true
     )) as WechatChannelsDomSnapshot;
 
+    const finalUrl = snap.url || url;
     return {
       ...snap,
-      draftId: snap.draftId || extractDraftIdFromUrl(snap.url || url)
+      draftId: snap.draftId || extractDraftIdFromUrl(finalUrl),
+      draftEditUrl: extractUniqueOfficialEditUrl(finalUrl)
     };
   } catch {
     return { ...empty, state: 'loading' };
@@ -1278,7 +1364,11 @@ export async function saveWechatChannelsDraft(
 
   await pause(300);
   const afterSnap = await snapshotWechatChannelsDom(wc);
+  // 只记录本次保存实际拿到的平台草稿 ID 或能唯一定位该稿的官方编辑地址；拿不到时返回 null，
+  // 宿主必须清空上一稿凭据并保持「已请求存稿 · 待核对」。
   const draftId = afterSnap.draftId || snap.draftId || null;
+  const draftEditUrl = afterSnap.draftEditUrl || snap.draftEditUrl || null;
+  const hasIdentityCredential = Boolean(draftId || draftEditUrl);
   const savedContent = {
     title: draft.title,
     body: draft.body,
@@ -1293,12 +1383,16 @@ export async function saveWechatChannelsDraft(
     ok: true,
     platform: 'wechat-channels',
     status: 'draft_save_requested',
-    message: `已点击视频号「${snap.draftButtonLabel}」，当前状态为待核对。请从视频号草稿箱重新打开同一条草稿并点击「核对重开页」，读回匹配后才会标记已核对。`,
+    message: hasIdentityCredential
+      ? `已点击视频号「${snap.draftButtonLabel}」并记录草稿身份凭据（${draftId ? `ID: ${draftId}` : draftEditUrl}），当前状态：已请求存稿 · 待核对。请从视频号草稿箱重开同一条草稿后点击「核对重开页」。`
+      : `已点击视频号「${snap.draftButtonLabel}」，但未能获取平台草稿 ID 或唯一定位的官方编辑地址，已清空上一稿凭据，当前状态：已请求存稿 · 待核对。请在草稿箱人工核对，避免同名稿误判。`,
     details: {
       stage: 'draft_save_requested',
       draftSupported: true,
       draftButtonLabel: snap.draftButtonLabel,
       draftId,
+      draftEditUrl,
+      hasIdentityCredential,
       savedContent,
       url: afterSnap.url || wc.getURL(),
       publishTriggered: false,
@@ -1311,7 +1405,7 @@ export async function saveWechatChannelsDraft(
 export async function verifyWechatChannelsReopenedDraft(
   wc: AdapterWebContentsLike,
   draft: PlatformDraft,
-  _media: VideoDraftMedia,
+  media: VideoDraftMedia,
   receipt?: WechatChannelsDraftReceipt | null
 ): Promise<AdapterResult> {
   await activateWechatChannelsLifecycle(wc);
@@ -1351,21 +1445,70 @@ export async function verifyWechatChannelsReopenedDraft(
       platform: 'wechat-channels',
       status: 'reopen_required',
       message: '当前仍停留在保存前的原编辑页，尚未从视频号草稿箱重新打开同一条草稿；请先打开草稿列表重开后再核对。',
-      details: { url: snap.url, draftId: snap.draftId }
+      details: { url: snap.url, draftId: snap.draftId, draftEditUrl: snap.draftEditUrl }
     };
   }
 
+  // 严格身份凭据核验：必须存在已记录的平台草稿 ID 或能唯一定位该稿的官方编辑地址，
+  // 同名稿、相同文案、封面卡片或视频预览都不足以确认草稿身份！
   const expectedDraftId = receipt?.draftId?.trim() || null;
-  if (expectedDraftId && snap.draftId !== expectedDraftId) {
+  const expectedDraftEditUrl = receipt?.draftEditUrl
+    ? extractUniqueOfficialEditUrl(receipt.draftEditUrl)
+    : null;
+  const actualDraftId = snap.draftId?.trim() || null;
+  const actualDraftEditUrl = snap.draftEditUrl
+    ? extractUniqueOfficialEditUrl(snap.draftEditUrl)
+    : null;
+
+  if (!expectedDraftId && !expectedDraftEditUrl) {
     return {
       ok: false,
       platform: 'wechat-channels',
-      status: 'reopen_mismatch',
-      message: snap.draftId
-        ? `重开的草稿 ID（${snap.draftId}）与已记录草稿 ID（${expectedDraftId}）不一致，不是同一条草稿，未标记已核对。`
-        : `当前页面缺少草稿 ID（预期：${expectedDraftId}），无法确认重开了同一条草稿，未标记已核对。`,
-      details: { expectedDraftId, actualDraftId: snap.draftId, url: snap.url }
+      status: 'identity_unverified',
+      message: '当前保存未获得平台草稿 ID 或唯一定位的官方编辑地址，同名稿、相同文案、封面卡片或视频预览均不足以确认草稿身份；保持「已请求存稿 · 待核对」，请作者在草稿箱人工核对。',
+      details: {
+        url: snap.url,
+        actualDraftId,
+        actualDraftEditUrl,
+        mediaVerified: false
+      }
     };
+  }
+
+  if (expectedDraftId) {
+    if (!actualDraftId || actualDraftId !== expectedDraftId) {
+      return {
+        ok: false,
+        platform: 'wechat-channels',
+        status: 'reopen_mismatch',
+        message: actualDraftId
+          ? `重开的草稿 ID（${actualDraftId}）与已记录草稿 ID（${expectedDraftId}）不一致，不是同一条草稿，未标记已核对。`
+          : `重开页缺少平台草稿 ID（预期：${expectedDraftId}），无法确认重开了同一条草稿，未标记已核对。`,
+        details: { expectedDraftId, actualDraftId, url: snap.url, mediaVerified: false }
+      };
+    }
+  }
+  if (expectedDraftEditUrl) {
+    const editUrlMatches = actualDraftEditUrl === expectedDraftEditUrl;
+    const sameIdFallback = Boolean(expectedDraftId && actualDraftId === expectedDraftId && !actualDraftEditUrl);
+    if (!editUrlMatches && !sameIdFallback) {
+      return {
+        ok: false,
+        platform: 'wechat-channels',
+        status: 'reopen_mismatch',
+        message: actualDraftEditUrl
+          ? `重开的官方编辑地址（${actualDraftEditUrl}）与已记录地址（${expectedDraftEditUrl}）不一致，不是同一条草稿，未标记已核对。`
+          : `重开页缺少可唯一定位草稿的官方编辑地址（预期：${expectedDraftEditUrl}），无法确认草稿身份，未标记已核对。`,
+        details: {
+          expectedDraftEditUrl,
+          actualDraftEditUrl,
+          expectedDraftId,
+          actualDraftId,
+          url: snap.url,
+          mediaVerified: false
+        }
+      };
+    }
   }
 
   const expectedTitle = receipt?.savedContent?.title ?? draft.title;
@@ -1384,8 +1527,8 @@ export async function verifyWechatChannelsReopenedDraft(
       ok: false,
       platform: 'wechat-channels',
       status: 'reopen_mismatch',
-      message: '待核对稿件的预期描述为空，无法确认重开草稿身份。',
-      details: { url: snap.url }
+      message: '待核对稿件的预期描述为空，无法完成重开文字核对。',
+      details: { url: snap.url, mediaVerified: false }
     };
   }
 
@@ -1419,10 +1562,8 @@ export async function verifyWechatChannelsReopenedDraft(
     }
   }
 
-  if (snap.uploadState === 'uploading' || snap.uploadState === 'failed') {
-    mismatches.push(`视频状态未稳定（${snap.uploadState}）`);
-  } else if (!snap.hasMediaPreview && !snap.hasCoverCards) {
-    mismatches.push('未检测到已加载的视频/封面预览');
+  if (snap.uploadState === 'failed') {
+    mismatches.push('页面提示视频上传失败');
   }
 
   if (mismatches.length > 0) {
@@ -1434,25 +1575,50 @@ export async function verifyWechatChannelsReopenedDraft(
       details: {
         mismatches,
         url: snap.url,
-        draftId: snap.draftId,
+        draftId: actualDraftId,
+        draftEditUrl: actualDraftEditUrl,
         actualDescription: actualDesc,
         actualShortTitle: snap.shortTitleValue,
-        hasMediaPreview: snap.hasMediaPreview
+        hasMediaPreview: snap.hasMediaPreview,
+        mediaVerified: false
       }
     };
   }
 
+  // 素材核对：仅当页面明确读回与本地视频/封面一致的素材证据时才标记 mediaVerified=true；
+  // 封面卡片或视频预览本身绝不作为素材一致证据！
+  const expectedVideoName = (media?.videoName || (media?.videoPath ? path.basename(media.videoPath) : '') || '').trim();
+  const expectedCoverName = (media?.coverName || (media?.coverPath ? path.basename(media.coverPath) : '') || '').trim();
+  const videoEvidenceMatched = Boolean(
+    expectedVideoName &&
+      snap.videoFileName &&
+      snap.videoFileName.trim().toLowerCase() === expectedVideoName.toLowerCase()
+  );
+  const coverEvidenceMatched = expectedCoverName
+    ? Boolean(
+        snap.coverFileName &&
+          snap.coverFileName.trim().toLowerCase() === expectedCoverName.toLowerCase()
+      )
+    : true;
+  const mediaVerified = videoEvidenceMatched && coverEvidenceMatched;
+
   return {
     ok: true,
     platform: 'wechat-channels',
-    status: 'reopen_verified',
-    message: `微信视频号重开同一条草稿读回核对通过（描述、话题${snap.hasShortTitleInput && expectedShortTitle ? '、短标题' : ''}及视频/封面预览均匹配）。原创声明与最终发表请由作者本人操作。`,
+    status: mediaVerified ? 'reopen_verified' : 'reopen_text_verified',
+    message: mediaVerified
+      ? `微信视频号重开同一条草稿核对通过（草稿身份、描述、话题${snap.hasShortTitleInput && expectedShortTitle ? '、短标题' : ''}及素材证据均匹配）。原创声明与最终发表请由作者本人操作。`
+      : `微信视频号重开同一条草稿「文字已核对」（草稿身份、描述、话题${snap.hasShortTitleInput && expectedShortTitle ? '、短标题' : ''}均匹配）。页面未读回可验证的素材一致证据（封面卡片/视频预览不构成素材一致证明），视频与封面请由作者人工核对。`,
     details: {
       url: snap.url,
-      draftId: snap.draftId || expectedDraftId,
+      draftId: actualDraftId || expectedDraftId,
+      draftEditUrl: actualDraftEditUrl || expectedDraftEditUrl,
       actualDescription: actualDesc,
       actualShortTitle: snap.shortTitleValue,
       hasMediaPreview: snap.hasMediaPreview,
+      mediaVerified,
+      videoEvidenceMatched,
+      coverEvidenceMatched,
       manualFields: [...WECHAT_CHANNELS_MANUAL_FIELDS]
     }
   };

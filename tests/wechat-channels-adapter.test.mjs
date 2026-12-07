@@ -17,12 +17,15 @@ import {
   WECHAT_CHANNELS_MANUAL_FIELDS,
   WECHAT_CHANNELS_SELECTOR_EVIDENCE,
   WECHAT_CHANNELS_UPLOAD_URL,
+  extractDraftIdFromUrl,
+  extractUniqueOfficialEditUrl,
   fillWechatChannelsDraft,
   inspectWechatChannelsPage,
   saveWechatChannelsDraft,
   verifyWechatChannelsReopenedDraft,
   wechatChannelsVideoAdapter
 } from '../dist-electron/main/adapters/wechat-channels.js';
+import { migrateProjectDocument } from '../dist-electron/shared/project-migration.js';
 import {
   WECHAT_CHANNELS_LIMITS,
   composeWechatChannelsDescription,
@@ -324,7 +327,9 @@ function createWechatChannelsMockPage(opts = {}) {
     descriptionText: opts.initialDescription ?? '',
     shortTitleValue: opts.initialShortTitle ?? '',
     draftId: opts.initialDraftId ?? null,
-    draftIdAssignedOnSave: opts.draftIdAssignedOnSave ?? 'wxch_draft_42',
+    draftIdAssignedOnSave: 'draftIdAssignedOnSave' in opts ? opts.draftIdAssignedOnSave : 'wxch_draft_42',
+    videoEvidenceName: opts.videoEvidenceName ?? null,
+    coverEvidenceName: opts.coverEvidenceName ?? null,
     directEditPopoverOpen: false,
     coverDialogOpen: false,
     cropDialogOpen: false,
@@ -402,6 +407,22 @@ function createWechatChannelsMockPage(opts = {}) {
         shadow.appendChild(
           createMockNode('div', {
             attrs: { 'data-draft-id': state.draftId },
+            text: ''
+          })
+        );
+      }
+      if (state.videoEvidenceName) {
+        shadow.appendChild(
+          createMockNode('div', {
+            attrs: { 'data-video-name': state.videoEvidenceName },
+            text: ''
+          })
+        );
+      }
+      if (state.coverEvidenceName) {
+        shadow.appendChild(
+          createMockNode('div', {
+            attrs: { 'data-cover-name': state.coverEvidenceName },
             text: ''
           })
         );
@@ -667,14 +688,28 @@ function createWechatChannelsMockPage(opts = {}) {
   };
 
   /** 模拟作者离开保存页并从草稿箱重开目标草稿（重建编辑器 DOM 并清理同页标记）。 */
-  function simulateReopenDraft({ draftId, descriptionText, shortTitleValue, uploadState = 'completed', url } = {}) {
+  function simulateReopenDraft({
+    draftId,
+    descriptionText,
+    shortTitleValue,
+    uploadState = 'completed',
+    url,
+    videoEvidenceName = null,
+    coverEvidenceName = null
+  } = {}) {
     persistedEditorEl = null;
     windowStore.__gcWechatChannelsSaveToken = null;
-    state.url = url ?? (draftId ? `${WECHAT_CHANNELS_UPLOAD_URL}?draftId=${encodeURIComponent(draftId)}` : WECHAT_CHANNELS_UPLOAD_URL);
+    state.url =
+      url ??
+      (draftId
+        ? `${WECHAT_CHANNELS_UPLOAD_URL}?draftId=${encodeURIComponent(draftId)}`
+        : WECHAT_CHANNELS_UPLOAD_URL);
     state.draftId = draftId ?? null;
     state.descriptionText = descriptionText ?? '';
     state.shortTitleValue = shortTitleValue ?? '';
     state.uploadState = uploadState;
+    state.videoEvidenceName = videoEvidenceName;
+    state.coverEvidenceName = coverEvidenceName;
   }
 
   return { state, wc, simulateReopenDraft };
@@ -891,22 +926,134 @@ test('平台存稿仅标记待核对，只有离开并重开同一条草稿且�
   assert.equal(mismatchVerify.ok, false);
   assert.equal(mismatchVerify.status, 'reopen_mismatch');
 
-  // 6. 重开同一条草稿且描述、话题、短标题与视频预览全部匹配 -> 通过 reopen_verified
+  // 6. 重开同一条草稿且描述、话题、短标题匹配，但页面只有通用视频/封面卡片预览（无素材一致证据）
+  //    -> 仅标记「文字已核对」（reopen_text_verified, mediaVerified: false），提示人工核对素材
   page.simulateReopenDraft({
     draftId: 'wxch_draft_998',
     descriptionText: '视频号草稿重开核对\n保存草稿后必须重开同一条草稿并读回核对一致。\n#效率工具 #视频号',
     shortTitleValue: '视频号草稿重开核对',
     uploadState: 'completed'
   });
-  const okVerify = await verifyWechatChannelsReopenedDraft(
+  const textOnlyVerify = await verifyWechatChannelsReopenedDraft(
+    page.wc,
+    draft,
+    { videoPath: media.videoPath, videoName: 'demo.mp4', coverPath: media.coverPath, coverName: 'cover.png' },
+    receipt
+  );
+  assert.equal(textOnlyVerify.ok, true, textOnlyVerify.message);
+  assert.equal(textOnlyVerify.status, 'reopen_text_verified');
+  assert.equal(textOnlyVerify.details.draftId, 'wxch_draft_998');
+  assert.equal(textOnlyVerify.details.mediaVerified, false, '仅有封面卡片/视频预览绝不能标记素材已核对');
+  assert.match(textOnlyVerify.message, /文字已核对/);
+  assert.match(textOnlyVerify.message, /人工核对/);
+
+  // 7. 当重开页能明确读回与本地视频和封面匹配的素材证据时，才允许 mediaVerified=true
+  page.simulateReopenDraft({
+    draftId: 'wxch_draft_998',
+    descriptionText: '视频号草稿重开核对\n保存草稿后必须重开同一条草稿并读回核对一致。\n#效率工具 #视频号',
+    shortTitleValue: '视频号草稿重开核对',
+    uploadState: 'completed',
+    videoEvidenceName: 'demo.mp4',
+    coverEvidenceName: 'cover.png'
+  });
+  const fullEvidenceVerify = await verifyWechatChannelsReopenedDraft(
+    page.wc,
+    draft,
+    { videoPath: media.videoPath, videoName: 'demo.mp4', coverPath: media.coverPath, coverName: 'cover.png' },
+    receipt
+  );
+  assert.equal(fullEvidenceVerify.ok, true, fullEvidenceVerify.message);
+  assert.equal(fullEvidenceVerify.status, 'reopen_verified');
+  assert.equal(fullEvidenceVerify.details.mediaVerified, true);
+});
+
+test('视频号无 ID 同文案 / 裸编辑页地址绝不误报已核对，且旧存档无凭据已核对会被降级', async (t) => {
+  const media = createTempVideoFixtures();
+  t.after(() => media.cleanup());
+
+  // 裸 create URL 与非官方域名都不构成唯一定位官方编辑地址
+  assert.equal(extractUniqueOfficialEditUrl('https://channels.weixin.qq.com/platform/post/create'), null);
+  assert.equal(extractUniqueOfficialEditUrl('https://channels.weixin.qq.com/platform/post/create?from=menu'), null);
+  assert.equal(extractUniqueOfficialEditUrl('https://evil.example.com/platform/post/create?draftId=123'), null);
+  assert.equal(
+    extractUniqueOfficialEditUrl('https://channels.weixin.qq.com/platform/post/create?draftId=wx_77&from=menu'),
+    'https://channels.weixin.qq.com/platform/post/create?draftId=wx_77'
+  );
+  assert.equal(
+    extractDraftIdFromUrl('https://channels.weixin.qq.com/platform/post/edit/wx_path_88'),
+    'wx_path_88'
+  );
+  assert.equal(
+    extractUniqueOfficialEditUrl('https://channels.weixin.qq.com/platform/post/edit/wx_path_88'),
+    'https://channels.weixin.qq.com/platform/post/edit/wx_path_88'
+  );
+
+  // 保存时拿不到草稿 ID 与唯一官方编辑地址
+  const page = createWechatChannelsMockPage({ draftIdAssignedOnSave: null });
+  const draft = {
+    platform: 'wechat-channels',
+    title: '同名草稿防误判测试',
+    body: '保存时未拿到草稿 ID，即便重开页文案、封面卡片和视频预览一模一样，也不能标记已核对。',
+    topics: ['视频号'],
+    imageIds: []
+  };
+
+  const filled = await fillWechatChannelsDraft(page.wc, draft, { videoPath: media.videoPath }, FAST_OPTS);
+  assert.equal(filled.ok, true);
+
+  const saved = await saveWechatChannelsDraft(page.wc, draft, { videoPath: media.videoPath });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.status, 'draft_save_requested');
+  assert.equal(saved.details.draftId, null);
+  assert.equal(saved.details.draftEditUrl, null);
+  assert.equal(saved.details.hasIdentityCredential, false);
+  assert.match(saved.message, /清空上一稿凭据/);
+
+  // 重开一个同名同文案、带封面卡片和视频预览的无 ID 草稿页 -> 必须拒绝（identity_unverified）
+  page.simulateReopenDraft({
+    draftId: null,
+    url: WECHAT_CHANNELS_UPLOAD_URL,
+    descriptionText: '同名草稿防误判测试\n保存时未拿到草稿 ID，即便重开页文案、封面卡片和视频预览一模一样，也不能标记已核对。\n#视频号',
+    shortTitleValue: '同名草稿防误判测试',
+    uploadState: 'completed'
+  });
+  const noIdVerify = await verifyWechatChannelsReopenedDraft(
     page.wc,
     draft,
     { videoPath: media.videoPath },
-    receipt
+    {
+      draftId: saved.details.draftId,
+      draftEditUrl: saved.details.draftEditUrl,
+      draftSaveRequestedAt: '2026-12-07 19:45:00',
+      savedContent: saved.details.savedContent
+    }
   );
-  assert.equal(okVerify.ok, true, okVerify.message);
-  assert.equal(okVerify.status, 'reopen_verified');
-  assert.equal(okVerify.details.draftId, 'wxch_draft_998');
+  assert.equal(noIdVerify.ok, false);
+  assert.equal(noIdVerify.status, 'identity_unverified');
+  assert.match(noIdVerify.message, /不足以确认草稿身份/);
+
+  // 存档清洗回归：若旧存档记录了无凭据的 draft_text_verified，读入时必须降级为 draft_save_requested
+  const mig = migrateProjectDocument(
+    {
+      version: 5,
+      projectName: '无凭据降级测试',
+      status: {
+        'wechat-channels': {
+          stage: 'draft_text_verified',
+          draftSupported: true,
+          draftSaveRequestedAt: '2026-12-07 10:00:00',
+          draftTextVerifiedAt: '2026-12-07 10:01:00',
+          draftId: null,
+          draftEditUrl: null,
+          mediaVerified: true
+        }
+      }
+    },
+    'D:\\tmp\\project-workspace.json'
+  );
+  assert.equal(mig.document.status['wechat-channels'].stage, 'draft_save_requested');
+  assert.equal(mig.document.status['wechat-channels'].draftTextVerifiedAt, null);
+  assert.equal(mig.document.status['wechat-channels'].mediaVerified, false);
 });
 
 test('视频号页面无保存草稿按钮时返回 draft_unsupported 且零误点', async (t) => {

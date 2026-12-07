@@ -2037,6 +2037,8 @@ function registerIpcHandlers(
         savedAt: saved.savedAt,
         project: saved.project,
         readOnlyBlocked: saved.readOnlyBlocked,
+        backupFailed: saved.backupFailed,
+        backupPath: saved.backupPath,
         error: saved.error
       };
     }
@@ -2787,6 +2789,15 @@ function registerIpcHandlers(
         const latest = ensureProjectLoaded();
         const prev = latest.status['wechat-channels'] ?? createDefaultWebVideoStatus();
         const now = formatLocalTimestamp();
+        const nextDraftId =
+          typeof res.details?.draftId === 'string' && res.details.draftId.trim()
+            ? res.details.draftId.trim()
+            : null;
+        const nextDraftEditUrl =
+          typeof res.details?.draftEditUrl === 'string' && res.details.draftEditUrl.trim()
+            ? res.details.draftEditUrl.trim()
+            : null;
+        // 当前保存拿不到身份凭据时必须清空上一稿凭据，严禁沿用旧 draftId/draftEditUrl
         const nextProject: ProjectDocument = {
           ...latest,
           status: {
@@ -2797,7 +2808,9 @@ function registerIpcHandlers(
               draftSupported: true,
               draftSaveRequestedAt: now,
               draftTextVerifiedAt: null,
-              draftId: typeof res.details?.draftId === 'string' ? res.details.draftId : prev.draftId ?? null,
+              draftId: nextDraftId,
+              draftEditUrl: nextDraftEditUrl,
+              mediaVerified: false,
               savedContent:
                 (res.details?.savedContent as typeof prev.savedContent) ?? prev.savedContent ?? null,
               fillSummary: res.message,
@@ -2854,7 +2867,15 @@ function registerIpcHandlers(
               ...prev,
               stage: 'draft_text_verified',
               draftTextVerifiedAt: now,
-              draftId: typeof res.details?.draftId === 'string' ? res.details.draftId : prev.draftId ?? null,
+              draftId:
+                typeof res.details?.draftId === 'string' && res.details.draftId.trim()
+                  ? res.details.draftId.trim()
+                  : prev.draftId ?? null,
+              draftEditUrl:
+                typeof res.details?.draftEditUrl === 'string' && res.details.draftEditUrl.trim()
+                  ? res.details.draftEditUrl.trim()
+                  : prev.draftEditUrl ?? null,
+              mediaVerified: Boolean(res.details?.mediaVerified),
               fillSummary: res.message,
               lastError: null
             }

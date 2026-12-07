@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { AgentSettings, PlatformId } from '../shared/types';
 import type { ProjectDocumentV3 } from '../shared/creator-contract';
 import {
+  CURRENT_PROJECT_VERSION,
   createDefaultProjectV3,
   formatLocalTimestamp,
   migrateProjectDocument,
@@ -25,6 +26,8 @@ export interface SaveProjectResult {
   savedAt: string;
   project: ProjectDocumentV3;
   readOnlyBlocked?: boolean;
+  backupFailed?: boolean;
+  backupPath?: string;
   error?: string;
   legacyBackupPath?: string;
   v1BackupPath?: string;
@@ -64,10 +67,10 @@ function makeFileSafeTimestamp(date = new Date()): string {
 }
 
 /**
- * Reliable atomic file replacement: write to same-directory temp file, fsync, then rename.
- * Protects against truncated/half-written JSON on crash or power loss.
+ * Reliable atomic byte-exact file replacement: write Buffer to same-directory temp file, fsync, then rename.
+ * Protects against truncated/half-written files and preserves exact original bytes (including BOM/CRLF).
  */
-export function atomicWriteFileSync(targetPath: string, content: string): void {
+export function atomicWriteBytesSync(targetPath: string, content: Buffer): void {
   const dir = path.dirname(targetPath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
@@ -75,7 +78,7 @@ export function atomicWriteFileSync(targetPath: string, content: string): void {
   let fd: number | null = null;
   try {
     fd = fs.openSync(tmpPath, 'w');
-    fs.writeSync(fd, content, undefined, 'utf8');
+    fs.writeSync(fd, content, 0, content.byteLength, 0);
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
@@ -117,13 +120,27 @@ export function atomicWriteFileSync(targetPath: string, content: string): void {
   }
 }
 
+/**
+ * Reliable atomic UTF-8 file replacement: write to same-directory temp file, fsync, then rename.
+ * Protects against truncated/half-written JSON on crash or power loss.
+ */
+export function atomicWriteFileSync(targetPath: string, content: string): void {
+  atomicWriteBytesSync(targetPath, Buffer.from(content, 'utf8'));
+}
+
+type LegacyBackupOutcome =
+  | { status: 'none' }
+  | { status: 'ok'; path: string; fromVersion: number; reused: boolean }
+  | { status: 'error'; path: string; fromVersion: number; reason: string; error: string };
+
 export class ProjectDiskStore {
   readonly baseDir: string;
   readonly projectFilePath: string;
   readonly settingsFilePath: string;
   private readonly hydrateImages?: (project: ProjectDocumentV3) => ProjectDocumentV3;
+  private readonly writeBackupBytes: (targetPath: string, content: Buffer) => void;
   private readOnlyFutureVersion = false;
-  private pendingLegacyRawBackup: { rawText: string; fromVersion: number } | null = null;
+  private pendingLegacyRawBackup: { rawBytes: Buffer; fromVersion: number } | null = null;
   private lastLoadMeta: ProjectLoadMeta = {
     ok: true,
     migratedFromVersion: null,
@@ -135,6 +152,7 @@ export class ProjectDiskStore {
     baseDir: string,
     options?: {
       hydrateImages?: (project: ProjectDocumentV3) => ProjectDocumentV3;
+      writeBackupBytes?: (targetPath: string, content: Buffer) => void;
     }
   ) {
     this.baseDir = path.resolve(baseDir);
@@ -142,6 +160,7 @@ export class ProjectDiskStore {
     this.projectFilePath = path.join(this.baseDir, 'project-workspace.json');
     this.settingsFilePath = path.join(this.baseDir, 'agent-settings.json');
     this.hydrateImages = options?.hydrateImages;
+    this.writeBackupBytes = options?.writeBackupBytes ?? atomicWriteBytesSync;
   }
 
   getMigrationMeta(): ProjectLoadMeta {
@@ -155,39 +174,76 @@ export class ProjectDiskStore {
     return this.readOnlyFutureVersion;
   }
 
-  private createCorruptBackup(rawText: string): string | undefined {
+  hasPendingLegacyMigration(): boolean {
+    return this.pendingLegacyRawBackup !== null;
+  }
+
+  private createCorruptBackup(rawBytes: Buffer): string | undefined {
     try {
       const ts = makeFileSafeTimestamp();
       const backupPath = path.join(this.baseDir, `project-workspace.corrupt.${ts}.bak`);
-      atomicWriteFileSync(backupPath, rawText);
+      atomicWriteBytesSync(backupPath, rawBytes);
       return backupPath;
     } catch {
       return undefined;
     }
   }
 
-  private ensureLegacyOriginalBackup(): { path: string; fromVersion: number } | undefined {
-    if (!this.pendingLegacyRawBackup) return undefined;
-    const fromVersion = this.pendingLegacyRawBackup.fromVersion;
-    const suffix =
-      fromVersion === 0
-        ? 'v0'
-        : fromVersion === 2
-          ? 'v2'
-          : fromVersion === 3
-            ? 'v3'
-            : fromVersion === 4
-              ? 'v4'
-              : 'v1';
-    const backupPath = path.join(this.baseDir, `project-workspace.${suffix}.bak`);
-    try {
-      // Never overwrite an already-preserved original backup
-      if (!fs.existsSync(backupPath)) {
-        atomicWriteFileSync(backupPath, this.pendingLegacyRawBackup.rawText);
+  private ensureLegacyOriginalBackup(): LegacyBackupOutcome {
+    if (!this.pendingLegacyRawBackup) return { status: 'none' };
+    const { fromVersion, rawBytes } = this.pendingLegacyRawBackup;
+    const backupPath = path.join(this.baseDir, `project-workspace.v${fromVersion}.bak`);
+
+    if (fs.existsSync(backupPath)) {
+      let existingBytes: Buffer;
+      try {
+        existingBytes = fs.readFileSync(backupPath);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        return {
+          status: 'error',
+          path: backupPath,
+          fromVersion,
+          reason,
+          error: `升级保存失败：读取已有原档备份失败（路径：${backupPath}；原因：${reason}）。原存档未被覆写，仍处于待迁移状态，解决后可重试保存。`
+        };
       }
-      return { path: backupPath, fromVersion };
-    } catch {
-      return undefined;
+      if (existingBytes.equals(rawBytes)) {
+        return { status: 'ok', path: backupPath, fromVersion, reused: true };
+      }
+      const reason = '已有备份文件内容与当前原档字节不一致（存在备份冲突）';
+      return {
+        status: 'error',
+        path: backupPath,
+        fromVersion,
+        reason,
+        error: `升级保存失败：检测到原档备份冲突（路径：${backupPath}；原因：${reason}）。原存档未被覆写，仍处于待迁移状态，请先处理冲突备份文件后重试保存。`
+      };
+    }
+
+    try {
+      this.writeBackupBytes(backupPath, rawBytes);
+      const verifiedBytes = fs.readFileSync(backupPath);
+      if (!verifiedBytes.equals(rawBytes)) {
+        const reason = '备份落盘后字节核对不一致';
+        return {
+          status: 'error',
+          path: backupPath,
+          fromVersion,
+          reason,
+          error: `升级保存失败：原档备份校验未通过（路径：${backupPath}；原因：${reason}）。原存档未被覆写，仍处于待迁移状态，请重试保存。`
+        };
+      }
+      return { status: 'ok', path: backupPath, fromVersion, reused: false };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return {
+        status: 'error',
+        path: backupPath,
+        fromVersion,
+        reason,
+        error: `升级保存失败：写入原档备份失败（路径：${backupPath}；原因：${reason}）。原存档未被覆写，仍处于待迁移状态，恢复写入权限后可重试保存。`
+      };
     }
   }
 
@@ -206,9 +262,11 @@ export class ProjectDiskStore {
       return { project, meta: this.getMigrationMeta() };
     }
 
+    let rawBytes: Buffer;
     let rawText = '';
     try {
-      rawText = fs.readFileSync(this.projectFilePath, 'utf8');
+      rawBytes = fs.readFileSync(this.projectFilePath);
+      rawText = rawBytes.toString('utf8');
     } catch (err) {
       const project = createDefaultProjectV3(this.projectFilePath);
       this.lastLoadMeta = {
@@ -224,7 +282,7 @@ export class ProjectDiskStore {
     try {
       parsed = JSON.parse(rawText.replace(/^\uFEFF/, ''));
     } catch {
-      const backupCreatedPath = this.createCorruptBackup(rawText);
+      const backupCreatedPath = this.createCorruptBackup(rawBytes);
       const project = createDefaultProjectV3(this.projectFilePath);
       this.lastLoadMeta = {
         ok: false,
@@ -257,18 +315,16 @@ export class ProjectDiskStore {
 
     let backupCreatedPath: string | undefined;
     if (mig.needsCorruptBackup) {
-      backupCreatedPath = this.createCorruptBackup(rawText);
+      backupCreatedPath = this.createCorruptBackup(rawBytes);
     }
 
     if (
-      mig.migratedFromVersion === 4 ||
-      mig.migratedFromVersion === 3 ||
-      mig.migratedFromVersion === 2 ||
-      mig.migratedFromVersion === 1 ||
-      mig.migratedFromVersion === 0
+      mig.migratedFromVersion !== null &&
+      mig.migratedFromVersion >= 0 &&
+      mig.migratedFromVersion < CURRENT_PROJECT_VERSION
     ) {
       this.pendingLegacyRawBackup = {
-        rawText,
+        rawBytes,
         fromVersion: mig.migratedFromVersion
       };
     }
@@ -305,9 +361,20 @@ export class ProjectDiskStore {
     }
 
     const legacyBackup = this.ensureLegacyOriginalBackup();
-    const legacyBackupPath = legacyBackup?.path;
+    if (legacyBackup.status === 'error') {
+      return {
+        ok: false,
+        savedAt: '',
+        project,
+        backupFailed: true,
+        backupPath: legacyBackup.path,
+        error: legacyBackup.error
+      };
+    }
+
+    const legacyBackupPath = legacyBackup.status === 'ok' ? legacyBackup.path : undefined;
     const v1BackupPath =
-      legacyBackup && (legacyBackup.fromVersion === 1 || legacyBackup.fromVersion === 0)
+      legacyBackup.status === 'ok' && (legacyBackup.fromVersion === 1 || legacyBackup.fromVersion === 0)
         ? legacyBackup.path
         : undefined;
     const { savedAt, project: updated, serializable } = prepareProjectForSave(

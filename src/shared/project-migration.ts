@@ -335,13 +335,32 @@ function sanitizeMaterial(
   };
 }
 
-function sanitizeWebVideoStatus(raw: unknown): WebVideoPlatformStatus {
+function sanitizeWebVideoStatus(raw: unknown, platform?: string): WebVideoPlatformStatus {
   const fallback = createDefaultWebVideoStatus();
   if (!isPlainRecord(raw)) return fallback;
   const legacySave = raw.stage === 'draft_saved' || raw.stage === 'draft_verified';
-  const stageRaw = legacySave ? 'draft_save_requested' : raw.stage;
+  const draftId =
+    typeof raw.draftId === 'string' && raw.draftId.trim()
+      ? raw.draftId.trim()
+      : raw.draftId === null
+        ? null
+        : undefined;
+  const draftEditUrl =
+    typeof raw.draftEditUrl === 'string' && raw.draftEditUrl.trim()
+      ? raw.draftEditUrl.trim()
+      : raw.draftEditUrl === null
+        ? null
+        : undefined;
+  // 视频号草稿在缺少唯一身份凭据（draftId 或唯一定位的官方编辑地址）时，旧记录里的已核对必须降级为待核对
+  const missingWechatChannelsIdentity =
+    platform === 'wechat-channels' &&
+    raw.stage === 'draft_text_verified' &&
+    !draftId &&
+    !draftEditUrl;
+  const downgradeToPending = legacySave || missingWechatChannelsIdentity;
+  const stageRaw = downgradeToPending ? 'draft_save_requested' : raw.stage;
   const requestTime = raw.draftSaveRequestedAt ?? raw.draftSavedAt;
-  const textCheckTime = raw.draftTextVerifiedAt;
+  const textCheckTime = downgradeToPending ? null : raw.draftTextVerifiedAt;
   const rawSavedContent = isPlainRecord(raw.savedContent) ? raw.savedContent : null;
   const savedContent =
     rawSavedContent &&
@@ -364,18 +383,20 @@ function sanitizeWebVideoStatus(raw: unknown): WebVideoPlatformStatus {
         ? (stageRaw as WebVideoPlatformStatus['stage'])
         : 'idle',
     filledAt: typeof raw.filledAt === 'string' ? raw.filledAt : null,
-    fillSummary: legacySave
-      ? '请从平台草稿箱重开并核对文案、视频和封面。'
-      : typeof raw.fillSummary === 'string' ? raw.fillSummary : '',
+    fillSummary: missingWechatChannelsIdentity
+      ? '缺少平台草稿 ID 或唯一定位的官方编辑地址，已回退为「已请求存稿 · 待核对」，请作者在草稿箱人工核对。'
+      : legacySave
+        ? '请从平台草稿箱重开并核对文案、视频和封面。'
+        : typeof raw.fillSummary === 'string' ? raw.fillSummary : '',
     filledFields: sanitizeStringArray(raw.filledFields, []),
     draftSupported: Boolean(raw.draftSupported),
     draftSaveRequestedAt: typeof requestTime === 'string' ? requestTime : null,
     draftTextVerifiedAt: typeof textCheckTime === 'string' ? textCheckTime : null,
-    ...(typeof raw.draftId === 'string' && raw.draftId.trim()
-      ? { draftId: raw.draftId.trim() }
-      : raw.draftId === null
-        ? { draftId: null }
-        : {}),
+    ...(draftId !== undefined ? { draftId } : {}),
+    ...(draftEditUrl !== undefined ? { draftEditUrl } : {}),
+    ...(typeof raw.mediaVerified === 'boolean'
+      ? { mediaVerified: downgradeToPending ? false : raw.mediaVerified }
+      : {}),
     ...(savedContent ? { savedContent } : {}),
     lastExportDir: typeof raw.lastExportDir === 'string' ? raw.lastExportDir : null,
     lastError: typeof raw.lastError === 'string' ? raw.lastError : null
@@ -478,10 +499,10 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
       typeof csdnVerifyRaw === 'string' && CSDN_VERIFY_METHODS.has(csdnVerifyRaw)
         ? (csdnVerifyRaw as DeliveryStageStatus['csdnVerifyMethod'])
         : 'none',
-    douyin: sanitizeWebVideoStatus(raw.douyin),
-    kuaishou: sanitizeWebVideoStatus(raw.kuaishou),
-    bilibili: sanitizeWebVideoStatus(raw.bilibili),
-    'wechat-channels': sanitizeWebVideoStatus(raw['wechat-channels'] ?? raw.wechatChannels),
+    douyin: sanitizeWebVideoStatus(raw.douyin, 'douyin'),
+    kuaishou: sanitizeWebVideoStatus(raw.kuaishou, 'kuaishou'),
+    bilibili: sanitizeWebVideoStatus(raw.bilibili, 'bilibili'),
+    'wechat-channels': sanitizeWebVideoStatus(raw['wechat-channels'] ?? raw.wechatChannels, 'wechat-channels'),
     youtube: sanitizeYouTubeStatus(raw.youtube),
     wechatMp: sanitizeWechatMpStatus(raw.wechatMp)
   };
