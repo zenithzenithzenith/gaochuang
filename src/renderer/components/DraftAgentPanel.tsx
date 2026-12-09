@@ -70,6 +70,9 @@ function formatReviewBadge(
   if (result.status === 'succeeded') {
     return { label: '已生成 · 待审阅确认', cls: 'is-ok' };
   }
+  if (result.status === 'unchanged') {
+    return { label: '本地规则未改动', cls: 'is-warn' };
+  }
   if (result.status === 'failed') {
     return { label: '生成失败（原稿已保留）', cls: 'is-err' };
   }

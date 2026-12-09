@@ -7,8 +7,14 @@ import type {
   ReleaseMaterial,
   RewriteParagraphRequest
 } from '../shared/types';
-import { extractMaterialFacts, runFactCheck } from '../shared/fact-check';
+import { extractMaterialFacts, runFactCheck, runPlatformFactCheck } from '../shared/fact-check';
 import { normalizeDevtoTags } from '../shared/devto';
+import {
+  composeStructuredTitle,
+  countTitleChars,
+  normalizeSingleLineTitle as normalizeAtomicSingleLineTitle
+} from '../shared/title-normalizer';
+import { KUAISHOU_LIMITS } from '../shared/video-adapters';
 
 const LOCAL_MODEL_LABEL = '本地结构化生成器（未连接外部大模型）';
 const LLM_TIMEOUT_MS = 45_000;
@@ -32,14 +38,12 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function normalizeXhsTitle(rawTitle: string, fallbackTitle: string): string {
-  const cleaned = rawTitle.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const base = cleaned || fallbackTitle.replace(/[\r\n]+/g, ' ').trim() || '版本更新速览';
-  const chars = Array.from(base);
-  if (chars.length <= 20) {
-    return base;
-  }
-  return chars.slice(0, 20).join('').trim();
+function normalizeXhsTitle(
+  rawTitle: string,
+  fallbackTitle: string,
+  protectedSpans?: readonly string[]
+): string {
+  return normalizeAtomicSingleLineTitle(rawTitle, fallbackTitle || '版本更新速览', 20, protectedSpans);
 }
 
 function normalizeTopics(rawTopics: unknown, fallbackTopics: string[], maxCount: number): string[] {
@@ -147,11 +151,14 @@ function buildLocalXhsDraft(
   instruction?: string
 ): PlatformDraft {
   const primaryVersion = parsed.versions[0] ?? '';
-  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
-  const rawXhsTitle = primaryVersion
-    ? `${cleanTitle.replace(primaryVersion, '').trim().slice(0, 10)} ${primaryVersion} 实测`.trim()
-    : cleanTitle;
-  const title = normalizeXhsTitle(rawXhsTitle, '新版本实测分享');
+  const title = composeStructuredTitle({
+    baseTitle: parsed.title,
+    primaryVersion,
+    suffixes: ['实测'],
+    maxChars: 20,
+    fallbackTitle: '新版本实测分享',
+    protectedVersions: parsed.versions
+  });
 
   const paragraphs: string[] = [];
   const versionLine =
@@ -260,14 +267,13 @@ function buildLocalCsdnDraft(
   };
 }
 
-function normalizeSingleLineTitle(rawTitle: string, fallbackTitle: string, maxChars: number): string {
-  const cleaned = rawTitle.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const base = cleaned || fallbackTitle.replace(/[\r\n]+/g, ' ').trim() || '视频更新速览';
-  const chars = Array.from(base);
-  if (chars.length <= maxChars) {
-    return base;
-  }
-  return chars.slice(0, maxChars).join('').trim();
+function normalizeSingleLineTitle(
+  rawTitle: string,
+  fallbackTitle: string,
+  maxChars: number,
+  protectedSpans?: readonly string[]
+): string {
+  return normalizeAtomicSingleLineTitle(rawTitle, fallbackTitle || '视频更新速览', maxChars, protectedSpans);
 }
 
 function stripAngleBrackets(text: string): string {
@@ -302,11 +308,14 @@ function buildLocalDouyinDraft(
   prevDraft?: PlatformDraft
 ): PlatformDraft {
   const primaryVersion = parsed.versions[0] ?? '';
-  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
-  const rawTitle = primaryVersion
-    ? `${cleanTitle.replace(primaryVersion, '').trim().slice(0, 16)} ${primaryVersion} 视频实测`.trim()
-    : `${cleanTitle} 实操演示`;
-  const title = normalizeSingleLineTitle(rawTitle, '新功能视频实测', 30);
+  const title = composeStructuredTitle({
+    baseTitle: parsed.title,
+    primaryVersion,
+    suffixes: ['视频实测', '实测'],
+    maxChars: 30,
+    fallbackTitle: '新功能视频实测',
+    protectedVersions: parsed.versions
+  });
 
   const lines: string[] = [];
   lines.push(
@@ -347,10 +356,17 @@ function buildLocalYouTubeDraft(
   instruction?: string,
   prevDraft?: PlatformDraft
 ): PlatformDraft {
-  const rawTitle = stripAngleBrackets(
-    parsed.versions[0] ? `${parsed.title} (${parsed.versions[0]}) Walkthrough` : `${parsed.title} Demo & Overview`
+  const title = stripAngleBrackets(
+    composeStructuredTitle({
+      baseTitle: stripAngleBrackets(parsed.title),
+      primaryVersion: parsed.versions[0] ? stripAngleBrackets(parsed.versions[0]) : '',
+      versionStyle: 'ascii-parens',
+      suffixes: ['Walkthrough'],
+      maxChars: 100,
+      fallbackTitle: 'Video Walkthrough',
+      protectedVersions: parsed.versions.map(stripAngleBrackets)
+    })
   );
-  const title = normalizeSingleLineTitle(rawTitle, 'Video Walkthrough', 100);
 
   const sections: string[] = [];
   sections.push(stripAngleBrackets(`本次视频完整演示 ${parsed.title} 的核心功能与实操步骤。`));
@@ -384,36 +400,120 @@ function buildLocalYouTubeDraft(
   };
 }
 
+function buildKuaishouBodyWithinBudget(
+  title: string,
+  parsed: ParsedMaterial,
+  topics: readonly string[],
+  instruction?: string
+): string {
+  const tagsLen = topics.reduce((acc, tag) => acc + countTitleChars(tag.replace(/^#+/, '').trim()) + 2, 0);
+  const tagOverhead = (topics.length > 0 ? 1 : 0) + tagsLen;
+  const titleLen = countTitleChars(title.trim());
+  // composeKuaishouCaption(title, body) joins title + '\n' + body
+  const bodyBudget = Math.max(0, KUAISHOU_LIMITS.maxCaptionWithTagsChars - tagOverhead - titleLen - (titleLen > 0 ? 1 : 0));
+
+  const introFull =
+    parsed.versions.length > 0
+      ? `${parsed.title}（${parsed.versions.join(' / ')}）实操体验来了！`
+      : `${parsed.title} 核心亮点快速看！`;
+  const introCompact =
+    parsed.versions.length > 0
+      ? `${title}（${parsed.versions[0]}）`
+      : `${title} 亮点速览`;
+  const introMinimal = parsed.versions.length > 0 ? `版本：${parsed.versions[0]}` : title;
+
+  const commandHeader = '常用命令：';
+  const fullCommandsBlock =
+    parsed.commands.length > 0 ? [commandHeader, ...parsed.commands].join('\n') : '';
+  const highlightsFull =
+    parsed.highlights.length > 0 ? parsed.highlights.slice(0, 3).map((h) => `- ${h}`).join('\n') : '';
+  const highlightsTwo =
+    parsed.highlights.length > 0 ? parsed.highlights.slice(0, 2).map((h) => `- ${h}`).join('\n') : '';
+  const highlightsOne =
+    parsed.highlights.length > 0 ? `- ${parsed.highlights[0]}` : '';
+  const constraintLine = parsed.constraints.length > 0 ? `提示：${parsed.constraints[0]}` : '';
+  const instructionLine = instruction?.trim() || '';
+
+  const joinParts = (parts: string[]): string => parts.filter(Boolean).join('\n');
+  const fits = (text: string): boolean => countTitleChars(text) <= bodyBudget;
+
+  // 1. Prefer keeping ALL extracted commands verbatim while trimming non-command filler if needed
+  const candidatePlans: string[][] = [
+    [introFull, highlightsFull, fullCommandsBlock, constraintLine, instructionLine],
+    [introFull, highlightsFull, fullCommandsBlock, constraintLine],
+    [introFull, highlightsTwo, fullCommandsBlock, constraintLine],
+    [introFull, highlightsOne, fullCommandsBlock],
+    [introFull, fullCommandsBlock],
+    [introCompact, fullCommandsBlock],
+    [introMinimal, fullCommandsBlock],
+    ...(fullCommandsBlock ? [[fullCommandsBlock]] : [])
+  ];
+
+  for (const plan of candidatePlans) {
+    const body = joinParts(plan);
+    if (body && fits(body)) {
+      return body;
+    }
+  }
+
+  // 2. Over-budget command list: keep as many COMPLETE commands in original order as fit strictly within budget.
+  // NEVER write half a command and NEVER inject inline omission diagnostics into the body!
+  if (parsed.commands.length > 0) {
+    const introOptions = [introCompact, introMinimal, ''];
+    for (const intro of introOptions) {
+      const prefix = joinParts([intro, commandHeader]);
+      if (!fits(prefix)) continue;
+      const keptCommands: string[] = [];
+      let current = prefix;
+      for (const cmd of parsed.commands) {
+        const candidate = `${current}\n${cmd}`;
+        if (fits(candidate)) {
+          keptCommands.push(cmd);
+          current = candidate;
+        }
+      }
+      if (keptCommands.length > 0) {
+        return current;
+      }
+    }
+  }
+
+  // 3. Fallback when no commands exist (or even a single command exceeds total budget): keep clean valid body
+  const nonCmdCandidates = [
+    joinParts([introFull, highlightsTwo, constraintLine]),
+    joinParts([introFull, highlightsOne]),
+    introFull,
+    introCompact,
+    introMinimal
+  ];
+  for (const candidate of nonCmdCandidates) {
+    if (candidate && fits(candidate)) {
+      return candidate;
+    }
+  }
+  return normalizeAtomicSingleLineTitle(introCompact, '视频亮点速览', Math.max(1, bodyBudget), parsed.versions);
+}
+
 function buildLocalKuaishouDraft(
   material: ReleaseMaterial,
   parsed: ParsedMaterial,
   instruction?: string,
   prevDraft?: PlatformDraft
 ): PlatformDraft {
-  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
-  const title = normalizeSingleLineTitle(cleanTitle || '视频更新亮点', '视频实测分享', 36);
-
-  const lines: string[] = [];
-  lines.push(
-    parsed.versions.length > 0
-      ? `${parsed.title}（${parsed.versions[0]}）实操体验来了！`
-      : `${parsed.title} 核心亮点快速看！`
-  );
-  if (parsed.highlights.length > 0) {
-    lines.push(parsed.highlights.slice(0, 3).map((h) => `- ${h}`).join('\n'));
-  }
-  if (parsed.constraints.length > 0) {
-    lines.push(`提示：${parsed.constraints[0]}`);
-  }
-  if (instruction?.trim()) {
-    lines.push(instruction.trim());
-  }
+  const title = composeStructuredTitle({
+    baseTitle: parsed.title || '视频更新亮点',
+    maxChars: 36,
+    fallbackTitle: '视频实测分享',
+    protectedVersions: parsed.versions
+  });
+  const topics = buildVideoTopics(parsed, material.content, KUAISHOU_LIMITS.maxTags);
+  const body = buildKuaishouBodyWithinBudget(title, parsed, topics, instruction);
 
   return {
     platform: 'kuaishou',
     title,
-    body: lines.join('\n'),
-    topics: buildVideoTopics(parsed, material.content, 3),
+    body,
+    topics,
     imageIds: [],
     videoAssetId: prevDraft?.videoAssetId ?? null,
     coverAssetId: prevDraft?.coverAssetId ?? null,
@@ -429,11 +529,15 @@ function buildLocalBilibiliDraft(
   instruction?: string,
   prevDraft?: PlatformDraft
 ): PlatformDraft {
-  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
-  const rawTitle = parsed.versions[0]
-    ? `${cleanTitle.replace(parsed.versions[0], '').trim()}（${parsed.versions[0]}）全流程实测`
-    : `${cleanTitle} 深度体验与实操`;
-  const title = normalizeSingleLineTitle(rawTitle, '新功能全流程实测', 80);
+  const title = composeStructuredTitle({
+    baseTitle: parsed.title,
+    primaryVersion: parsed.versions[0] ?? '',
+    versionStyle: 'parens',
+    suffixes: ['全流程实测'],
+    maxChars: 80,
+    fallbackTitle: '新功能全流程实测',
+    protectedVersions: parsed.versions
+  });
 
   const lines: string[] = [];
   lines.push(
@@ -475,12 +579,16 @@ function buildLocalWechatChannelsDraft(
   instruction?: string,
   prevDraft?: PlatformDraft
 ): PlatformDraft {
-  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
   const primaryVersion = parsed.versions[0] ?? '';
-  const rawTitle = primaryVersion
-    ? `${cleanTitle.replace(primaryVersion, '').trim().slice(0, 10)} ${primaryVersion}`.trim()
-    : cleanTitle;
-  const title = normalizeSingleLineTitle(rawTitle, '新功能实测分享', 16);
+  const title = composeStructuredTitle({
+    baseTitle: parsed.title,
+    primaryVersion,
+    suffixes: [],
+    maxChars: 16,
+    minChars: 6,
+    fallbackTitle: '新功能实测分享',
+    protectedVersions: parsed.versions
+  });
 
   const lines: string[] = [];
   lines.push(
@@ -520,8 +628,12 @@ function buildLocalWechatMpDraft(
   parsed: ParsedMaterial,
   instruction?: string
 ): PlatformDraft {
-  const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
-  const title = normalizeSingleLineTitle(cleanTitle || '功能更新详解', '实用工具上手指南', 32);
+  const title = composeStructuredTitle({
+    baseTitle: parsed.title || '功能更新详解',
+    maxChars: 32,
+    fallbackTitle: '实用工具上手指南',
+    protectedVersions: parsed.versions
+  });
 
   const sections: string[] = [];
   if (instruction?.trim()) {
@@ -587,7 +699,7 @@ function buildLocalDevtoDraft(
     : primaryVersion
       ? `Technical Release Notes (${primaryVersion}): ${cleanSourceTitle}`
       : `Technical Walkthrough: ${cleanSourceTitle}`;
-  const title = normalizeSingleLineTitle(rawTitle, 'Technical Release Notes & Walkthrough', 160);
+  const title = normalizeSingleLineTitle(rawTitle, 'Technical Release Notes & Walkthrough', 160, parsed.versions);
 
   const sections: string[] = [];
   sections.push(
@@ -652,13 +764,15 @@ function buildLocalJuejinDraft(
   prevDraft?: PlatformDraft
 ): PlatformDraft {
   const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
-  const title = normalizeSingleLineTitle(
-    parsed.versions[0] && !cleanTitle.includes(parsed.versions[0])
-      ? `${cleanTitle}（${parsed.versions[0]}）实战解析`
-      : `${cleanTitle}：工程实践与实现细节`,
-    '技术实战与方案解析',
-    80
-  );
+  const title = composeStructuredTitle({
+    baseTitle: cleanTitle,
+    primaryVersion: parsed.versions[0] ?? '',
+    versionStyle: 'parens',
+    suffixes: ['实战解析'],
+    maxChars: 80,
+    fallbackTitle: '技术实战与方案解析',
+    protectedVersions: parsed.versions
+  });
 
   const sections: string[] = [];
   sections.push(
@@ -704,13 +818,15 @@ function buildLocalZhihuDraft(
   prevDraft?: PlatformDraft
 ): PlatformDraft {
   const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
-  const title = normalizeSingleLineTitle(
-    parsed.versions[0] && !cleanTitle.includes(parsed.versions[0])
-      ? `${cleanTitle}（${parsed.versions[0]}）深度拆解与实践`
-      : `${cleanTitle}：设计思路与实践总结`,
-    '技术方案深度拆解',
-    100
-  );
+  const title = composeStructuredTitle({
+    baseTitle: cleanTitle,
+    primaryVersion: parsed.versions[0] ?? '',
+    versionStyle: 'parens',
+    suffixes: ['深度拆解与实践'],
+    maxChars: 100,
+    fallbackTitle: '技术方案深度拆解',
+    protectedVersions: parsed.versions
+  });
 
   const sections: string[] = [];
   sections.push(
@@ -776,10 +892,15 @@ function buildLocalTikTokDraft(
 ): PlatformDraft {
   const cleanTitle = parsed.title.replace(/[《》]/g, '').trim();
   const primaryVersion = parsed.versions[0] ?? '';
-  const rawTitle = primaryVersion && !cleanTitle.includes(primaryVersion)
-    ? `${cleanTitle} (${primaryVersion}) Quick Walkthrough`
-    : cleanTitle || 'Short Video Walkthrough';
-  const title = normalizeSingleLineTitle(rawTitle, 'Short Video Walkthrough', 80);
+  const title = composeStructuredTitle({
+    baseTitle: cleanTitle || 'Short Video Walkthrough',
+    primaryVersion,
+    versionStyle: 'ascii-parens',
+    suffixes: ['Quick Walkthrough'],
+    maxChars: 80,
+    fallbackTitle: 'Short Video Walkthrough',
+    protectedVersions: parsed.versions
+  });
 
   const lines: string[] = [];
   lines.push(
@@ -849,26 +970,61 @@ export function generateLocalDraftForPlatform(
   }
 }
 
-function splitParagraphs(body: string): { paragraphs: string[]; separator: string } {
-  const normalized = body.replace(/\r\n/g, '\n');
-  const blockParagraphs = normalized
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter(Boolean);
+interface ParagraphSpan {
+  text: string;
+  start: number;
+  end: number;
+}
 
-  if (blockParagraphs.length > 1) {
-    return { paragraphs: blockParagraphs, separator: '\n\n' };
+function locateParagraphs(body: string): ParagraphSpan[] {
+  const findSpans = (sepRe: RegExp): ParagraphSpan[] => {
+    const spans: ParagraphSpan[] = [];
+    let cursor = 0;
+    const re = new RegExp(sepRe.source, 'g');
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(body)) !== null) {
+      const seg = body.slice(cursor, match.index);
+      const trimmed = seg.trim();
+      if (trimmed) {
+        const leadingWs = seg.length - seg.trimStart().length;
+        const trailingWs = seg.length - seg.trimEnd().length;
+        spans.push({
+          text: trimmed,
+          start: cursor + leadingWs,
+          end: match.index - trailingWs
+        });
+      }
+      cursor = match.index + match[0].length;
+    }
+    const tail = body.slice(cursor);
+    const tailTrimmed = tail.trim();
+    if (tailTrimmed) {
+      const leadingWs = tail.length - tail.trimStart().length;
+      const trailingWs = tail.length - tail.trimEnd().length;
+      spans.push({
+        text: tailTrimmed,
+        start: cursor + leadingWs,
+        end: body.length - trailingWs
+      });
+    }
+    return spans;
+  };
+
+  const blockSpans = findSpans(/\r?\n[ \t]*\r?\n+/);
+  if (blockSpans.length > 1) {
+    return blockSpans;
   }
 
-  const lineParagraphs = normalized
-    .split('\n')
-    .map((p) => p.trim())
-    .filter(Boolean);
+  const lineSpans = findSpans(/\r?\n/);
+  if (lineSpans.length > 0) {
+    return lineSpans;
+  }
 
-  return {
-    paragraphs: lineParagraphs.length > 0 ? lineParagraphs : [normalized.trim()].filter(Boolean),
-    separator: lineParagraphs.length > 1 ? '\n' : '\n\n'
-  };
+  const trimmed = body.trim();
+  if (!trimmed) return [];
+  const leadingWs = body.length - body.trimStart().length;
+  const trailingWs = body.length - body.trimEnd().length;
+  return [{ text: trimmed, start: leadingWs, end: body.length - trailingWs }];
 }
 
 function rewriteParagraphLocally(
@@ -876,15 +1032,22 @@ function rewriteParagraphLocally(
   platform: PlatformId,
   instruction: string,
   parsed: ParsedMaterial
-): string {
+): { text: string; changed: boolean } {
   const instr = instruction.trim();
+  const baseNormalized = originalParagraph.replace(/\r\n/g, '\n').trim();
   let updated = originalParagraph.trim();
 
   if (/精简|简短|缩短/.test(instr)) {
-    const sentences = updated.split(/[。！？\n]+/).map((s) => s.trim()).filter(Boolean);
-    updated = sentences.slice(0, Math.max(1, Math.ceil(sentences.length / 2))).join('。');
-    if (updated && !/[。！？]$/.test(updated)) {
-      updated += '。';
+    const sentenceMatches = (updated.match(/[^。！？\r\n]+[。！？]?/g) ?? [])
+      .map((s) => s.trim())
+      .filter(Boolean);
+    // 只有包含多句时才能通过删减句子实现实质精简；单句段落不做无意义的标点改写或伪优化
+    if (sentenceMatches.length > 1) {
+      const kept = sentenceMatches.slice(0, Math.max(1, Math.ceil(sentenceMatches.length / 2)));
+      const joined = kept
+        .map((s, idx) => (idx < kept.length - 1 && !/[。！？]$/.test(s) ? `${s}。` : s))
+        .join('');
+      updated = joined;
     }
   }
 
@@ -906,12 +1069,9 @@ function rewriteParagraphLocally(
     }
   }
 
-  // Ensure the paragraph reflects the instruction even when no specific rule matched
-  if (updated === originalParagraph.trim()) {
-    updated = `${updated}（已按「${instr}」优化表述）`;
-  }
-
-  return updated;
+  const nextNormalized = updated.replace(/\r\n/g, '\n').trim();
+  const changed = nextNormalized !== baseNormalized;
+  return { text: changed ? updated : originalParagraph, changed };
 }
 
 function parseJsonFromModelText(rawText: string): Record<string, unknown> {
@@ -1059,8 +1219,9 @@ function applyLlmDraftPayload(
     ? payload.body.trim()
     : fallbackDraft.body;
 
+  const protectedVersions = extractMaterialFacts(material.content).versions;
   const title = platform === 'xhs'
-    ? normalizeXhsTitle(rawTitle, fallbackDraft.title)
+    ? normalizeXhsTitle(rawTitle, fallbackDraft.title, protectedVersions)
     : rawTitle.replace(/[\r\n]+/g, ' ').trim();
 
   const topics = normalizeTopics(
@@ -1232,27 +1393,12 @@ export async function generatePlatformDrafts(
   }
 }
 
-function emptyDraftFor(platform: PlatformId): PlatformDraft {
-  return {
-    platform,
-    title: '',
-    body: '',
-    topics: [],
-    imageIds: [],
-    updatedAt: null,
-    generatedBy: 'manual',
-    modelLabel: ''
-  };
-}
-
 function buildFactCheckForSinglePlatform(
   materialContent: string,
   platform: PlatformId,
   draft: PlatformDraft
 ) {
-  return platform === 'xhs'
-    ? runFactCheck(materialContent, draft, emptyDraftFor('csdn'))
-    : runFactCheck(materialContent, emptyDraftFor('xhs'), draft);
+  return runPlatformFactCheck(materialContent, platform, draft);
 }
 
 function rewriteLocalResult(
@@ -1287,30 +1433,46 @@ function rewriteLocalResult(
     };
   }
 
-  const { paragraphs, separator } = splitParagraphs(req.draft.body);
-  if (req.paragraphIndex < 0 || req.paragraphIndex >= paragraphs.length) {
+  const spans = locateParagraphs(req.draft.body);
+  if (req.paragraphIndex < 0 || req.paragraphIndex >= spans.length) {
     return {
       ok: false,
       modeUsed: 'structured-local',
       modelLabel: LOCAL_MODEL_LABEL,
       factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, req.draft),
-      error: `段落索引 ${req.paragraphIndex} 超出范围（当前共 ${paragraphs.length} 个非空段落）`
+      error: `段落索引 ${req.paragraphIndex} 超出范围（当前共 ${spans.length} 个非空段落）`
     };
   }
 
-  const nextParagraphs = paragraphs.map((p, idx) =>
-    idx === req.paragraphIndex
-      ? rewriteParagraphLocally(p, req.platform, req.instruction, parsed)
-      : p
-  );
+  const target = spans[req.paragraphIndex]!;
+  const rewritten = rewriteParagraphLocally(target.text, req.platform, req.instruction, parsed);
+
+  if (!rewritten.changed) {
+    const noOpNotice = notice
+      ? `${notice} 本地规则未改动，可换个要求或手动编辑。`
+      : '本地规则未改动，可换个要求或手动编辑。';
+    return {
+      ok: true,
+      noChange: true,
+      modeUsed: 'structured-local',
+      modelLabel: LOCAL_MODEL_LABEL,
+      notice: noOpNotice,
+      draft: req.draft,
+      ...(req.platform === 'xhs' ? { xhs: req.draft } : req.platform === 'csdn' ? { csdn: req.draft } : {}),
+      factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, req.draft)
+    };
+  }
+
+  const nextBody =
+    req.draft.body.slice(0, target.start) + rewritten.text + req.draft.body.slice(target.end);
 
   const updatedDraft: PlatformDraft = {
     ...req.draft,
     title:
       req.platform === 'xhs'
-        ? normalizeXhsTitle(req.draft.title, '版本更新速览')
+        ? normalizeXhsTitle(req.draft.title, '版本更新速览', parsed.versions)
         : req.draft.title,
-    body: nextParagraphs.join(separator),
+    body: nextBody,
     updatedAt: nowIso(),
     generatedBy: 'structured-local',
     modelLabel: LOCAL_MODEL_LABEL
@@ -1336,18 +1498,18 @@ export async function rewritePlatformDraft(
   }
 
   const modelLabel = settings.model.trim() || settings.provider;
-  const { paragraphs, separator } = splitParagraphs(req.draft.body);
+  const spans = locateParagraphs(req.draft.body);
 
   if (
     req.paragraphIndex !== null &&
-    (req.paragraphIndex < 0 || req.paragraphIndex >= paragraphs.length)
+    (req.paragraphIndex < 0 || req.paragraphIndex >= spans.length)
   ) {
     return {
       ok: false,
       modeUsed: 'llm',
       modelLabel,
       factCheck: buildFactCheckForSinglePlatform(req.material.content, req.platform, req.draft),
-      error: `段落索引 ${req.paragraphIndex} 超出范围（当前共 ${paragraphs.length} 个非空段落）`
+      error: `段落索引 ${req.paragraphIndex} 超出范围（当前共 ${spans.length} 个非空段落）`
     };
   }
 
@@ -1358,7 +1520,8 @@ export async function rewritePlatformDraft(
   ].join('\n');
 
   const isParagraphMode = req.paragraphIndex !== null;
-  const targetParagraph = isParagraphMode ? paragraphs[req.paragraphIndex as number] : undefined;
+  const targetSpan = isParagraphMode ? spans[req.paragraphIndex as number] : undefined;
+  const targetParagraph = targetSpan?.text;
 
   const userPrompt = JSON.stringify(
     {
@@ -1384,21 +1547,21 @@ export async function rewritePlatformDraft(
 
     let updatedDraft: PlatformDraft;
 
-    if (isParagraphMode) {
+    if (isParagraphMode && targetSpan) {
       const rewritten = json.paragraph;
       if (typeof rewritten !== 'string' || !rewritten.trim()) {
         throw new Error('模型返回的 JSON 缺少有效的 paragraph 字段');
       }
-      const nextParagraphs = paragraphs.map((p, idx) =>
-        idx === req.paragraphIndex ? rewritten.trim() : p
-      );
+      const nextBody =
+        req.draft.body.slice(0, targetSpan.start) + rewritten.trim() + req.draft.body.slice(targetSpan.end);
+      const protectedVersions = extractMaterialFacts(req.material.content).versions;
       updatedDraft = {
         ...req.draft,
         title:
           req.platform === 'xhs'
-            ? normalizeXhsTitle(req.draft.title, '版本更新速览')
+            ? normalizeXhsTitle(req.draft.title, '版本更新速览', protectedVersions)
             : req.draft.title,
-        body: nextParagraphs.join(separator),
+        body: nextBody,
         updatedAt: nowIso(),
         generatedBy: 'llm',
         modelLabel

@@ -174,6 +174,8 @@ export interface CreatorModelPlatformInput {
 /** 对应 creator-contract.md §7.2 的 CreatorModelPlatformOutput。 */
 export interface CreatorModelPlatformOutput {
   ok: boolean;
+  /** 本地改写未产生实质内容变动时为 true */
+  noChange?: boolean;
   requestId: string;
   platformId: PlatformId;
   modeUsed: 'llm' | 'structured-local';

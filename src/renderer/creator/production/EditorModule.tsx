@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { isVideoPlatformId } from '../../../shared/creator-contract';
+import { extractMaterialFacts, hasExactCommandInText } from '../../../shared/fact-check';
 import {
   composeKuaishouCaption,
   composeWechatChannelsDescription,
@@ -36,6 +37,7 @@ const RUN_STATUS_LABEL: Record<CreatorPlatformStatus, string> = {
   pending: '排队中',
   running: '生成中',
   succeeded: '已回传',
+  unchanged: '未改动',
   failed: '生成失败',
   aborted: '已取消',
   stale: '迟到结果已丢弃'
@@ -51,6 +53,7 @@ const PAGE_STATE_LABEL: Record<WorkspacePlatformCard['pageState'], string> = {
 
 function runTone(status: CreatorPlatformStatus | undefined): string {
   if (status === 'succeeded') return 'is-ok';
+  if (status === 'unchanged') return 'is-warn';
   if (status === 'running' || status === 'pending') return 'is-testing';
   if (status === 'failed' || status === 'aborted' || status === 'stale') return 'is-err';
   return 'is-muted';
@@ -109,6 +112,7 @@ interface PlatformEditCardProps {
   onImportImages?: () => void;
   actions?: EditorPlatformActions;
   notice?: string | null;
+  materialContent?: string;
 }
 
 const PlatformEditCard = ({
@@ -139,9 +143,11 @@ const PlatformEditCard = ({
   onImportVideo,
   onImportImages,
   actions,
-  notice
+  notice,
+  materialContent
 }: PlatformEditCardProps) => {
   const [topicInput, setTopicInput] = useState('');
+  const rewriteInputRef = useRef<HTMLInputElement | null>(null);
   const isVideoPlatform = isVideoPlatformId(platform.platform);
   const isYouTube = platform.platform === 'youtube';
   const isTikTok = platform.platform === 'tiktok';
@@ -210,7 +216,33 @@ const PlatformEditCard = ({
   const boundNotes = notes.filter((note) => note.boundPlatformIds.includes(platform.platform));
   const running = result?.status === 'running' || result?.status === 'pending';
   const failed = result?.status === 'failed' || result?.status === 'aborted';
+  const unchanged = result?.status === 'unchanged' || result?.noChange === true;
   const hasContent = Boolean(draft.title.trim() || draft.body.trim());
+
+  // Single-platform command diagnostics: strictly verify THIS platform's draft body without borrowing other platforms.
+  const trackedCommands = (() => {
+    const fromRun =
+      result?.factCheck && (!result.factCheck.platformId || result.factCheck.platformId === platform.platform)
+        ? result.factCheck.extractedCommands
+        : [];
+    if (fromRun.length > 0) return fromRun;
+    const textSources = [
+      ...boundNotes.filter((n) => n.kind !== 'image' && n.kind !== 'video').map((n) => n.content),
+      ...(materialContent ? [materialContent] : [])
+    ].join('\n\n');
+    return textSources.trim() ? extractMaterialFacts(textSources).commands : [];
+  })();
+  const missingCommands = hasContent
+    ? trackedCommands.filter((cmd) => !hasExactCommandInText(cmd, draft.body))
+    : [];
+  const effectiveRunTone =
+    result?.status === 'succeeded' && missingCommands.length > 0 ? 'is-warn' : runTone(result?.status);
+  const effectiveRunLabel =
+    result?.status === 'succeeded' && missingCommands.length > 0
+      ? `缺 ${missingCommands.length} 条命令`
+      : result
+        ? RUN_STATUS_LABEL[result.status]
+        : '';
   const editorReady = platform.pageState === 'editor_ready';
   const anyBusy = Boolean(busy.fill || busy.save || busy.reopen);
 
@@ -363,9 +395,9 @@ const PlatformEditCard = ({
           </span>
           <span className="ct-edit-head-end">
             {result && (
-              <span className={`ct-status-pill ${runTone(result.status)}`}>
+              <span className={`ct-status-pill ${effectiveRunTone}`}>
                 <span className={`ct-status-dot ${running ? 'is-spinning' : ''}`} aria-hidden="true" />
-                {RUN_STATUS_LABEL[result.status]}
+                {effectiveRunLabel}
               </span>
             )}
             <span className="ct-chevron" aria-hidden="true">
@@ -390,10 +422,10 @@ const PlatformEditCard = ({
           )}
 
           {result && (
-            <div className={`ct-run-strip ${runTone(result.status)}`} role="status">
+            <div className={`ct-run-strip ${effectiveRunTone}`} role="status">
               <span className="ct-status-dot" aria-hidden="true" />
               <span>
-                {RUN_STATUS_LABEL[result.status]}
+                {effectiveRunLabel}
                 {result.modelLabel ? ` · ${result.modelLabel}` : ''}
                 {typeof result.latencyMs === 'number' ? ` · ${result.latencyMs} ms` : ''}
               </span>
@@ -405,6 +437,18 @@ const PlatformEditCard = ({
                     取消
                   </button>
                 )}
+                {unchanged && actions && (
+                  <button
+                    type="button"
+                    className="ct-btn ct-btn-soft ct-btn-xs"
+                    onClick={() => {
+                      rewriteInputRef.current?.focus();
+                      rewriteInputRef.current?.select();
+                    }}
+                  >
+                    换个要求
+                  </button>
+                )}
                 {failed && onRetryPlatform && (
                   <button type="button" className="ct-btn ct-btn-soft ct-btn-xs" onClick={onRetryPlatform}>
                     <CreatorIcon name="restore" size={13} />
@@ -413,6 +457,27 @@ const PlatformEditCard = ({
                 )}
               </span>
             </div>
+          )}
+
+          {missingCommands.length > 0 && (
+            <section
+              className="ct-fact-diagnostics is-warn"
+              role="status"
+              aria-label={`${platform.displayName}审稿核对反馈`}
+            >
+              <header className="ct-fact-diag-head">
+                <strong>审稿核对 · 正文未包含 {missingCommands.length} 条命令</strong>
+                <span className="ct-status-pill is-warn">正文未包含</span>
+              </header>
+              <ul className="ct-fact-diag-list">
+                {missingCommands.map((cmd) => (
+                  <li key={cmd} className="ct-fact-diag-item">
+                    <code>{cmd}</code>
+                    <span className="ct-fact-diag-tag">正文未包含</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
 
           {candidate && (
@@ -907,7 +972,14 @@ const PlatformEditCard = ({
                   }
                 }}
               >
-                <input className="ct-rewrite-input" name="instruction" aria-label="改写指令" placeholder="输入定向改写指令…" required />
+                <input
+                  ref={rewriteInputRef}
+                  className="ct-rewrite-input"
+                  name="instruction"
+                  aria-label="改写指令"
+                  placeholder="输入定向改写指令…"
+                  required
+                />
                 <span className="ct-rewrite-divider" aria-hidden="true" />
                 <input
                   className="ct-rewrite-para"
@@ -1031,6 +1103,8 @@ export const EditorModule = ({
   videoNotes,
   images = [],
   activeRun,
+  latestResults,
+  materialContent,
   pendingCandidates,
   reviewedAt = {},
   busyByPlatform = {},
@@ -1113,7 +1187,7 @@ export const EditorModule = ({
               notes={notes}
               videoNotes={resolvedVideoNotes}
               images={images}
-              result={activeRun?.results[platform.platform] ?? null}
+              result={activeRun?.results[platform.platform] ?? latestResults?.[platform.platform] ?? null}
               candidate={pendingCandidates[platform.platform] ?? null}
               reviewedAt={reviewedAt[platform.platform] ?? null}
               busy={busyByPlatform[platform.platform] ?? {}}
@@ -1147,6 +1221,7 @@ export const EditorModule = ({
               onImportImages={onImportImages}
               actions={platformActions[platform.platform]}
               notice={noticePlatform === platform.platform ? notice : null}
+              materialContent={materialContent}
             />
           ))}
         </div>

@@ -109,6 +109,7 @@ export type CreatorPlatformStatus =
   | 'pending'
   | 'running'
   | 'succeeded'
+  | 'unchanged'
   | 'failed'
   | 'aborted'
   | 'stale';
@@ -118,6 +119,7 @@ export interface CreatorPlatformResult {
   platformId: PlatformId;
   platformEpoch: number;
   status: CreatorPlatformStatus;
+  noChange?: boolean;
   modeUsed?: 'llm' | 'structured-local';
   modelLabel?: string;
   notice?: string;
@@ -198,6 +200,10 @@ export interface EditorModuleProps {
   videoNotes?: WorkbenchNote[];
   images?: ImageAsset[];
   activeRun: CreatorRunSnapshot | null;
+  /** 各平台最近一次运行结果（包含 factCheck 诊断与 unchanged 状态） */
+  latestResults?: Partial<Record<PlatformId, CreatorPlatformResult>>;
+  /** 当前项目发布说明正文（用于单平台审稿诊断核对） */
+  materialContent?: string;
   /** 仅当用户在生成期间继续编辑、需要显式接受候选时存在。 */
   pendingCandidates: Partial<Record<PlatformId, PlatformDraft>>;
   /** 已审稿件时间由父组件持有，组件只展示。 */
@@ -259,6 +265,8 @@ export interface ReviewModuleProps {
   currentRevisionId: string | null;
   selectedPlatformId: PlatformId | null;
   selectedRevisionId: string | null;
+  latestResults?: Partial<Record<PlatformId, CreatorPlatformResult>>;
+  materialContent?: string;
   onSelectPlatform: (platformId: PlatformId) => void;
   onSelectRevision: (revisionId: string | null) => void;
   onRestoreRevision: (revisionId: string) => void;

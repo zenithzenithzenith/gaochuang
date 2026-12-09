@@ -30,7 +30,7 @@ import {
   type ProjectDocumentV3,
   type WorkspacePlatformCard
 } from '../shared/creator-contract';
-import { runFactCheck } from '../shared/fact-check';
+import { runPlatformFactCheck } from '../shared/fact-check';
 import { createEmptyDraft, formatLocalTimestamp, MAX_PROJECT_REVISIONS } from '../shared/project-migration';
 import { generateLocalDraftForPlatform, generatePlatformDrafts, rewritePlatformDraft } from './agent';
 import type { SaveProjectResult } from './project-disk-store';
@@ -232,6 +232,33 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
       modelLabel = res.modelLabel || LOCAL_MODEL_LABEL;
       notice = res.notice;
       errText = res.error;
+      if (!res.ok) {
+        return {
+          ok: false,
+          platformId: input.platformId,
+          modeUsed,
+          modelLabel,
+          factCheck: res.factCheck,
+          error: {
+            code: /超出范围/.test(res.error ?? '') ? 'INVALID_REQUEST' : 'INTERNAL_ERROR',
+            message: res.error || '本地改写失败',
+            retryable: false
+          },
+          latencyMs: Date.now() - startedMs
+        };
+      }
+      if (res.noChange) {
+        return {
+          ok: true,
+          noChange: true,
+          platformId: input.platformId,
+          modeUsed: 'structured-local',
+          modelLabel,
+          factCheck: res.factCheck,
+          notice: res.notice || '本地规则未改动，可换个要求或手动编辑。',
+          latencyMs: Date.now() - startedMs
+        };
+      }
       producedDraft = res.draft ?? (input.platformId === 'xhs' ? res.xhs : input.platformId === 'csdn' ? res.csdn : undefined);
     } else if (isVideoPlatformId(input.platformId)) {
       producedDraft = generateLocalDraftForPlatform(
@@ -329,10 +356,13 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
         : {})
     };
 
-    const factCheck =
-      input.platformId === 'xhs'
-        ? runFactCheck(material.content, finalDraft, placeholderOtherDraft)
-        : runFactCheck(material.content, placeholderOtherDraft, finalDraft);
+    const factCheck = runPlatformFactCheck(material.content, input.platformId, finalDraft);
+    const missingCmdCount = factCheck.missingCommands?.length ?? 0;
+    const missingCmdNotice =
+      missingCmdCount > 0 && input.platformId === 'kuaishou'
+        ? `受快手字数上限限制，有 ${missingCmdCount} 条命令正文未包含，请在审稿反馈核对。`
+        : undefined;
+    const combinedNotice = [notice, missingCmdNotice].filter(Boolean).join(' ') || undefined;
 
     return {
       ok: true,
@@ -341,7 +371,7 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
       modelLabel,
       draft: finalDraft,
       factCheck,
-      ...(notice ? { notice } : {}),
+      ...(combinedNotice ? { notice: combinedNotice } : {}),
       latencyMs: Date.now() - startedMs
     };
   };
@@ -803,7 +833,7 @@ export class CreatorOrchestrator {
         }
 
         // Error / partial failure isolation check: leave existing draft completely untouched!
-        if (caughtError || !output || !output.ok || !output.draft) {
+        if (caughtError || !output || !output.ok || (!output.draft && !output.noChange)) {
           const errorObj =
             output?.error ||
             normalizeExecutorError(
@@ -828,22 +858,46 @@ export class CreatorOrchestrator {
           return;
         }
 
+        // Honest no-op path: NEVER touch draft bytes, updatedAt, bindings, pendingCandidates, or saveProject/revisions!
+        if (output.noChange) {
+          const unchangedResult: CreatorPlatformResult = {
+            requestId,
+            platformId,
+            platformEpoch: epoch,
+            status: 'unchanged',
+            noChange: true,
+            modeUsed: output.modeUsed,
+            modelLabel: output.modelLabel,
+            notice: output.notice || '本地规则未改动，可换个要求或手动编辑。',
+            ...(output.factCheck ? { factCheck: output.factCheck } : {}),
+            conflictWithManualEdit: false,
+            startedAt,
+            finishedAt,
+            latencyMs
+          };
+          snapshot.results[platformId] = unchangedResult;
+          this.latestResultsByPlatform[platformId] = unchangedResult;
+          this.emitEvent({ type: 'platform-updated', result: structuredClone(unchangedResult) });
+          return;
+        }
+
         // Success path: check whether user manually edited this platform's draft during generation!
+        const producedDraft = output.draft!;
         const currentEditSeq = this.draftEditSeqByPlatform[platformId] ?? 0;
         const conflictWithManualEdit = currentEditSeq !== baseEditSeq;
         const selectedVideoNote = materials.find((m) => m.kind === 'video');
         const sanitizedDraft: PlatformDraft = {
-          ...output.draft,
+          ...producedDraft,
           platform: platformId,
           ...(isVideoPlatformId(platformId)
             ? {
                 videoAssetId:
-                  output.draft.videoAssetId ??
+                  producedDraft.videoAssetId ??
                   currentProject.drafts[platformId]?.videoAssetId ??
                   selectedVideoNote?.id ??
                   null,
                 coverAssetId:
-                  output.draft.coverAssetId ??
+                  producedDraft.coverAssetId ??
                   currentProject.drafts[platformId]?.coverAssetId ??
                   null
               }

@@ -261,7 +261,7 @@ export const CreatorWorkbenchDemo = () => {
       };
       const finished = previous.platformIds.every((id) => {
         const status = nextResults[id]?.status;
-        return status === 'succeeded' || status === 'failed' || status === 'aborted' || status === 'stale';
+        return status === 'succeeded' || status === 'unchanged' || status === 'failed' || status === 'aborted' || status === 'stale';
       });
       return {
         ...previous,
@@ -434,7 +434,7 @@ export const CreatorWorkbenchDemo = () => {
       });
       const finished = previous.platformIds.every((id) => {
         const status = nextResults[id]?.status;
-        return status === 'succeeded' || status === 'failed' || status === 'aborted' || status === 'stale';
+        return status === 'succeeded' || status === 'unchanged' || status === 'failed' || status === 'aborted' || status === 'stale';
       });
       return {
         ...previous,

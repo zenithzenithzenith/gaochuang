@@ -267,14 +267,20 @@ export const DockApp: React.FC = () => {
         const succeeded = event.snapshot.platformIds.filter(
           (pid) => event.snapshot.results[pid]?.status === 'succeeded'
         );
+        const unchanged = event.snapshot.platformIds.filter(
+          (pid) => event.snapshot.results[pid]?.status === 'unchanged'
+        );
         const failed = event.snapshot.platformIds.filter(
           (pid) => event.snapshot.results[pid]?.status === 'failed'
         );
         const conflicted = succeeded.filter(
           (pid) => event.snapshot.results[pid]?.conflictWithManualEdit
         );
+        const withMissingCommands = succeeded.filter(
+          (pid) => (event.snapshot.results[pid]?.factCheck?.missingCommands?.length ?? 0) > 0
+        );
 
-        const focusPlatform = succeeded[0] || failed[0] || event.snapshot.platformIds[0];
+        const focusPlatform = succeeded[0] || unchanged[0] || failed[0] || event.snapshot.platformIds[0];
         if (focusPlatform) {
           setActivePlatform(focusPlatform);
           setActiveTool('note');
@@ -282,7 +288,11 @@ export const DockApp: React.FC = () => {
 
         // Automatically surface the left review panel on standard desktop windows when generation finishes
         const winW = bootstrapRef.current?.contentBounds.width || 1280;
-        if ((succeeded.length > 0 || failed.length > 0) && winW >= 1020 && dockStateRef.current !== 'expanded') {
+        if (
+          (succeeded.length > 0 || unchanged.length > 0 || failed.length > 0) &&
+          winW >= 1020 &&
+          dockStateRef.current !== 'expanded'
+        ) {
           updateDockState('expanded');
         }
 
@@ -296,15 +306,29 @@ export const DockApp: React.FC = () => {
             ok: false,
             message: `局部成功：${succeeded.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 已回传至左侧审稿；${failed.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 生成失败（原有稿件已保留，可单独重试）。`
           });
+        } else if (unchanged.length > 0 && succeeded.length === 0 && failed.length === 0) {
+          const firstNotice = event.snapshot.results[unchanged[0]]?.notice;
+          setLastFeedback({
+            ok: true,
+            message: `${unchanged.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')}：${firstNotice || '本地规则未改动，可换个要求或手动编辑。'}`
+          });
+        } else if (withMissingCommands.length > 0) {
+          setLastFeedback({
+            ok: true,
+            message: `已生成 ${succeeded.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')}，但 ${withMissingCommands.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 有命令正文未包含，请在审稿反馈核对。`
+          });
         } else if (succeeded.length > 0) {
           setLastFeedback({
             ok: true,
             message: `已完成所选平台生成（${succeeded.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')}），请在此审阅/修改后手动点击「① 填入编辑页」。`
           });
         } else if (failed.length > 0) {
+          const firstError = event.snapshot.results[failed[0]]?.error?.message;
           setLastFeedback({
             ok: false,
-            message: `${failed.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 生成失败，原稿未被修改，可点击「仅重试当前平台」。`
+            message: firstError
+              ? `${failed.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 失败：${firstError}（原稿未被修改）。`
+              : `${failed.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 生成失败，原稿未被修改，可点击「仅重试当前平台」。`
           });
         }
       }
@@ -496,7 +520,6 @@ export const DockApp: React.FC = () => {
   ) => {
     const cur = projectRef.current;
     if (!cur) return;
-    await persistProject(cur);
     setBusyAction('agent');
     try {
       const res = await window.gaoChuangApi.runCreator({
@@ -1346,6 +1369,8 @@ export const DockApp: React.FC = () => {
           videoNotes: notes.filter((note) => note.kind === 'video'),
           images: project.material.images,
           activeRun,
+          latestResults: creatorRuntime.latestResultsByPlatform,
+          materialContent: project.material.content,
           pendingCandidates: Object.fromEntries(Object.entries(creatorRuntime.pendingCandidatesByPlatform)
             .map(([platform, candidate]) => [platform, candidate.draft])),
           busyByPlatform: {
@@ -1403,6 +1428,8 @@ export const DockApp: React.FC = () => {
           currentRevisionId: project.revisions[0]?.id ?? null,
           selectedPlatformId: actionPlatform ?? null,
           selectedRevisionId: selectedRevision,
+          latestResults: creatorRuntime.latestResultsByPlatform,
+          materialContent: project.material.content,
           onSelectPlatform: setActivePlatform,
           onSelectRevision: setSelectedRevision,
           onRestoreRevision: (id) => { if (actionPlatform) void handleRestoreRevisionForPlatform(id, actionPlatform); },

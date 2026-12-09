@@ -349,6 +349,7 @@ export type CreatorPlatformStatus =
   | 'pending'
   | 'running'
   | 'succeeded'
+  | 'unchanged'
   | 'failed'
   | 'aborted'
   | 'stale';
@@ -359,6 +360,8 @@ export interface CreatorPlatformResult {
   /** 主进程为该平台分配的单调递增代次，用于丢弃迟到结果 */
   platformEpoch: number;
   status: CreatorPlatformStatus;
+  /** 本地规则未产生实质改动时为 true（status === 'unchanged'），不写入稿件或历史快照 */
+  noChange?: boolean;
   modeUsed?: 'llm' | 'structured-local';
   modelLabel?: string;
   notice?: string;
@@ -527,6 +530,8 @@ export interface CreatorModelPlatformInput {
 
 export interface CreatorModelPlatformOutput {
   ok: boolean;
+  /** 本地改写未产生实质内容变动时为 true */
+  noChange?: boolean;
   platformId: PlatformId;
   modeUsed: 'llm' | 'structured-local';
   modelLabel: string;

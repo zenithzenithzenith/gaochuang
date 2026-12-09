@@ -15,8 +15,9 @@ import type {
   ConnectionRuntime,
   ModelErrorInfo
 } from '../../shared/model-types';
-import { runFactCheck, validateXhsDraft } from '../../shared/fact-check';
+import { extractMaterialFacts, runPlatformFactCheck, validateXhsDraft } from '../../shared/fact-check';
 import { normalizeDevtoTags } from '../../shared/devto';
+import { normalizeSingleLineTitle } from '../../shared/title-normalizer';
 import { generateLocalDraftForPlatform, generatePlatformDrafts, rewritePlatformDraft } from '../agent';
 import type { FetchLike } from './http';
 import { generateText, GENERATE_TIMEOUT_MS, toModelErrorInfo } from './model-client';
@@ -55,8 +56,7 @@ function factCheckFor(
   draft: PlatformDraft,
   counterpart: PlatformDraft | null | undefined
 ) {
-  const other = counterpart ?? emptyDraft(platform === 'xhs' ? 'csdn' : 'xhs');
-  return platform === 'xhs' ? runFactCheck(content, draft, other) : runFactCheck(content, other, draft);
+  return runPlatformFactCheck(content, platform, draft, counterpart);
 }
 
 function materialText(materials: CreatorMaterialInput[]): string {
@@ -101,13 +101,19 @@ function splitParagraphs(body: string): { paragraphs: string[]; separators: stri
   return { paragraphs, separators };
 }
 
-function readLlmDraft(platform: PlatformId, payload: Record<string, unknown>, base: PlatformDraft): PlatformDraft {
+function readLlmDraft(
+  platform: PlatformId,
+  payload: Record<string, unknown>,
+  base: PlatformDraft,
+  protectedVersions?: readonly string[]
+): PlatformDraft {
   let rawTitle = typeof payload.title === 'string' ? payload.title.replace(/[\r\n]+/g, ' ').trim() : '';
   let body = typeof payload.body === 'string' ? payload.body.trim() : '';
   if (platform === 'youtube') {
     rawTitle = rawTitle.replace(/[<>]/g, '');
     body = body.replace(/[<>]/g, '');
   }
+  if (!rawTitle || !body) throw new ModelCallError('invalid_response');
   const titleMax =
     platform === 'xhs' ? 20
       : platform === 'douyin' ? 30
@@ -120,7 +126,9 @@ function readLlmDraft(platform: PlatformId, payload: Record<string, unknown>, ba
       : platform === 'zhihu' ? 100
       : platform === 'tiktok' ? 80
       : null;
-  const title = titleMax ? Array.from(rawTitle).slice(0, titleMax).join('').trim() : rawTitle;
+  const title = titleMax
+    ? normalizeSingleLineTitle(rawTitle, base.title || '版本更新速览', titleMax, protectedVersions)
+    : rawTitle;
   const maxTopics =
     platform === 'kuaishou' ? 3
       : platform === 'devto' ? 4
@@ -283,8 +291,36 @@ async function generateLocal(
       },
       settings
     );
-    draft = result.draft ?? (input.platformId === 'xhs' ? result.xhs : input.platformId === 'csdn' ? result.csdn : undefined);
     modelLabel = result.modelLabel;
+    if (!result.ok) {
+      return failure(
+        input,
+        {
+          code: /超出范围/.test(result.error ?? '') ? 'INVALID_REQUEST' : 'INTERNAL_ERROR',
+          message: result.error || '本地改写失败',
+          retryable: false
+        },
+        'structured-local',
+        modelLabel,
+        startedAt
+      );
+    }
+    if (result.noChange) {
+      const noChangeNotice =
+        [notice, result.notice || '本地规则未改动，可换个要求或手动编辑。'].filter(Boolean).join(' ');
+      return {
+        ok: true,
+        noChange: true,
+        requestId: input.requestId,
+        platformId: input.platformId,
+        modeUsed: 'structured-local',
+        modelLabel,
+        factCheck: result.factCheck,
+        notice: noChangeNotice,
+        latencyMs: Date.now() - startedAt
+      };
+    }
+    draft = result.draft ?? (input.platformId === 'xhs' ? result.xhs : input.platformId === 'csdn' ? result.csdn : undefined);
   } else if (isVideoPlatformId(input.platformId)) {
     draft = generateLocalDraftForPlatform(
       input.platformId,
@@ -335,6 +371,13 @@ async function generateLocal(
         }
       : {})
   };
+  const factCheck = factCheckFor(content, input.platformId, finalDraft, input.counterpartDraft);
+  const missingCmdCount = factCheck.missingCommands?.length ?? 0;
+  const missingCmdNotice =
+    missingCmdCount > 0 && input.platformId === 'kuaishou'
+      ? `受快手字数上限限制，有 ${missingCmdCount} 条命令正文未包含，请在审稿反馈核对。`
+      : undefined;
+  const combinedNotice = [notice, missingCmdNotice].filter(Boolean).join(' ') || undefined;
   return {
     ok: true,
     requestId: input.requestId,
@@ -342,8 +385,8 @@ async function generateLocal(
     modeUsed: 'structured-local',
     modelLabel,
     draft: finalDraft,
-    factCheck: factCheckFor(content, input.platformId, finalDraft, input.counterpartDraft),
-    ...(notice ? { notice } : {}),
+    factCheck,
+    ...(combinedNotice ? { notice: combinedNotice } : {}),
     latencyMs: Date.now() - startedAt
   };
 }
@@ -424,7 +467,8 @@ export async function generateForPlatform(
       );
       draft = { ...baseDraft, body, generatedBy: 'llm', updatedAt: new Date().toISOString(), modelLabel };
     } else {
-      draft = readLlmDraft(input.platformId, json, baseDraft);
+      const protectedVersions = extractMaterialFacts(materialText(input.materials)).versions;
+      draft = readLlmDraft(input.platformId, json, baseDraft, protectedVersions);
     }
     draft = {
       ...draft,

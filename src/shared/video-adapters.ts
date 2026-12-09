@@ -1,4 +1,5 @@
 import type { PlatformDraft } from './types';
+import { truncateTitleAtomically } from './title-normalizer';
 
 export type TextPlatformId = 'xhs' | 'csdn' | 'juejin' | 'zhihu';
 export type WebArticlePlatformId = 'juejin' | 'zhihu';
@@ -167,7 +168,13 @@ export function deriveWechatChannelsShortTitle(originTitle: string): string | nu
     return null;
   }
   if (normChars.length > WECHAT_CHANNELS_LIMITS.maxShortTitleChars) {
-    return normChars.slice(0, WECHAT_CHANNELS_LIMITS.maxShortTitleChars).join('').trim();
+    const safeTrimmed = truncateTitleAtomically(
+      normalized,
+      WECHAT_CHANNELS_LIMITS.maxShortTitleChars
+    );
+    return Array.from(safeTrimmed).length >= WECHAT_CHANNELS_LIMITS.minShortTitleChars
+      ? safeTrimmed
+      : null;
   }
   return normalized;
 }

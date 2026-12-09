@@ -1,4 +1,4 @@
-import type { FactCheckItem, FactCheckReport, PlatformDraft } from './types';
+import type { FactCheckItem, FactCheckReport, PlatformDraft, PlatformId } from './types';
 
 export interface ExtractedMaterialFacts {
   versions: string[];
@@ -26,16 +26,20 @@ const CONSTRAINT_KEYWORDS = [
   '环境'
 ];
 
-const COMMAND_PREFIX_RE =
-  /^(?:npm|pnpm|yarn|npx|node|electron|git|tsc|vite|cd|set|export|curl|docker|python|pip|\.\\|\.\/)/i;
+const COMMAND_WITH_ARGS_RE =
+  /^(?:npm|pnpm|yarn|npx|node|electron|git|tsc|vite|cd|set|export|curl|docker|python|python3|pip|pip3|cargo|go|make|cmake|bash|sh|pwsh|powershell|kubectl|uv)\s+\S/i;
+const EXECUTABLE_PATH_RE = /^(?:\.\\|\.\/)[^\s]+/;
+const EXE_COMMAND_RE = /^[A-Za-z0-9._\\/-]+\.exe(?:\s+\S.*)?$/i;
+const CLI_FLAG_COMMAND_RE = /^[A-Za-z0-9._\\/-]+(?:\s+\S+)*\s--[a-zA-Z0-9-]+(?:\s|$|=)/;
+const NATURAL_CN_PUNCT_RE = /[，。！？；：、“”‘’（）【】《》]/;
 
-function dedupeAndLimit(items: string[], limit: number): string[] {
+function dedupeAndLimit(items: string[], limit: number, caseSensitive = false): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const raw of items) {
     const cleaned = raw.trim();
     if (!cleaned) continue;
-    const key = cleaned.toLowerCase();
+    const key = caseSensitive ? cleaned : cleaned.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(cleaned);
@@ -84,11 +88,13 @@ function extractVersions(content: string): string[] {
 
 function isLikelyCommand(line: string): boolean {
   const trimmed = line.trim();
-  if (!trimmed || trimmed.length < 2 || trimmed.length > 140) return false;
+  if (!trimmed || trimmed.length < 2 || trimmed.length > 500) return false;
   if (trimmed.startsWith('#') || trimmed.startsWith('//')) return false;
-  if (COMMAND_PREFIX_RE.test(trimmed)) return true;
-  if (/\.exe\b/i.test(trimmed)) return true;
-  if (/\s--[a-zA-Z0-9-]+/.test(trimmed)) return true;
+  if (NATURAL_CN_PUNCT_RE.test(trimmed)) return false;
+  if (COMMAND_WITH_ARGS_RE.test(trimmed)) return true;
+  if (EXECUTABLE_PATH_RE.test(trimmed)) return true;
+  if (EXE_COMMAND_RE.test(trimmed)) return true;
+  if (CLI_FLAG_COMMAND_RE.test(trimmed)) return true;
   return false;
 }
 
@@ -106,7 +112,11 @@ function extractCommands(content: string): string[] {
     for (const rawLine of blockBody.split(/\r?\n/)) {
       const line = rawLine.replace(/^\$\s+/, '').trim();
       if (!line || line.startsWith('#') || line.startsWith('//')) continue;
-      if (isShellBlock || isLikelyCommand(line)) {
+      if (isShellBlock) {
+        if (line.length <= 500) {
+          candidates.push(line);
+        }
+      } else if (isLikelyCommand(line)) {
         candidates.push(line);
       }
     }
@@ -114,7 +124,7 @@ function extractCommands(content: string): string[] {
 
   // Inline code spans (outside fenced blocks)
   const withoutCodeBlocks = content.replace(/```[\s\S]*?```/g, ' ');
-  const inlineCodeRe = /`([^`\r\n]{2,120})`/g;
+  const inlineCodeRe = /`([^`\r\n]{2,500})`/g;
   for (const match of withoutCodeBlocks.matchAll(inlineCodeRe)) {
     const snippet = (match[1] ?? '').trim();
     if (isLikelyCommand(snippet)) {
@@ -122,7 +132,7 @@ function extractCommands(content: string): string[] {
     }
   }
 
-  return dedupeAndLimit(candidates, 12);
+  return dedupeAndLimit(candidates, 64, true);
 }
 
 function stripMarkdownPrefix(line: string): string {
@@ -168,10 +178,6 @@ export function extractMaterialFacts(content: string): ExtractedMaterialFacts {
   };
 }
 
-function draftCombinedText(draft: PlatformDraft): string {
-  return normalizeForMatch(`${draft.title}\n${draft.body}`);
-}
-
 function hasConstraintInDraft(constraint: string, normalizedDraft: string): boolean {
   const normalizedConstraint = normalizeForMatch(constraint);
   if (!normalizedConstraint) return false;
@@ -194,34 +200,149 @@ function hasConstraintInDraft(constraint: string, normalizedDraft: string): bool
   return false;
 }
 
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function hasExactVersionInText(version: string, rawText: string): boolean {
+  const needle = normalizeForMatch(version);
+  if (!needle) return false;
+  const hay = normalizeForMatch(rawText);
+  const re = new RegExp(`(?<![a-z0-9_.])${escapeRegExp(needle)}(?![a-z0-9_.])`, 'i');
+  return re.test(hay);
+}
+
+/**
+ * 按精确大小写、参数和命令边界检查命令是否完整存在于正文/文本中。
+ * 绝不把前缀或改写过的命令（如仅有 npm run build 却缺 -- --mode staging）判为通过。
+ */
+export function hasExactCommandInText(command: string, rawText: string): boolean {
+  const needle = command.trim();
+  if (!needle) return false;
+  const text = (rawText || '').replace(/\r\n/g, '\n');
+  let fromIndex = 0;
+  while (fromIndex <= text.length - needle.length) {
+    const idx = text.indexOf(needle, fromIndex);
+    if (idx < 0) return false;
+    const before = idx > 0 ? text[idx - 1] : '';
+    const after = idx + needle.length < text.length ? text[idx + needle.length] : '';
+    const validBefore = !before || /[\s`'"(:：，,、;；/|（【「『<>]/.test(before);
+    const validAfter = !after || /[\s`'"）)】,，。；;、/|」』<>]/.test(after);
+    if (validBefore && validAfter) {
+      return true;
+    }
+    fromIndex = idx + 1;
+  }
+  return false;
+}
+
+function draftCombinedRawText(draft: PlatformDraft): string {
+  return `${draft.title ?? ''}\n${draft.body ?? ''}`;
+}
+
+export function runPlatformFactCheck(
+  materialContent: string,
+  platformId: PlatformId,
+  draft: PlatformDraft,
+  counterpartDraft?: PlatformDraft | null
+): FactCheckReport {
+  const extracted = extractMaterialFacts(materialContent);
+  const targetRaw = draftCombinedRawText(draft);
+  const targetBody = draft.body ?? '';
+  const targetNormalized = normalizeForMatch(targetRaw);
+
+  const xhsDraft =
+    platformId === 'xhs' ? draft : counterpartDraft?.platform === 'xhs' ? counterpartDraft : null;
+  const csdnDraft =
+    platformId === 'csdn' ? draft : counterpartDraft?.platform === 'csdn' ? counterpartDraft : null;
+
+  const xhsRaw = xhsDraft ? draftCombinedRawText(xhsDraft) : '';
+  const csdnRaw = csdnDraft ? draftCombinedRawText(csdnDraft) : '';
+  const xhsNorm = xhsDraft ? normalizeForMatch(xhsRaw) : '';
+  const csdnNorm = csdnDraft ? normalizeForMatch(csdnRaw) : '';
+
+  const items: FactCheckItem[] = [];
+  const missingVersions: string[] = [];
+  const missingCommands: string[] = [];
+
+  for (const version of extracted.versions) {
+    const inTarget = hasExactVersionInText(version, targetRaw);
+    if (!inTarget) {
+      missingVersions.push(version);
+    }
+    items.push({
+      kind: 'version',
+      value: version,
+      inTarget,
+      inXhs: xhsDraft ? hasExactVersionInText(version, xhsRaw) : false,
+      inCsdn: csdnDraft ? hasExactVersionInText(version, csdnRaw) : false
+    });
+  }
+
+  for (const command of extracted.commands) {
+    const inTarget = hasExactCommandInText(command, targetBody);
+    if (!inTarget) {
+      missingCommands.push(command);
+    }
+    items.push({
+      kind: 'command',
+      value: command,
+      inTarget,
+      inXhs: xhsDraft ? hasExactCommandInText(command, xhsDraft.body ?? '') : false,
+      inCsdn: csdnDraft ? hasExactCommandInText(command, csdnDraft.body ?? '') : false
+    });
+  }
+
+  for (const constraint of extracted.constraints) {
+    const inTarget = hasConstraintInDraft(constraint, targetNormalized);
+    items.push({
+      kind: 'constraint',
+      value: constraint,
+      inTarget,
+      inXhs: xhsDraft ? hasConstraintInDraft(constraint, xhsNorm) : false,
+      inCsdn: csdnDraft ? hasConstraintInDraft(constraint, csdnNorm) : false
+    });
+  }
+
+  return {
+    platformId,
+    extractedVersions: extracted.versions,
+    extractedCommands: extracted.commands,
+    extractedConstraints: extracted.constraints,
+    missingCommands,
+    missingVersions,
+    items
+  };
+}
+
 export function runFactCheck(
   materialContent: string,
   xhsDraft: PlatformDraft,
   csdnDraft: PlatformDraft
 ): FactCheckReport {
   const extracted = extractMaterialFacts(materialContent);
-  const xhsText = draftCombinedText(xhsDraft);
-  const csdnText = draftCombinedText(csdnDraft);
+  const xhsRaw = draftCombinedRawText(xhsDraft);
+  const csdnRaw = draftCombinedRawText(csdnDraft);
+  const xhsText = normalizeForMatch(xhsRaw);
+  const csdnText = normalizeForMatch(csdnRaw);
 
   const items: FactCheckItem[] = [];
 
   for (const version of extracted.versions) {
-    const needle = normalizeForMatch(version);
     items.push({
       kind: 'version',
       value: version,
-      inXhs: xhsText.includes(needle),
-      inCsdn: csdnText.includes(needle)
+      inXhs: hasExactVersionInText(version, xhsRaw),
+      inCsdn: hasExactVersionInText(version, csdnRaw)
     });
   }
 
   for (const command of extracted.commands) {
-    const needle = normalizeForMatch(command);
     items.push({
       kind: 'command',
       value: command,
-      inXhs: xhsText.includes(needle),
-      inCsdn: csdnText.includes(needle)
+      inXhs: hasExactCommandInText(command, xhsRaw),
+      inCsdn: hasExactCommandInText(command, csdnRaw)
     });
   }
 

@@ -16,6 +16,7 @@ const RUN_STATUS_LABEL: Record<CreatorPlatformStatus, string> = {
   pending: '排队中',
   running: '生成中',
   succeeded: '已回传编辑栏',
+  unchanged: '未改动',
   failed: '生成失败',
   aborted: '已取消',
   stale: '迟到结果已丢弃'
@@ -30,7 +31,10 @@ const PAGE_STATE_LABEL: Record<WorkspacePlatformCard['pageState'], string> = {
 };
 
 function runTone(result: CreatorPlatformResult): string {
-  if (result.status === 'succeeded') return 'is-ok';
+  if (result.status === 'succeeded') {
+    return (result.factCheck?.missingCommands?.length ?? 0) > 0 ? 'is-warn' : 'is-ok';
+  }
+  if (result.status === 'unchanged') return 'is-warn';
   if (result.status === 'running' || result.status === 'pending') return 'is-testing';
   if (result.status === 'failed' || result.status === 'aborted' || result.status === 'stale') return 'is-err';
   return 'is-muted';

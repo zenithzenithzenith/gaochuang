@@ -228,12 +228,20 @@ export interface FactCheckItem {
   value: string;
   inXhs: boolean;
   inCsdn: boolean;
+  /** 单平台核对结果：目标平台稿件是否包含该事实项（不以历史字段名 inXhs/inCsdn 当平台归属） */
+  inTarget?: boolean;
 }
 
 export interface FactCheckReport {
+  /** 单平台核对对应的目标平台 ID（双平台兼容调用时可为空） */
+  platformId?: PlatformId;
   extractedVersions: string[];
   extractedCommands: string[];
   extractedConstraints: string[];
+  /** 目标平台正文未原样包含的命令列表（保持原顺序） */
+  missingCommands?: string[];
+  /** 目标平台标题或正文未完整包含的版本列表 */
+  missingVersions?: string[];
   items: FactCheckItem[];
 }
 
@@ -257,6 +265,8 @@ export interface RewriteParagraphRequest {
 
 export interface AgentGenerationResult {
   ok: boolean;
+  /** 为 true 表示本地改写规则未对内容产生实质变动，调用方不应触碰原稿、时间戳或版本快照 */
+  noChange?: boolean;
   modeUsed: 'llm' | 'structured-local';
   modelLabel: string;
   notice?: string;

@@ -74,7 +74,7 @@ test('real v1 archive: production LocalStore keeps both manuscripts, history, st
   );
   const staleImage = template.material.images.find((img) => img.id === 'img_v1_stale_receipt');
   assert.equal(staleImage.path, V1_STALE_IMAGE_PATH);
-  assert.equal(path.isAbsolute(staleImage.path), true);
+  assert.equal(path.win32.isAbsolute(staleImage.path), true);
   assert.equal(fs.existsSync(staleImage.path), false, '夹具应包含一条指向已不存在绝对路径的图片条目');
   assert.ok(JSON.stringify(template).includes('{{ASSETS_DIR}}'), '模板应保留占位符');
   assert.equal(materialized.serialized.includes('{{'), false, '落盘存档不应残留占位符');

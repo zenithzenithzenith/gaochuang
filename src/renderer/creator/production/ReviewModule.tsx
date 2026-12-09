@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { PLATFORM_DISPLAY_NAMES } from '../../../shared/creator-contract';
+import { extractMaterialFacts, hasExactCommandInText, hasExactVersionInText } from '../../../shared/fact-check';
 import { CreatorIcon } from '../Icon';
 import { diffTextLines, summarizeDiff } from './diff';
 import type { ReviewModuleProps, WorkspacePlatformCard } from './types';
@@ -55,6 +56,8 @@ export const ReviewModule = ({
   currentRevisionId,
   selectedPlatformId,
   selectedRevisionId,
+  latestResults,
+  materialContent,
   onSelectPlatform,
   onSelectRevision,
   onRestoreRevision,
@@ -92,6 +95,40 @@ export const ReviewModule = ({
   const boundNotes = platformId
     ? notes.filter((note) => note.boundPlatformIds.includes(platformId))
     : [];
+  const latestResult = platformId ? latestResults?.[platformId] ?? null : null;
+
+  const platformDiagnostics = useMemo(() => {
+    if (!platformId || !currentDraft) {
+      return { extractedCommands: [] as string[], missingCommands: [] as string[], extractedVersions: [] as string[], missingVersions: [] as string[] };
+    }
+    const runFactCheck =
+      latestResult?.factCheck && (!latestResult.factCheck.platformId || latestResult.factCheck.platformId === platformId)
+        ? latestResult.factCheck
+        : null;
+    const combinedMaterial = [
+      ...boundNotes.filter((n) => n.kind !== 'image' && n.kind !== 'video').map((n) => n.content),
+      ...(materialContent ? [materialContent] : [])
+    ].join('\n\n');
+    const extracted = combinedMaterial.trim()
+      ? extractMaterialFacts(combinedMaterial)
+      : { versions: [], commands: [], constraints: [] };
+    const commands =
+      runFactCheck && runFactCheck.extractedCommands.length > 0
+        ? runFactCheck.extractedCommands
+        : extracted.commands;
+    const versions =
+      runFactCheck && runFactCheck.extractedVersions.length > 0
+        ? runFactCheck.extractedVersions
+        : extracted.versions;
+    const draftRaw = `${currentDraft.title ?? ''}\n${currentDraft.body ?? ''}`;
+    const hasDraft = Boolean(currentDraft.title.trim() || currentDraft.body.trim());
+    return {
+      extractedCommands: commands,
+      missingCommands: hasDraft ? commands.filter((cmd) => !hasExactCommandInText(cmd, currentDraft.body)) : [],
+      extractedVersions: versions,
+      missingVersions: hasDraft ? versions.filter((ver) => !hasExactVersionInText(ver, draftRaw)) : []
+    };
+  }, [boundNotes, currentDraft, latestResult, materialContent, platformId]);
 
   return (
     <div className="ct-review">
@@ -173,6 +210,80 @@ export const ReviewModule = ({
               )}
             </div>
           </section>
+
+          {(latestResult?.status === 'unchanged' ||
+            platformDiagnostics.extractedCommands.length > 0 ||
+            platformDiagnostics.extractedVersions.length > 0) && (
+            <section
+              className="ct-review-card ct-review-facts"
+              aria-label={`${activePlatform?.displayName ?? ''}审稿核对反馈`}
+            >
+              <header className="ct-review-card-head">
+                <h3>{activePlatform?.displayName} 审稿核对反馈</h3>
+                {platformDiagnostics.missingCommands.length > 0 || platformDiagnostics.missingVersions.length > 0 ? (
+                  <span className="ct-status-pill is-warn">
+                    存在缺项（
+                    {[
+                      platformDiagnostics.missingCommands.length > 0
+                        ? `缺 ${platformDiagnostics.missingCommands.length} 条命令`
+                        : '',
+                      platformDiagnostics.missingVersions.length > 0
+                        ? `缺 ${platformDiagnostics.missingVersions.length} 项版本`
+                        : ''
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    ）
+                  </span>
+                ) : latestResult?.status === 'unchanged' ? (
+                  <span className="ct-status-pill is-warn">本地规则未改动</span>
+                ) : (
+                  <span className="ct-status-pill is-ok">
+                    命令 {platformDiagnostics.extractedCommands.length}/{platformDiagnostics.extractedCommands.length} · 版本{' '}
+                    {platformDiagnostics.extractedVersions.length}/{platformDiagnostics.extractedVersions.length}
+                  </span>
+                )}
+              </header>
+
+              {latestResult?.status === 'unchanged' && (
+                <div className="ct-fact-diag-notice" role="status">
+                  {latestResult.notice || '本地规则未改动，可换个要求或手动编辑。'}
+                </div>
+              )}
+
+              {platformDiagnostics.missingCommands.length > 0 && (
+                <div className="ct-fact-diagnostics is-warn" role="status">
+                  <div className="ct-fact-diag-head">
+                    <strong>正文未包含的命令（{platformDiagnostics.missingCommands.length}）</strong>
+                  </div>
+                  <ul className="ct-fact-diag-list">
+                    {platformDiagnostics.missingCommands.map((cmd) => (
+                      <li key={cmd} className="ct-fact-diag-item">
+                        <code>{cmd}</code>
+                        <span className="ct-fact-diag-tag">正文未包含</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {platformDiagnostics.missingVersions.length > 0 && (
+                <div className="ct-fact-diagnostics is-warn" role="status">
+                  <div className="ct-fact-diag-head">
+                    <strong>未包含的版本信息（{platformDiagnostics.missingVersions.length}）</strong>
+                  </div>
+                  <ul className="ct-fact-diag-list">
+                    {platformDiagnostics.missingVersions.map((ver) => (
+                      <li key={ver} className="ct-fact-diag-item">
+                        <code>{ver}</code>
+                        <span className="ct-fact-diag-tag">正文未包含</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="ct-review-card ct-review-diff" aria-label="正文差异">
             <header className="ct-review-card-head">
