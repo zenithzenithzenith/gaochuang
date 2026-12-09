@@ -23,6 +23,7 @@ import {
 } from 'electron';
 import {
   classifyWindowOpen,
+  isAllowedPlatformCardUrl,
   isCsdnEditorUrl,
   PLATFORM_HOME_URLS,
   resolveCardBackAction
@@ -2727,10 +2728,27 @@ function registerIpcHandlers(
     }
   );
 
-  ipcMain.on('cards:navigate', (_event, payload: { platform: PlatformId; url: string }) => {
-    const runtime = platforms.get(payload.platform);
-    if (runtime && !runtime.view.webContents.isDestroyed() && typeof payload.url === 'string') {
-      runtime.view.webContents.loadURL(payload.url).catch(() => null);
+  ipcMain.on('cards:navigate', (event, payload: unknown) => {
+    if (!payload || typeof payload !== 'object') return;
+
+    const request = payload as { platform?: unknown; url?: unknown };
+    if (typeof request.platform !== 'string') return;
+
+    const platform = request.platform as PlatformId;
+    const trustedRenderer = [uiView, dockView, creatorPanelView].some(
+      (view) => !!view && !view.webContents.isDestroyed() && view.webContents === event.sender
+    );
+    if (
+      !trustedRenderer ||
+      event.senderFrame !== event.sender.mainFrame ||
+      !isAllowedPlatformCardUrl(platform, request.url)
+    ) {
+      return;
+    }
+
+    const runtime = platforms.get(platform);
+    if (runtime && !runtime.view.webContents.isDestroyed()) {
+      runtime.view.webContents.loadURL(request.url).catch(() => null);
     }
   });
 
