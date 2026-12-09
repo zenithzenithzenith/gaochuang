@@ -627,9 +627,31 @@
   font-size: 10.5px;
 }
 
+/* 展开入场：去掉原先生硬的直接上弹，改为短促轻微的弹性淡入（仅 transform / opacity） */
+@keyframes ct-composer-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.002);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ct-composer-dock.is-open .ct-composer-panel {
+  transform-origin: 50% 100%;
+  animation: ct-composer-enter 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* ---------- 减少动效 / 强制色彩 ---------- */
 
 @media (prefers-reduced-motion: reduce) {
+  .ct-composer-dock.is-open .ct-composer-panel,
   .ct-ai-state-dot.is-running,
   .ct-composer-dock.is-open .ct-ai-input-row,
   .ct-composer-dock.is-open .ct-send-btn,
