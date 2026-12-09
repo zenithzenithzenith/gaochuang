@@ -52,7 +52,13 @@
 4. **最终确认与正式发布**：由作者在官方平台检查并发布。YouTube 上传前在稿窗确认目标频道和私密设置。
 5. **平台回执待确认**：写入响应丢失时，先到官方草稿箱或收件箱确认已有结果，再决定是否重试。
 
-## 开源合规与既有资产复核说明
+## 许可与权利归属
+
+本仓库整体不按 MIT 或其他开源许可证发布。GaoChuang Team 持有的稿窗原创代码与资料适用根目录 [LICENSE](LICENSE) 并保留所有权利；其他贡献者拥有的原创内容仍归各自权利人。公开仓库中的查看或 GitHub fork 权利，不构成对原创部分的商业使用或再分发授权。
+
+第三方项目、其在本仓库中的相关文件及各自原许可证，见 [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md)；完整许可证文本保存在 licenses/ 目录。
+
+## 第三方许可与既有资产复核说明
 
 - **分发署名**：打包目录 `release/win-unpacked/` 保留 Electron 和 Chromium 的许可文件。视频适配器与 SDK 的声明随包放在 `resources/licenses/`。
 - **洁净室隔离**：严格未复制或链接 `wechatsync/Wechatsync`（`GPL-3.0`）任何代码；所有平台适配逻辑均为本仓独立 TypeScript 实现。
