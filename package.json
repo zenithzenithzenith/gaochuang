@@ -5,7 +5,7 @@
   "private": true,
   "description": "稿窗 — 面向创作者的跨平台桌面创作工作台（小红书 + CSDN 真实编辑页并行承载）",
   "author": "GaoChuang Team",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "main": "dist-electron/main/index.js",
   "scripts": {
     "dev:renderer": "vite",
