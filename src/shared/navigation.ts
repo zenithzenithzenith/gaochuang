@@ -71,6 +71,36 @@ const ZHIHU_SAME_SITE_HOSTS = [
   /(^|\.)zhihu\.com$/i
 ];
 
+const CARD_NAVIGATION_HOSTS: Partial<Record<PlatformId, RegExp[]>> = {
+  xhs: XHS_SAME_SITE_HOSTS,
+  csdn: CSDN_SAME_SITE_HOSTS,
+  douyin: DOUYIN_SAME_SITE_HOSTS,
+  kuaishou: KUAISHOU_SAME_SITE_HOSTS,
+  bilibili: BILIBILI_SAME_SITE_HOSTS,
+  'wechat-channels': [/(^|\.)weixin\.qq\.com$/i],
+  juejin: JUEJIN_SAME_SITE_HOSTS,
+  zhihu: ZHIHU_SAME_SITE_HOSTS
+};
+
+export function isAllowedPlatformCardUrl(platform: PlatformId, rawUrl: unknown): rawUrl is string {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > 4096) return false;
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (!Object.prototype.hasOwnProperty.call(CARD_NAVIGATION_HOSTS, platform)) return false;
+    const allowedHosts = CARD_NAVIGATION_HOSTS[platform];
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      (parsed.port === '' || parsed.port === '443') &&
+      !!allowedHosts?.some((pattern) => pattern.test(parsed.hostname))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function hasExplicitPopupFeatures(features: string): boolean {
   const f = (features || '').toLowerCase();
   if (!f.trim()) return false;
