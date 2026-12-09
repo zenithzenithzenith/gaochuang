@@ -1,6 +1,6 @@
 // B 站投稿页适配器离线测试：无 Electron、无网络、无真实账号。
 // 证据说明：DOM 选择器与页面文案均为「模拟」；唯一真实页面证据是官方 URL 访问返回的
-// 「创作中心 - 哔哩哔哩弹幕视频网 / 账号未登录」，详见 docs/handoff-round2-bilibili.md。
+// 「创作中心 - 哔哩哔哩弹幕视频网 / 账号未登录」，详见本文件的离线断言与测试夹具。
 
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -4,7 +4,7 @@
 // store.ts 顶部 import 了 electron 的 nativeImage，node:test 无法加载。
 // 这里的默认值镜像 store.ts 的 createDefaultProject（字段级兼容合并），
 // 待「共享迁移/水合接口」落到 src/shared 后应改为直接调用那个共享实现。
-// 详见 docs/handoff-freebuff.md「待定接口」。
+// 默认值镜像 store.ts 的兼容合并逻辑。
 
 import fs from 'node:fs';
 import path from 'node:path';

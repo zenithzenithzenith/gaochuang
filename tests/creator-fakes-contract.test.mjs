@@ -4,7 +4,7 @@
 //   1) 自检 fake 自身确定性（无网络、脚本顺序、AbortSignal）；
 //   2) 用生产 generatePlatformDrafts 与生产 resolveNoteDropTarget 走真实生成 / 落点路径，
 //      再由 fake 填入适配器记录调用次数，证明这两条路径没有调用网页写入端口。
-// 这不是生产 runner 的回归；生产适配器与派发逻辑见 docs/handoff-freebuff.md 的待接清单。
+// 这不是生产 runner 的回归；这里只覆盖当前 fake 与契约级断言。
 
 import test from 'node:test';
 import assert from 'node:assert/strict';

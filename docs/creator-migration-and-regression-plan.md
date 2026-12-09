@@ -5,7 +5,6 @@
 > - 共享契约：[creator-contract.ts](../src/shared/creator-contract.ts)、[creator-contract.md](./creator-contract.md)  
 > - 纯函数迁移器：[project-migration.ts](../src/shared/project-migration.ts)  
 > - 旧版盘点与 `FIX-01`~`FIX-10` 夹具定义：[antigravity-cli-notes.md](./antigravity-cli-notes.md)  
-> - 第一批交接与实机记录：[handoff-antigravity.md](./handoff-antigravity.md)、[handoff-freebuff.md](./handoff-freebuff.md)  
 > - 第一批合成夹具：[project-legacy.json](../tests/fixtures/creator/project-legacy.json)、[load-legacy-project.mjs](../tests/fixtures/creator/load-legacy-project.mjs)
 
 ---

@@ -1,5 +1,5 @@
 // 第一批 Freebuff 回归夹具测试：合成旧版项目 + 「只选 CSDN 不覆盖小红书」基线回归。
-// 夹具与断言说明见 docs/handoff-freebuff.md。
+// 夹具与断言说明见 tests/fixtures/creator/ 下的合成样例。
 // 说明：本文件只读取离线夹具（apiKey 为空、mode=structured-local），不登录真实账号，不请求真实模型。
 
 import test from 'node:test';
