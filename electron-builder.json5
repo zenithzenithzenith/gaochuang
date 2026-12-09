@@ -13,7 +13,8 @@
     'demo-assets/**/*',
     'licenses/**/*',
     'node_modules/**/*',
-    'package.json'
+    'package.json',
+    'LICENSE'
   ],
   asarUnpack: [
     '**/node_modules/sharp/**/*',
@@ -27,6 +28,10 @@
     {
       from: 'licenses',
       to: 'licenses'
+    },
+    {
+      from: 'LICENSE',
+      to: 'licenses/PROJECT-LICENSE.txt'
     },
     {
       from: 'tools/wechat-draft-bridge',
