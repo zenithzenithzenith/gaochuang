@@ -1,3 +1,4 @@
+import { getRevisionDraft } from './review-history';
 import type {
   DeliveryStageStatus,
   DevtoDeliveryStatus,
@@ -1188,15 +1189,6 @@ export function prepareProjectForSave(
   };
 
   return { savedAt, project: updated, serializable };
-}
-
-function getRevisionDraft(revision: DraftRevision, platform: PlatformId): PlatformDraft | null {
-  if (revision.drafts?.[platform]) {
-    return revision.drafts[platform]!;
-  }
-  if (platform === 'xhs') return revision.xhs;
-  if (platform === 'csdn') return revision.csdn;
-  return null;
 }
 
 /**

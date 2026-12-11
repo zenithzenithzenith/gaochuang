@@ -1,5 +1,6 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PLATFORM_DISPLAY_NAMES } from '../../../shared/creator-contract';
+import { compareRevisionContent, formatRevisionTime as formatTime, getHistoryForPlatform, getRevisionDraft } from '../../../shared/review-history';
 import { extractMaterialFacts, hasExactCommandInText, hasExactVersionInText } from '../../../shared/fact-check';
 import { CreatorIcon } from '../Icon';
 import { EditorPlatformStrip } from '../../components/EditorPlatformStrip';
@@ -23,25 +24,10 @@ function sourceLabel(draft: PlatformDraft | null): string {
   return draft.modelLabel || '外部模型生成';
 }
 
-function formatTime(value: string | null | undefined): string {
-  if (!value) return '—';
-  return value.replace('T', ' ').slice(0, 16);
-}
-
 function platformScope(revision: DraftRevision): string {
   if (revision.platform === 'all') return '全平台快照';
   if (revision.platform === 'both') return '双平台快照';
   return `${PLATFORM_DISPLAY_NAMES[revision.platform] ?? revision.platform} 单平台快照`;
-}
-
-function revisionDraftFor(revision: DraftRevision | null, platformId: PlatformId | null): PlatformDraft | null {
-  if (!revision || !platformId) return null;
-  if (revision.drafts && revision.drafts[platformId]) {
-    return revision.drafts[platformId] ?? null;
-  }
-  if (platformId === 'xhs') return revision.xhs;
-  if (platformId === 'csdn') return revision.csdn;
-  return null;
 }
 
 function noteIcon(kind: string): 'link' | 'image' | 'video' | 'text' {
@@ -54,7 +40,6 @@ export const ReviewModule = ({
   drafts,
   notes,
   revisions,
-  currentRevisionId,
   selectedPlatformId,
   selectedRevisionId,
   latestResults,
@@ -70,30 +55,51 @@ export const ReviewModule = ({
   const reviewPlatformIds = useMemo(() => platforms.map(({ platform }) => platform), [platforms]);
   const currentDraft = platformId ? drafts[platformId] ?? null : null;
 
-  const history = useMemo(
-    () =>
-      platformId
-        ? revisions.filter(
-            (revision) =>
-              revision.platform === platformId ||
-              revision.platform === 'all' ||
-              (revision.platform === 'both' && (platformId === 'xhs' || platformId === 'csdn'))
-          )
-        : [],
-    [platformId, revisions]
-  );
+  const history = useMemo(() => getHistoryForPlatform(revisions, platformId), [platformId, revisions]);
+  const [selectedRestore, setSelectedRestore] = useState<{ revisionId: string; platformId: PlatformId } | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const restoreLock = useRef(false);
+  const cancelRestoreRef = useRef<HTMLButtonElement>(null);
 
   const activeRevision =
     history.find((revision) => revision.id === selectedRevisionId) ?? history[0] ?? null;
-  const activeRevisionDraft = revisionDraftFor(activeRevision, platformId);
+  const activeRevisionDraft = getRevisionDraft(activeRevision, platformId);
+  const changes = compareRevisionContent(activeRevisionDraft, currentDraft);
+  const confirming = selectedRestore?.revisionId === activeRevision?.id && selectedRestore?.platformId === platformId;
+  useEffect(() => {
+    if (confirming) {
+      cancelRestoreRef.current?.scrollIntoView({ block: 'nearest' });
+      cancelRestoreRef.current?.focus({ preventScroll: true });
+    }
+  }, [confirming]);
+  const chooseRevision = (id: string, prepareRestore = false) => {
+    if (restoreLock.current) return;
+    setRestoreError(null);
+    onSelectRevision(id);
+    setSelectedRestore(prepareRestore && platformId ? { revisionId: id, platformId } : null);
+  };
+  const confirmRestore = async () => {
+    if (restoreLock.current || !confirming || !selectedRestore || !changes || changes.identical) return;
+    restoreLock.current = true;
+    setRestoreBusy(true);
+    setRestoreError(null);
+    try {
+      await onRestoreRevision(selectedRestore.revisionId, selectedRestore.platformId);
+      setSelectedRestore(null);
+    } catch {
+      setRestoreError('恢复未完成，请查看当前稿件后重试。');
+    } finally {
+      restoreLock.current = false;
+      setRestoreBusy(false);
+    }
+  };
   const diffLines = useMemo(
     () => diffTextLines(activeRevisionDraft?.body ?? '', currentDraft?.body ?? ''),
     [activeRevisionDraft?.body, currentDraft?.body]
   );
   const diffSummary = useMemo(() => summarizeDiff(diffLines), [diffLines]);
-  const titleChanged =
-    Boolean(activeRevisionDraft && currentDraft) &&
-    activeRevisionDraft?.title !== currentDraft?.title;
+  const titleChanged = changes?.title === true;
   const boundNotes = platformId
     ? notes.filter((note) => note.boundPlatformIds.includes(platformId))
     : [];
@@ -151,7 +157,12 @@ export const ReviewModule = ({
                 label="按平台查看历史"
                 platformIds={reviewPlatformIds}
                 selected={activePlatform.platform}
-                onSelect={onSelectPlatform}
+                onSelect={(id) => {
+                  if (restoreLock.current) return;
+                  setSelectedRestore(null);
+                  setRestoreError(null);
+                  onSelectPlatform(id);
+                }}
               />
             )}
             <div className="ct-review-action-line">
@@ -287,15 +298,36 @@ export const ReviewModule = ({
 
           <section className="ct-review-card ct-review-diff" aria-label="正文差异">
             <header className="ct-review-card-head">
-              <h3>正文差异</h3>
+              <h3>快照对比</h3>
               <span className="ct-review-delta">
                 <em className="is-add">+{diffSummary.added}</em>
                 <em className="is-del">-{diffSummary.removed}</em>
               </span>
             </header>
 
-            {activeRevision && currentDraft ? (
+            {activeRevisionDraft && currentDraft && changes ? (
               <>
+                <div className="ct-review-restore-area">
+                  <span className="ct-review-muted">{changes.identical ? '当前稿件与此快照相同' : [
+                    changes.title && '标题', changes.body && '正文', changes.topics && '话题',
+                    changes.media && '配图或视频', changes.links && '链接'
+                  ].filter(Boolean).join('、') + '有改动'}</span>
+                  {confirming ? (
+                    <div className="ct-review-restore-confirm">
+                      <span>只恢复 {activePlatform?.displayName} 的本地稿件；先备份当前稿，不改网页草稿。</span>
+                      <div className="ct-review-rev-actions">
+                        <button type="button" className="ct-review-action" disabled={restoreBusy}
+                          ref={cancelRestoreRef} onClick={() => setSelectedRestore(null)}>取消</button>
+                        <button type="button" className="ct-review-action is-restore" disabled={restoreBusy || changes.identical}
+                          onClick={() => void confirmRestore()}>{restoreBusy ? '恢复中…' : '确认恢复'}</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button type="button" className="ct-review-action is-restore" disabled={changes.identical || restoreBusy}
+                      onClick={() => activeRevision && chooseRevision(activeRevision.id, true)}>恢复此快照</button>
+                  )}
+                  {restoreError && <span role="alert">{restoreError}</span>}
+                </div>
                 <div className={`ct-review-titles${titleChanged ? ' is-changed' : ''}`}>
                   <div className="ct-review-title is-before">
                     <span>快照标题</span>
@@ -306,6 +338,13 @@ export const ReviewModule = ({
                     <p>{currentDraft.title || '（无标题）'}</p>
                   </div>
                 </div>
+
+                {changes.topics && (
+                  <div className="ct-review-muted ct-review-topic-change">
+                    <div>快照话题：{activeRevisionDraft.topics.join('、') || '无'}</div>
+                    <div>当前话题：{currentDraft.topics.join('、') || '无'}</div>
+                  </div>
+                )}
 
                 {diffSummary.added === 0 && diffSummary.removed === 0 ? (
                   <div className="ct-review-same">
@@ -345,24 +384,22 @@ export const ReviewModule = ({
               </div>
             ) : (
               <ol className="ct-review-timeline">
-                {history.map((revision) => {
-                  const isCurrent = revision.id === currentRevisionId;
+                {history.map((revision, index) => {
+                  const isLatest = index === 0;
+                  const sameAsCurrent = compareRevisionContent(getRevisionDraft(revision, platformId), currentDraft)?.identical;
                   const isSelected = revision.id === activeRevision?.id;
                   return (
                     <li
                       key={revision.id}
-                      className={`ct-review-rev${isCurrent ? ' is-current' : ''}${isSelected ? ' is-selected' : ''}`}
+                      className={`ct-review-rev${sameAsCurrent ? ' is-current' : ''}${isSelected ? ' is-selected' : ''}`}
                     >
                       <span className="ct-review-rev-dot" aria-hidden="true" />
                       <div className="ct-review-rev-body">
                         <div className="ct-review-rev-head">
                           <strong>{revision.reason}</strong>
-                          {isCurrent && (
-                            <span className="ct-state-chip is-ready">
-                              <span className="ct-state-dot" aria-hidden="true" />
-                              当前版本
-                            </span>
-                          )}
+                          {sameAsCurrent ? (
+                            <span className="ct-state-chip is-ready">与当前稿相同</span>
+                          ) : isLatest ? <span className="ct-review-muted">最近快照</span> : null}
                         </div>
                         <span className="ct-review-rev-meta">
                           {platformScope(revision)} · {formatTime(revision.createdAt)}
@@ -370,25 +407,25 @@ export const ReviewModule = ({
                         <span className="ct-review-rev-meta ct-review-rev-platforms">
                           {platformId === 'xhs' || platformId === 'csdn'
                             ? `小红书 ${formatTime(revision.xhs.updatedAt)} · CSDN ${formatTime(revision.csdn.updatedAt)}`
-                            : `${activePlatform?.displayName ?? platformId} ${formatTime(revisionDraftFor(revision, platformId)?.updatedAt)}`}
+                            : `${activePlatform?.displayName ?? platformId} ${formatTime(getRevisionDraft(revision, platformId)?.updatedAt)}`}
                         </span>
                         <div className="ct-review-rev-actions">
                           <button
                             type="button"
                             className="ct-review-action"
-                            onClick={() => onSelectRevision(revision.id)}
+                            onClick={() => chooseRevision(revision.id)}
                           >
                             {isSelected ? '对比中' : '看差异'}
                           </button>
                           <button
                             type="button"
                             className="ct-review-action is-restore"
-                            disabled={isCurrent}
-                            title="只回退本地稿件并保留新快照，不写入或覆盖平台草稿箱"
-                            onClick={() => onRestoreRevision(revision.id)}
+                            disabled={sameAsCurrent || restoreBusy}
+                            title="预览后确认恢复，只更改本地稿件"
+                            onClick={() => chooseRevision(revision.id, true)}
                           >
                             <CreatorIcon name="restore" size={13} />
-                            恢复此快照
+                            准备恢复
                           </button>
                         </div>
                       </div>

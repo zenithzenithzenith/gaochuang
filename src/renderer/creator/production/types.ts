@@ -196,6 +196,8 @@ export interface EditorPlatformActions {
 }
 
 export interface EditorModuleProps {
+  deliveryFeedback?: Partial<Record<PlatformId, import('../../../shared/editor-delivery').EditorDeliveryFeedback>>;
+  onOpenWorkspaceCard?: (platformId: PlatformId) => void;
   platforms: WorkspacePlatformCard[];
   /** Dock: render only this platform, without an accordion. */
   singlePlatformId?: PlatformId;
@@ -275,7 +277,7 @@ export interface ReviewModuleProps {
   materialContent?: string;
   onSelectPlatform: (platformId: PlatformId) => void;
   onSelectRevision: (revisionId: string | null) => void;
-  onRestoreRevision: (revisionId: string) => void;
+  onRestoreRevision: (revisionId: string, platformId: PlatformId) => void | Promise<void>;
   onOpenEditor?: (platformId: PlatformId) => void;
 }
 

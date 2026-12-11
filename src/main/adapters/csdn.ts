@@ -484,7 +484,7 @@ export async function saveCsdnDraft(
     platform: 'csdn',
     status: confirmed ? 'draft_saved' : 'draft_unverified',
     message: confirmed
-      ? `CSDN 草稿保存已确认（${receiptLabel}，标题「${draft.title.trim()}」）。下一步可前往草稿箱点击「编辑」，将在当前卡片内重开核对。`
+      ? `CSDN 草稿保存已确认（${receiptLabel}），保存的是右侧网页里的当前稿件。下一步可前往草稿箱点击「编辑」，将在当前卡片内重开核对。`
       : `已点击「保存草稿」，但点击后没有出现新的「文章已保存」提示，articleId 也未变化（仍是 ${articleIdBefore || '无'}），本次写入未核实。请点击「去 CSDN 草稿箱」重开人工核对。`,
     details: {
       url: after.url,

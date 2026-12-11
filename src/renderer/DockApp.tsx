@@ -1,4 +1,5 @@
 import { isBundledDemoRelease } from '../shared/fact-check';
+import type { DeliveryStep, EditorDeliveryFeedback } from '../shared/editor-delivery';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   isVideoPlatformId,
@@ -87,6 +88,11 @@ export const DockApp: React.FC = () => {
   const [activePlatform, setActivePlatform] = useState<PlatformId>('xhs');
   const [materialTarget, setMaterialTarget] = useState<PlatformId | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [deliveryFeedback, setDeliveryFeedback] = useState<Partial<Record<PlatformId, EditorDeliveryFeedback>>>({});
+  const setDelivery = (platform: PlatformId, step: DeliveryStep, tone: EditorDeliveryFeedback['tone'],
+    message: string, manualSteps?: string[]) => {
+    setDeliveryFeedback((prior) => ({ ...prior, [platform]: { step, tone, message, manualSteps } }));
+  };
   const [lastFeedback, setLastFeedback] = useState<
     AdapterResult | { ok: boolean; message: string; manualSteps?: string[] } | null
   >(null);
@@ -642,12 +648,12 @@ export const DockApp: React.FC = () => {
       return;
     }
     setBusyAction(`fill-${platform}`);
+    setDelivery(platform, 'fill', 'pending', '正在填入右侧页面，不会发布。');
     setActivePlatform(platform);
     try {
       const saved = await persistProject(cur);
       if (!saved.ok) {
-        setLastFeedback({ ok: false, platform, status: 'local_save_failed',
-          message: saved.error || '本地稿件没保存成功，未执行网页填入。' });
+        setDelivery(platform, 'fill', 'warning', saved.error || '本地稿件没保存成功，未执行网页填入。');
         return;
       }
       const res = await window.gaoChuangApi.fillPlatformDraft(
@@ -655,7 +661,7 @@ export const DockApp: React.FC = () => {
         saved.project.drafts[platform],
         saved.project.material.images
       );
-      setLastFeedback(res);
+      setDelivery(platform, 'fill', res.ok ? 'success' : 'warning', res.message, res.manualSteps);
       if (res.ok) {
         const now = formatNowShort();
         const latest = projectRef.current ?? cur;
@@ -766,8 +772,7 @@ export const DockApp: React.FC = () => {
         });
       }
     } catch {
-      setLastFeedback({ ok: false, platform, status: 'fill_error',
-        message: '编辑页未能完成填入。本地稿件仍在，请检查右侧网页后重试，或复制正文手动粘贴。' });
+      setDelivery(platform, 'fill', 'warning', '编辑页未能完成填入。本地稿件仍在，请检查右侧网页后重试，或复制正文手动粘贴。');
     } finally {
       setBusyAction(null);
     }
@@ -778,13 +783,14 @@ export const DockApp: React.FC = () => {
     if (!cur || busyAction || platform === 'youtube' || platform === 'devto' || platform === 'wechat-mp' || platform === 'tiktok') return;
     setActivePlatform(platform);
     setBusyAction(`save-${platform}`);
+    setDelivery(platform, 'save', 'pending', '正在保存右侧网页里的内容，不会发布。');
     try {
       const res = await window.gaoChuangApi.savePlatformDraft(
         platform,
         cur.drafts[platform],
         cur.material.images
       );
-      setLastFeedback(res);
+      setDelivery(platform, 'save', res.ok ? 'success' : 'warning', res.message, res.manualSteps);
       if (res.ok) {
         const now = formatNowShort();
         const latest = projectRef.current ?? cur;
@@ -849,6 +855,8 @@ export const DockApp: React.FC = () => {
           });
         }
       }
+    } catch {
+      setDelivery(platform, 'save', 'warning', '没能确认保存结果，请到右侧草稿箱检查后再重试。');
     } finally {
       setBusyAction(null);
     }
@@ -905,6 +913,7 @@ export const DockApp: React.FC = () => {
     if (!cur || busyAction || platform === 'youtube' || platform === 'devto' || platform === 'wechat-mp' || platform === 'tiktok') return;
     setActivePlatform(platform);
     setBusyAction(`verify-${platform}`);
+    setDelivery(platform, 'verify', 'pending', '正在核对右侧页面的稿件。');
     try {
       const targetDraft =
         platform === 'csdn'
@@ -915,7 +924,7 @@ export const DockApp: React.FC = () => {
         targetDraft,
         cur.material.images
       );
-      setLastFeedback(res);
+      setDelivery(platform, 'verify', res.ok ? 'success' : 'warning', res.message, res.manualSteps);
       if (res.ok) {
         const now = formatNowShort();
         const latest = projectRef.current ?? cur;
@@ -969,8 +978,37 @@ export const DockApp: React.FC = () => {
           });
         }
       }
+    } catch {
+      setDelivery(platform, 'verify', 'warning', '未能核对，请先从右侧草稿箱打开对应稿件。');
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleSaveLocalVersion = async (platform: PlatformId) => {
+    const current = projectRef.current;
+    if (!current || busyAction) return;
+    setBusyAction(`local-${platform}`);
+    setDelivery(platform, 'local', 'pending', '正在保存本地版本。');
+    try {
+      const saved = await persistProject(current, '保存本地草稿', platform);
+      setDelivery(platform, 'local', saved.ok ? 'success' : 'warning',
+        saved.ok ? '已保存到本地版本。右侧网页没变动。' : saved.error || '未能保存本地版本。');
+    } catch {
+      setDelivery(platform, 'local', 'warning', '未能保存本地版本，请重试。');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenWorkspaceCard = async (platform: PlatformId) => {
+    setDelivery(platform, 'open', 'pending', '正在打开工作卡。');
+    try {
+      const result = await window.gaoChuangApi.setPlatformCardOpen(platform, true);
+      setDelivery(platform, 'open', result.ok ? 'success' : 'warning',
+        result.ok ? '工作卡已打开，等待右侧页面加载。' : '没能打开工作卡，请重试。');
+    } catch {
+      setDelivery(platform, 'open', 'warning', '没能打开工作卡，请重试。');
     }
   };
 
@@ -1446,7 +1484,9 @@ export const DockApp: React.FC = () => {
           onAcceptCandidate: (id) => void handleAcceptCandidate(id),
           onDismissCandidate: (id) => void handleDismissCandidate(id),
           onExplicitFillWebpage: (id) => void handleFillPlatform(id),
-          onSaveDraft: (id) => void persistProject(project, '保存本地草稿', id),
+          onSaveDraft: (id) => void handleSaveLocalVersion(id),
+          deliveryFeedback,
+          onOpenWorkspaceCard: (id) => void handleOpenWorkspaceCard(id),
           onRetryPlatform: (id) => void handleRetryPlatform(id),
           onCancelPlatform: (id) => void handleCancelPlatform(id),
           onOpenMaterials: () => selectSection('materials'),
@@ -1493,7 +1533,7 @@ export const DockApp: React.FC = () => {
           materialContent: isBundledDemoRelease(project.material.sourcePath) ? '' : project.material.content,
           onSelectPlatform: setActivePlatform,
           onSelectRevision: setSelectedRevision,
-          onRestoreRevision: (id) => { if (actionPlatform) void handleRestoreRevisionForPlatform(id, actionPlatform); },
+          onRestoreRevision: (id, platformId) => handleRestoreRevisionForPlatform(id, platformId),
           onOpenEditor: (id) => { setActivePlatform(id); selectSection('editor'); }
         }}
         models={{

@@ -1,4 +1,5 @@
 import { resolveXhsImageIds } from '../../../shared/xhs-image-bindings';
+import { DELIVERY_STEP_LABEL, getWebDraftNextAction, type EditorDeliveryFeedback } from '../../../shared/editor-delivery';
 import { useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { isVideoPlatformId } from '../../../shared/creator-contract';
@@ -115,6 +116,8 @@ interface PlatformEditCardProps {
   actions?: EditorPlatformActions;
   notice?: string | null;
   noticeOk?: boolean;
+  delivery?: EditorDeliveryFeedback;
+  onOpenWorkspaceCard?: () => void;
   materialContent?: string;
 }
 
@@ -149,6 +152,8 @@ const PlatformEditCard = ({
   actions,
   notice,
   noticeOk,
+  delivery,
+  onOpenWorkspaceCard,
   materialContent
 }: PlatformEditCardProps) => {
   const [topicInput, setTopicInput] = useState('');
@@ -252,7 +257,13 @@ const PlatformEditCard = ({
         ? RUN_STATUS_LABEL[result.status]
         : '';
   const editorReady = platform.pageState === 'editor_ready';
-  const anyBusy = Boolean(busy.fill || busy.save || busy.reopen);
+  const anyBusy = Boolean(busy.fill || busy.save || busy.reopen || delivery?.tone === 'pending');
+  const nextWebAction = getWebDraftNextAction({
+    cardOpen: Boolean(actions) || !onOpenWorkspaceCard, collapsed: platform.collapsed,
+    pageState: platform.pageState, busy: anyBusy || Boolean(actions?.disabled),
+    title: draft.title, body: draft.body, titleOverLimit, requireTextFields: !isWebVideo,
+    validationError: videoValidation && !videoValidation.valid ? videoValidation.errors[0] : undefined
+  });
 
   const titleFieldLabel =
     platform.platform === 'xhs'
@@ -872,7 +883,7 @@ const PlatformEditCard = ({
                         disabled={actions.disabled}
                         onClick={actions.onSaveWorkspaceDraft}
                       >
-                        保存平台草稿
+                        存网页草稿
                       </button>
                     )}
                     {(actions.draftSupported || actions.verifyState) && (
@@ -957,8 +968,9 @@ const PlatformEditCard = ({
                   </>
                 ) : (
                   <>
-                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onSaveWorkspaceDraft}>
-                      保存平台草稿
+                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled || !editorReady}
+                      title="保存右侧网页当前内容，不会自动填入左侧稿件，也不会发布" onClick={actions.onSaveWorkspaceDraft}>
+                      存网页草稿
                     </button>
                     <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenDraftBox}>
                       打开草稿箱
@@ -1022,6 +1034,18 @@ const PlatformEditCard = ({
           )}
 
           <footer className="ct-edit-foot">
+            {delivery && (
+              <div className={`ct-delivery-inline is-${delivery.tone}`} role="status">
+                <strong>{DELIVERY_STEP_LABEL[delivery.step]}</strong>
+                <span>{delivery.message}</span>
+                {!!delivery.manualSteps?.length && (
+                  <details className="ct-delivery-help">
+                    <summary>查看可用操作</summary>
+                    <ul>{delivery.manualSteps.map((step, index) => <li key={index}>{step}</li>)}</ul>
+                  </details>
+                )}
+              </div>
+            )}
             <div className="ct-inline-actions">
               {onRequestReopenDraft && (
                 <button
@@ -1037,16 +1061,21 @@ const PlatformEditCard = ({
               <button
                 type="button"
                 className="ct-btn ct-btn-soft ct-btn-sm"
-                disabled={Boolean(busy.save)}
+                disabled={anyBusy || Boolean(actions?.disabled) || !hasContent}
+                title="把左侧稿件存入稿窗的本地版本，不改右侧网页"
                 onClick={onSaveDraft}
               >
                 <CreatorIcon name="check" size={13} />
-                {busy.save ? '保存中…' : '存草稿'}
+                {delivery?.step === 'local' && delivery.tone === 'pending' ? '保存中…' : '保存本地版本'}
               </button>
             </div>
 
             <div className="ct-inline-actions ct-edit-foot-primary">
-              {isYouTube ? (
+              {!actions && onOpenWorkspaceCard ? (
+                <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" disabled={anyBusy} onClick={onOpenWorkspaceCard}>
+                  <CreatorIcon name="editor" size={13} />打开工作卡
+                </button>
+              ) : isYouTube ? (
                 <button
                   type="button"
                   className="ct-btn ct-btn-primary ct-btn-sm"
@@ -1088,34 +1117,18 @@ const PlatformEditCard = ({
                         disabled={Boolean(busy.fill)} onClick={onImportImages}>选小红书配图</button>}
                     </>
                   )}
-                  {!editorReady && (
-                    <span className="ct-fill-hint">{PAGE_STATE_LABEL[platform.pageState]}</span>
+                  {nextWebAction.action !== 'fill' && (
+                    <span className="ct-fill-hint">{nextWebAction.hint}</span>
                   )}
                   <button
                     type="button"
                     className="ct-btn ct-btn-primary ct-btn-sm"
-                    disabled={
-                      Boolean(busy.fill) ||
-                      !hasContent ||
-                      !editorReady ||
-                      titleOverLimit ||
-                      (videoValidation !== null && !videoValidation.valid)
-                    }
-                    title={
-                      !editorReady
-                        ? '平台编辑页未就绪'
-                        : videoValidation && !videoValidation.valid
-                          ? videoValidation.errors[0]
-                          : titleOverLimit
-                            ? '先精简标题'
-                            : !hasContent
-                              ? '先写入标题或正文'
-                              : '填入已打开的平台编辑页（不自动发布）'
-                    }
-                    onClick={onExplicitFillWebpage}
+                    disabled={nextWebAction.action !== 'fill' && nextWebAction.action !== 'open-editor'}
+                    title={nextWebAction.hint}
+                    onClick={nextWebAction.action === 'open-editor' ? actions?.onOpenEditorPage : onExplicitFillWebpage}
                   >
                     <CreatorIcon name="editor" size={13} />
-                    {busy.fill ? '填入中…' : '填入编辑页'}
+                    {busy.fill ? '填入中…' : nextWebAction.action === 'open-editor' ? '打开编辑页' : '填入编辑页'}
                   </button>
                 </>
               )}
@@ -1159,7 +1172,9 @@ export const EditorModule = ({
   platformActions = {},
   notice,
   noticeOk,
-  noticePlatform
+  noticePlatform,
+  deliveryFeedback = {},
+  onOpenWorkspaceCard
 }: EditorModuleProps) => {
   const resolvedVideoNotes = videoNotes ?? notes.filter((n) => n.kind === 'video');
   const runId = activeRun?.requestId ?? null;
@@ -1258,6 +1273,8 @@ export const EditorModule = ({
               actions={platformActions[platform.platform]}
               notice={noticePlatform === platform.platform ? notice : null}
               noticeOk={noticeOk}
+              delivery={deliveryFeedback[platform.platform]}
+              onOpenWorkspaceCard={onOpenWorkspaceCard ? () => onOpenWorkspaceCard(platform.platform) : undefined}
               materialContent={materialContent}
             />
           ))}
