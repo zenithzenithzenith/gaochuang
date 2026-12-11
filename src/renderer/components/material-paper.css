@@ -1,0 +1,39 @@
+.canvas-paper-scene { transform-origin: top left; color: #30272f; }
+.canvas-paper-scene, .canvas-paper-choice {
+  --paper: #fce8e5;
+  --paper-edge: #edc9c6;
+  --paper-ink: #a51e47;
+}
+[data-paper-tone="amber"] { --paper: #fff0c9; --paper-edge: #ead29c; --paper-ink: #82500d; }
+[data-paper-tone="mint"] { --paper: #ddf4e8; --paper-edge: #b5dbca; --paper-ink: #215942; }
+[data-paper-tone="blue"] { --paper: #e2edf9; --paper-edge: #b8d0ed; --paper-ink: #234f8c; }
+[data-paper-tone="lilac"] { --paper: #f0e7fa; --paper-edge: #d8c1ed; --paper-ink: #65378f; }
+
+.canvas-paper-stack {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  rotate: 1.8deg;
+  transition: rotate 680ms cubic-bezier(.23, 1.45, .36, 1), scale 680ms cubic-bezier(.23, 1.45, .36, 1);
+  pointer-events: none;
+}
+.canvas-paper-under,
+.canvas-paper-front {
+  position: absolute;
+  inset: 0;
+  border-radius: 17px;
+}
+.canvas-paper-under {
+  background: linear-gradient(175deg, var(--paper), var(--paper-edge));
+  box-shadow: 0 1px 2px rgba(35, 18, 23, .23), inset 0 -1px 0 rgba(77, 48, 52, .12);
+  translate: calc(var(--paper-depth) * .8px) calc(var(--paper-depth) * 3.4px);
+}
+.canvas-paper-front {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 16px 15px 12px;
+  background: linear-gradient(152deg, color-mix(in srgb, var(--paper) 81%, white) 0%, var(--paper) 68%, color-mix(in srgb, var(--paper) 92%, var(--paper-edge)));
+  box-shadow: 0 2px 4px rgba(39, 26, 28, .26), 0 8px 14px rgba(29, 19, 22, .12),
+    inset 0 1px rgba(255, 255, 255, .55), inset 0 -1px color-mix(in srgb, var(--paper-edge) 68%, transparent);
+}

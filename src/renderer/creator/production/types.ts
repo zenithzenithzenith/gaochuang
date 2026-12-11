@@ -21,6 +21,7 @@ import type {
   PlatformId,
   PlatformPageStatus
 } from '../../../shared/types';
+import type { NotePaperTone } from '../../../shared/creator-contract';
 
 /**
  * 正式组件的受控契约。
@@ -70,6 +71,7 @@ export interface WorkbenchNote {
   id: string;
   kind: WorkbenchNoteKind;
   tone: WorkbenchNoteTone;
+  paperTone?: NotePaperTone;
   title: string;
   /** 文本正文、链接摘要、图片说明或视频描述。 */
   content: string;
@@ -331,12 +333,11 @@ export interface CreatorComposerProps {
   activeRun: CreatorRunSnapshot | null;
   submitting?: boolean;
   readOnly?: boolean;
-  onSelectAllPlatforms?: () => void;
-  onClearPlatforms?: () => void;
   onReviewDraft?: (platformId: PlatformId) => void;
   onToggleOpen: (open: boolean) => void;
   onChangeInstruction: (value: string) => void;
   onTogglePlatform: (platformId: PlatformId) => void;
+  onRefreshPlatformStatus?: (platformId: PlatformId) => Promise<boolean>;
   onOpenPlatformCard?: (platformId: PlatformId) => void;
   onToggleMaterial: (noteId: string) => void;
   onAddAttachment: () => void;

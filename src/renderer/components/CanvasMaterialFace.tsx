@@ -8,6 +8,7 @@ import {
   type NotePaperTone
 } from '../../shared/creator-contract';
 import type { ImageAsset } from '../../shared/types';
+import { MaterialPaperLayers } from './MaterialPaperLayers';
 
 const TONE_LABELS: Record<NotePaperTone, string> = {
   rose: '樱粉', amber: '奶油黄', mint: '薄荷绿', blue: '雾蓝', lilac: '浅紫'
@@ -101,10 +102,7 @@ export function CanvasMaterialFace({ note, image, width, height, scale, contentZ
     <div className="canvas-paper-scene" data-paper-tone={tone} data-sheet-count={sheets}
       style={{ width, height, transform: `scale(${scale})` }}>
       <div className="canvas-paper-stack">
-        {Array.from({ length: sheets - 1 }, (_, i) => sheets - i - 1).map((depth) => (
-          <span key={depth} aria-hidden="true" className="canvas-paper-under"
-            style={{ '--paper-depth': depth } as CSSProperties} />
-        ))}
+        <MaterialPaperLayers sheets={sheets} />
         <div className="canvas-paper-front">
           <header className="canvas-paper-head">
             <div className="canvas-paper-palette" ref={paletteRef} onKeyDown={(event) => {

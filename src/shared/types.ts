@@ -444,6 +444,7 @@ export interface GaoChuangApi {
   syncWorkspaceGeometry: (snapshot: WorkspaceGeometrySnapshot) => void;
   setDockState: (state: DockState) => void;
   getCreatorPanelState: () => Promise<CreatorPanelStatePayload>;
+  refreshCreatorPlatformStatus: (platform: PlatformId) => Promise<boolean>;
   getCreatorComposerDraft: () => Promise<import('./creator-session').CreatorComposerDraft>;
   saveCreatorComposerDraft: (input: import('./creator-session').CreatorComposerDraft) => void;
   setCreatorPanelOpen: (open: boolean, source?: string) => void;

@@ -59,6 +59,81 @@
     0 4px 12px color-mix(in oklab, var(--gc-accent, var(--ct-focus, #2563eb)) 18%, transparent);
 }
 
+.ct-material-mini.is-paper-preview {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.ct-material-mini.is-paper-preview:hover:not(:disabled) {
+  box-shadow: none;
+}
+
+.ct-material-mini.is-paper-preview .canvas-paper-scene {
+  display: block;
+  position: absolute;
+  inset: 2px 3px 8px 1px;
+}
+
+.ct-material-mini.is-paper-preview .canvas-paper-stack {
+  display: block;
+}
+
+.ct-material-mini.is-paper-preview .canvas-paper-under,
+.ct-material-mini.is-paper-preview .canvas-paper-front {
+  border-radius: 10px;
+}
+
+.ct-material-mini.is-paper-preview .canvas-paper-under {
+  translate: calc(var(--paper-depth) * .65px) calc(var(--paper-depth) * 1.65px);
+}
+
+.ct-material-mini.is-paper-preview .canvas-paper-front {
+  gap: 5px;
+  padding: 8px 8px 6px;
+}
+
+.ct-material-mini.is-paper-preview:is(:hover, :focus-visible, .is-selected) .canvas-paper-stack {
+  rotate: 0deg;
+}
+
+.ct-material-mini.is-paper-preview.is-selected .canvas-paper-front {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 1px;
+}
+
+.ct-paper-preview-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding-right: 15px;
+  color: var(--paper-ink);
+  font-size: 10.5px;
+  font-weight: 720;
+  line-height: 1.2;
+}
+
+.ct-paper-preview-title svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.ct-paper-preview-title span,
+.ct-paper-preview-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.ct-paper-preview-excerpt {
+  font-size: 9px;
+  line-height: 1.4;
+  white-space: pre-line;
+}
+
 /* 选择角标 */
 .ct-material-mini-check {
   position: absolute;
@@ -272,7 +347,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ct-material-mini,
-  .ct-material-mini-check {
+  .ct-material-mini-check,
+  .ct-material-mini.is-paper-preview .canvas-paper-stack {
     transition: none;
   }
 
@@ -302,5 +378,9 @@
     border-color: Highlight;
     background: Highlight;
     color: HighlightText;
+  }
+
+  .ct-material-mini.is-paper-preview .canvas-paper-front {
+    border: 1px solid ButtonBorder;
   }
 }

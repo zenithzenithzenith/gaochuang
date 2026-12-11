@@ -1,5 +1,4 @@
-/* AI 创作：左栏摘要 + 底部展开输入器的 Apple HIG × Material 3 明暗毛玻璃样式。
- * 只使用 styles.css 中的 --gc-* 语义令牌，不写死明暗色值。 */
+/* AI 创作：左栏摘要和底部输入器 */
 
 /* ---------- 底部展开输入器：宿主挂载视图（CreatorPanelApp.creator-native-view） ---------- */
 
@@ -40,6 +39,7 @@
 }
 
 .ct-composer-dock.is-open .ct-composer-panel {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   max-height: 100%;
@@ -51,65 +51,15 @@
   -webkit-backdrop-filter: blur(22px) saturate(160%);
 }
 
-/* 顶栏：单行紧凑（图标 + 标题 + 上下文胶囊 + 关闭） */
-.ct-composer-dock.is-open .ct-composer-head {
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 10px 6px 14px;
-  border-bottom: 0;
-  background: transparent;
-}
-
-.ct-composer-dock.is-open .ct-composer-title-group {
-  gap: 8px;
-  min-width: 0;
-}
-
-.ct-composer-dock.is-open .ct-composer-title-group h2 {
-  font-size: 13.5px;
-  font-weight: 650;
-  white-space: nowrap;
-}
-
-.ct-composer-dock.is-open .ct-composer-pill-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
-  border: 1px solid var(--gc-accent-border);
-  border-radius: 9px;
-  background: var(--gc-accent-soft);
-  color: var(--gc-accent);
-}
-
-.ct-composer-dock.is-open .ct-composer-head-actions {
-  flex-wrap: nowrap;
-  justify-content: flex-end;
-  gap: 6px;
-  min-width: 0;
-}
-
-.ct-composer-dock.is-open .ct-composer-context {
-  padding: 3px 9px;
-  border: 1px solid var(--gc-card-border);
-  border-radius: 999px;
-  background: var(--gc-pill-bg);
-  color: var(--text-secondary);
-  font-size: 10.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 .ct-composer-dock .ct-composer-close {
+  position: absolute;
+  z-index: 1;
+  top: 5px;
+  right: 4px;
   display: inline-grid;
   place-items: center;
   width: 28px;
   height: 28px;
-  flex: 0 0 28px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 50%;
@@ -133,7 +83,7 @@
 .ct-composer-dock.is-open .ct-composer-scroll {
   flex: 1 1 auto;
   gap: 12px;
-  padding: 4px 14px 12px;
+  padding: 10px 14px 12px;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
@@ -153,6 +103,13 @@
   gap: 6px;
   padding: 0;
   border-bottom: 0;
+  color: var(--text-muted);
+}
+
+.ct-material-imports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .ct-composer-dock.is-open .ct-attachment-chip {
@@ -165,10 +122,11 @@
 }
 
 .ct-composer-dock.is-open .ct-attach-btn {
-  min-height: 24px;
-  padding: 2px 9px;
-  border: 1px dashed var(--gc-card-border-strong);
-  border-radius: 999px;
+  min-height: 26px;
+  padding: 2px 7px;
+  gap: 4px;
+  border: 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
   font-size: 11px;
@@ -179,6 +137,11 @@
 .ct-composer-dock.is-open .ct-attach-btn:hover:not(:disabled) {
   background: var(--gc-pill-bg-hover);
   color: var(--text-primary);
+}
+
+.ct-composer-dock.is-open .ct-attach-btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
 }
 
 /* 指令输入：凹陷的 well 容器，焦点时出现聚焦环 */
@@ -198,8 +161,8 @@
 }
 
 .ct-composer-dock.is-open .ct-ai-textarea {
-  min-height: 76px;
-  padding: 11px 13px;
+  min-height: 96px;
+  padding: 11px 34px 11px 13px;
   font-size: 14px;
   line-height: 1.6;
 }
@@ -214,119 +177,113 @@
   letter-spacing: 0.01em;
 }
 
-/* 平台胶囊 */
+/* 平台选择 */
 .ct-composer-dock.is-open .ct-platform-picker {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: start;
+  gap: 9px 3px;
+  padding: 3px 0 2px;
+}
+
+.ct-platform-empty {
+  grid-column: 1 / -1;
+}
+
+.ct-platform-tile {
+  display: grid;
+  justify-items: center;
   gap: 6px;
 }
 
-.ct-composer-dock.is-open .ct-platform-check {
-  gap: 6px;
-  padding: 4px 10px 4px 5px;
-  border: 1px solid var(--gc-card-border);
-  border-radius: 999px;
-  background: var(--gc-pill-bg);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 600;
+.ct-platform-logo-toggle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  transition: filter 150ms ease, box-shadow 150ms ease, transform 150ms ease;
 }
 
-.ct-composer-dock.is-open .ct-platform-check:hover:not(:has(input:disabled)) {
-  background: var(--gc-pill-bg-hover);
-  border-color: var(--gc-card-border-strong);
-  color: var(--text-primary);
+.ct-platform-logo-toggle .platform-brand-icon {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
 }
 
-.ct-composer-dock.is-open .ct-platform-check.is-checked {
-  border-color: var(--gc-accent-border);
-  background: var(--gc-accent-soft);
-  color: var(--text-primary);
+.ct-platform-logo-toggle:not([aria-pressed="true"], :hover, :focus-visible) {
+  filter: saturate(.72) brightness(.83);
 }
 
-.ct-composer-dock.is-open .ct-platform-check small {
-  color: var(--text-muted);
-  font-size: 10px;
-  font-weight: 500;
+.ct-platform-logo-toggle:hover { transform: translateY(-1px); }
+.ct-platform-logo-toggle:focus-visible { outline: 2px solid var(--gc-accent); outline-offset: 3px; }
+
+.ct-platform-logo-toggle[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--gc-accent), 0 3px 9px var(--gc-accent-soft);
 }
 
-.ct-composer-dock.is-open .ct-check-box {
-  width: 14px;
-  height: 14px;
-  flex-basis: 14px;
-  border-color: var(--gc-card-border-strong);
-  background: var(--gc-well-bg);
-}
-
-.ct-composer-dock.is-open .ct-platform-check.is-checked .ct-check-box {
-  border-color: var(--gc-accent);
+.ct-platform-mark {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--bg-surface);
+  border-radius: 50%;
   background: var(--gc-accent);
   color: var(--gc-accent-ink);
 }
 
-/* 关联素材预览卡片列表 */
+.ct-platform-logo-toggle.is-unopened .ct-platform-mark {
+  background: var(--bg-surface);
+  border-color: var(--gc-card-border-strong);
+  color: var(--text-secondary);
+}
+
+.ct-platform-status {
+  color: var(--text-secondary);
+  font-size: 9px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ct-platform-status[data-state="editor_ready"] { color: var(--status-ok-text); }
+
+.ct-platform-status-action {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ct-platform-status-action:hover { text-decoration: underline dotted; }
+.ct-platform-status-action[aria-disabled="true"] { cursor: progress; }
+
+/* 关联素材便签 */
 .ct-composer-dock.is-open .ct-material-picker {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 8px;
+  gap: 10px;
+  padding: 2px 2px 4px;
 }
 
-.ct-composer-dock.is-open .ct-material-pick {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 100%;
-  min-height: 24px;
-  padding: 3px 9px;
-  border: 1px solid var(--gc-card-border);
-  border-radius: 999px;
-  background: var(--gc-pill-bg);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+.ct-composer-dock.is-open .ct-material-mini-img {
+  object-fit: contain;
 }
 
-.ct-composer-dock.is-open .ct-material-pick:hover:not(:disabled) {
-  background: var(--gc-pill-bg-hover);
-  border-color: var(--gc-card-border-strong);
-  color: var(--text-primary);
-}
-
-.ct-composer-dock.is-open .ct-material-pick.is-checked {
-  border-color: var(--gc-accent-border);
-  background: var(--gc-accent-soft);
-  color: var(--text-primary);
-}
-
-/* 运行看板：醒目的独立卡片 */
-.ct-composer-dock.is-open .ct-composer-quick-select,
-.ct-composer-dock.is-open .ct-composer-run-summary-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.ct-composer-dock.is-open .ct-composer-copy-hint { margin: 0; }
-.ct-composer-dock.is-open .ct-composer-run-summary {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 3px 8px;
-  flex-wrap: wrap;
-  padding: 4px 12px;
-  color: var(--text-primary);
-  font-size: 11px;
-  border-top: 1px solid var(--ct-line);
-}
-.ct-composer-dock.is-open .ct-composer-run-summary-label { font-weight: 600; }
-.ct-composer-dock.is-open .ct-composer-blocked-reason { font-size: 10.5px; }
-.ct-composer-dock.is-open .ct-composer-foot { flex-wrap: wrap; }
-
+/* 运行看板 */
 .ct-composer-dock.is-open .ct-run-board {
   gap: 8px;
   padding: 10px 12px;
@@ -403,10 +360,16 @@
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 5px 10px;
+  flex-wrap: wrap;
   padding: 9px 14px 11px;
   border-top: 1px solid var(--gc-card-border);
   background: transparent;
+}
+
+.ct-composer-blocked-reason {
+  color: var(--text-secondary);
+  font-size: 10.5px;
 }
 
 .ct-composer-dock.is-open .ct-composer-hint {
@@ -438,8 +401,27 @@
 
 .ct-composer-dock.is-open .ct-composer-actions {
   width: auto;
-  gap: 8px;
+  margin-left: auto;
+  gap: clamp(4px, 1vw, 8px);
   justify-content: flex-end;
+}
+
+.ct-composer-result-action {
+  min-height: 30px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ct-composer-result-action:hover {
+  background: var(--gc-pill-bg-hover);
 }
 
 .ct-composer-dock.is-open .ct-composer-count {
@@ -447,6 +429,7 @@
 }
 
 .ct-composer-dock.is-open .ct-send-btn {
+  width: auto;
   min-height: 32px;
   padding: 0 14px;
   gap: 6px;
@@ -471,31 +454,28 @@
 }
 
 /* 紧凑（窄窗 / 高 DPI）：收紧内边距 */
-.ct-composer-dock.is-open.is-compact .ct-composer-head {
-  padding: 8px 8px 4px 12px;
-}
-
 .ct-composer-dock.is-open.is-compact .ct-composer-scroll {
   gap: 9px;
-  padding: 2px 12px 9px;
+  padding: 9px 12px 9px;
 }
 
 .ct-composer-dock.is-open.is-compact .ct-ai-textarea {
-  min-height: 58px;
-  padding: 8px 11px;
+  min-height: 80px;
+  padding: 8px 32px 8px 11px;
 }
 
 .ct-composer-dock.is-open.is-compact .ct-composer-foot {
   padding: 7px 12px 9px;
 }
 
-/* 窄宽下 production.css 的断点会把顶栏/底栏改为纵向，这里保持单行 */
-@media (max-width: 860px) {
-  .ct-composer-dock.is-open .ct-composer-head,
-  .ct-composer-dock.is-open .ct-composer-foot {
-    flex-direction: row;
-    align-items: center;
+@media (max-width: 620px) {
+  .ct-composer-dock.is-open .ct-platform-picker {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
+}
+
+@media (max-width: 470px) {
+  .ct-composer-dock.is-open .ct-composer-hint { display: none; }
 }
 
 .ct-sr-only {
@@ -683,8 +663,7 @@
   .ct-ai-state-dot.is-running,
   .ct-composer-dock.is-open .ct-ai-input-row,
   .ct-composer-dock.is-open .ct-send-btn,
-  .ct-composer-dock.is-open .ct-platform-check,
-  .ct-composer-dock.is-open .ct-material-pick {
+  .ct-platform-logo-toggle {
     animation: none;
     transition: none;
   }
@@ -700,15 +679,13 @@
   .ct-composer-dock.is-open .ct-composer-panel,
   .ct-composer-dock.is-open .ct-ai-input-row,
   .ct-composer-dock.is-open .ct-run-board,
-  .ct-composer-dock.is-open .ct-platform-check,
-  .ct-composer-dock.is-open .ct-material-pick {
+  .ct-platform-logo-toggle {
     border: 1px solid ButtonBorder;
     box-shadow: none;
     backdrop-filter: none;
   }
 
-  .ct-composer-dock.is-open .ct-platform-check.is-checked,
-  .ct-composer-dock.is-open .ct-material-pick.is-checked,
+  .ct-platform-logo-toggle[aria-pressed="true"],
   .ct-dock-ai .ct-ai-platform-card.is-checked {
     border-color: Highlight;
     outline: 1px solid Highlight;
@@ -724,4 +701,5 @@
     border-color: GrayText;
     color: GrayText;
   }
+
 }

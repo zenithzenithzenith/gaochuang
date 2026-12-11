@@ -1976,27 +1976,27 @@ function startDomVisibilityPolling(platform: PlatformId, runtime: PlatformRuntim
   }, 350);
 }
 
-async function refreshPlatformStatusOnce(platform: PlatformId): Promise<void> {
+async function refreshPlatformStatusOnce(platform: PlatformId): Promise<boolean> {
   const runtime = platforms.get(platform);
-  if (!runtime || runtime.view.webContents.isDestroyed()) return;
+  if (!runtime || runtime.view.webContents.isDestroyed()) return false;
   const wc = runtime.view.webContents;
+  const url = wc.getURL();
+  let status: Omit<PlatformPageStatus, 'zoomFactor'>;
   if (platform === 'xhs') {
     const snap = await snapshotXhsDom(wc);
-    runtime.lastStatus = {
+    status = {
       platform: 'xhs',
       url: snap.url,
       state: snap.state,
-      zoomFactor: wc.getZoomFactor(),
       bannerObserved: snap.bannerObserved,
       bannerText: snap.bannerText
     };
   } else if (platform === 'csdn') {
     const snap = await snapshotCsdnDom(wc);
-    runtime.lastStatus = {
+    status = {
       platform: 'csdn',
       url: snap.url,
-      state: snap.state,
-      zoomFactor: wc.getZoomFactor()
+      state: snap.state
     };
   } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili' || platform === 'wechat-channels') {
     const snap =
@@ -2007,25 +2007,30 @@ async function refreshPlatformStatusOnce(platform: PlatformId): Promise<void> {
           : platform === 'bilibili'
             ? await snapshotBilibiliDom(wc)
             : await snapshotWechatChannelsDom(wc);
-    runtime.lastStatus = {
+    status = {
       platform,
       url: snap.url,
       state: snap.state,
-      zoomFactor: wc.getZoomFactor(),
       draftSupported: snap.hasDraftButton,
       uploadState: snap.uploadState
     };
   } else if (platform === 'juejin' || platform === 'zhihu') {
     const snap = platform === 'juejin' ? await snapshotJuejinDom(wc) : await snapshotZhihuDom(wc);
-    runtime.lastStatus = {
+    status = {
       platform,
       url: snap.url,
       state: snap.state,
-      zoomFactor: wc.getZoomFactor(),
       draftSupported: true
     };
+  } else {
+    return false;
   }
+  if (platforms.get(platform) !== runtime || wc.isDestroyed() || wc.getURL() !== url) {
+    return false;
+  }
+  runtime.lastStatus = { ...status, zoomFactor: wc.getZoomFactor() };
   sendCardStatus(runtime.lastStatus);
+  return true;
 }
 
 function installCsdnEditorBackBridge(wc: Electron.WebContents): void {
@@ -2818,6 +2823,49 @@ function registerIpcHandlers(
   });
 
   ipcMain.handle('creator:get-state', () => buildCreatorPanelState(null));
+  ipcMain.handle('creator:refresh-platform-status', async (event, platform: unknown) => {
+    if (event.sender !== creatorPanelView?.webContents || !isPlatformId(platform) ||
+      !getOpenPlatformCards().some((card) => card.platform === platform)) return false;
+
+    let authorized: boolean;
+    switch (platform) {
+      case 'youtube': {
+        const status = await youtubeService.getAuthStatus();
+        broadcastToUiViews('youtube:auth-changed', status);
+        authorized = status.authorized;
+        break;
+      }
+      case 'wechat-mp': {
+        const status = await wechatBridge.getStatus();
+        broadcastToUiViews('wechat-mp:auth-changed', status);
+        authorized = status.authorized;
+        break;
+      }
+      case 'devto': {
+        const status = await devtoService.getStatus();
+        broadcastToUiViews('devto:auth-changed', status);
+        authorized = status.authorized;
+        break;
+      }
+      case 'tiktok': {
+        const status = await tiktokService.getStatus();
+        broadcastToUiViews('tiktok:auth-changed', status);
+        authorized = status.authorized;
+        break;
+      }
+      default:
+        return refreshPlatformStatusOnce(platform);
+    }
+
+    const state = authorized ? 'editor_ready' : 'login_required';
+    workspaceGeometry = {
+      ...workspaceGeometry,
+      cards: workspaceGeometry.cards.map((card) => card.platform === platform ? { ...card, pageState: state } : card)
+    };
+    broadcastCreatorRuntimeState();
+    broadcastCreatorPanelState();
+    return true;
+  });
   ipcMain.handle('creator:get-composer-draft', (event) =>
     event.sender === creatorPanelView?.webContents ? creatorSession.draft : null);
   ipcMain.on('creator:save-composer-draft', (event, input: CreatorComposerDraft) => {

@@ -1,3 +1,5 @@
+import { getNotePaperSheetCount } from '../../../shared/creator-contract';
+import { MaterialPaperLayers } from '../../components/MaterialPaperLayers';
 import { CreatorIcon } from '../Icon';
 import type { WorkbenchNote, WorkbenchNoteKind } from './types';
 import './material-preview-card.css';
@@ -6,6 +8,7 @@ export interface MaterialPreviewCardProps {
   note: WorkbenchNote;
   selected: boolean;
   onToggle: () => void;
+  appearance?: 'mini' | 'paper';
   className?: string;
 }
 
@@ -32,24 +35,40 @@ export const MaterialPreviewCard = ({
   note,
   selected,
   onToggle,
+  appearance = 'mini',
   className = ''
 }: MaterialPreviewCardProps) => {
   const host = note.kind === 'link' ? formatLinkHost(note.href) : null;
   const tooltip = host ? `${note.title} · ${host}` : note.title;
   const hasThumbnail = Boolean(note.thumbnail);
+  const isPaper = appearance === 'paper' && (note.kind === 'text' || note.kind === 'link');
+  const excerpt = note.content || note.href || '';
 
   return (
     <button
       type="button"
       className={`ct-material-mini tone-${note.tone} kind-${note.kind} ${
         selected ? 'is-selected' : ''
-      } ${hasThumbnail ? 'has-thumb' : ''} ${className}`.trim()}
+      } ${hasThumbnail ? 'has-thumb' : ''} ${isPaper ? 'is-paper-preview' : ''} ${className}`.trim()}
       aria-pressed={selected}
       aria-label={`${note.title}（${kindLabel(note.kind)}）${selected ? '，已关联' : ''}`}
       title={tooltip}
       onClick={onToggle}
     >
-      {note.kind === 'text' ? (
+      {isPaper ? (
+        <span className="canvas-paper-scene" data-paper-tone={note.paperTone ?? (note.kind === 'link' ? 'blue' : 'rose')} aria-hidden="true">
+          <span className="canvas-paper-stack">
+            <MaterialPaperLayers sheets={getNotePaperSheetCount(excerpt)} />
+            <span className="canvas-paper-front">
+              <span className="ct-paper-preview-title">
+                <CreatorIcon name={note.kind === 'link' ? 'link' : 'text'} size={11} />
+                <span>{note.title}</span>
+              </span>
+              {excerpt && <span className="ct-paper-preview-excerpt">{excerpt}</span>}
+            </span>
+          </span>
+        </span>
+      ) : note.kind === 'text' ? (
         <span className="ct-material-mini-notebook" aria-hidden="true">
           <span className="ct-material-mini-spine" />
           <span className="ct-material-mini-cover">

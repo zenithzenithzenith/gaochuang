@@ -109,6 +109,7 @@ const api: GaoChuangApi = {
     ipcRenderer.send('workspace:sync-geometry', snapshot),
   setDockState: (state: DockState) => ipcRenderer.send('dock:set-state', state),
   getCreatorPanelState: () => ipcRenderer.invoke('creator:get-state'),
+  refreshCreatorPlatformStatus: (platform) => ipcRenderer.invoke('creator:refresh-platform-status', platform),
   getCreatorComposerDraft: () => ipcRenderer.invoke('creator:get-composer-draft'),
   saveCreatorComposerDraft: (input) => ipcRenderer.send('creator:save-composer-draft', input),
   setCreatorPanelOpen: (open: boolean, source?: string) =>

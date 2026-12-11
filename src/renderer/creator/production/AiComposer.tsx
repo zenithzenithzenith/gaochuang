@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PLATFORM_DISPLAY_NAMES } from '../../../shared/creator-contract';
 import { summarizeComposerRun } from '../../../shared/composer-progress';
+import { PlatformBrandIcon } from '../../components/PlatformBrandIcon';
 import { CreatorIcon } from '../Icon';
 import { MaterialPreviewCard } from './MaterialPreviewCard';
 import type {
@@ -49,6 +50,45 @@ function attachmentIcon(kind: ComposerAttachment['kind']) {
   return 'attach' as const;
 }
 
+type PlatformStatusProps = Pick<WorkspacePlatformCard, 'platform' | 'displayName' | 'pageState' | 'collapsed'> & {
+  id: string;
+  onRefresh: NonNullable<CreatorComposerProps['onRefreshPlatformStatus']>;
+};
+
+function PlatformStatus({ platform, displayName, pageState, collapsed, id, onRefresh }: PlatformStatusProps) {
+  const [check, setCheck] = useState<'idle' | 'checking' | 'failed'>('idle');
+  const refresh = async () => {
+    if (check === 'checking') return;
+    setCheck('checking');
+    try {
+      setCheck(await onRefresh(platform) ? 'idle' : 'failed');
+    } catch {
+      setCheck('failed');
+    }
+  };
+  const text = check === 'checking' ? '检测中…' : check === 'failed' ? '检测失败' : PAGE_STATE_LABEL[pageState];
+
+  return (
+    <button
+      type="button"
+      className="ct-platform-status ct-platform-status-action"
+      data-state={check === 'idle' ? pageState : undefined}
+      aria-label={`重新检测${displayName}状态`}
+      aria-describedby={id}
+      aria-disabled={check === 'checking'}
+      title={`双击重新检测${displayName}状态`}
+      onDoubleClick={() => { void refresh(); }}
+      onClick={(event) => {
+        if (event.detail === 0) void refresh();
+      }}
+    >
+      <span id={id} aria-live="polite">
+        {text}{collapsed && <span className="ct-sr-only">，已折叠</span>}
+      </span>
+    </button>
+  );
+}
+
 export const CreatorComposer = ({
   open,
   compact = false,
@@ -62,12 +102,11 @@ export const CreatorComposer = ({
   activeRun,
   submitting = false,
   readOnly = false,
-  onSelectAllPlatforms,
-  onClearPlatforms,
   onReviewDraft,
   onToggleOpen,
   onChangeInstruction,
   onTogglePlatform,
+  onRefreshPlatformStatus,
   onOpenPlatformCard,
   onToggleMaterial,
   onAddAttachment,
@@ -92,6 +131,12 @@ export const CreatorComposer = ({
   );
   const summary = summarizeComposerRun(activeRun);
   const hasRunning = (summary?.running ?? 0) > 0;
+  const platformForReview = summary?.platformForReview;
+  const runStatus = summary && (hasRunning ? summary.label : [
+    summary.review > 0 && `${summary.review} 份待确认`,
+    summary.unchanged > 0 && `${summary.unchanged} 项未改动`,
+    summary.unfinished > 0 && `${summary.unfinished} 项未完成`
+  ].filter(Boolean).join(' · '));
   const blockedReason = readOnly ? '当前项目为只读' : submitting ? '正在提交…' :
     hasRunning ? '当前任务完成或取消后，可再次创作' :
     selectedPlatforms.length === 0 ? '请先选择目标平台' :
@@ -135,7 +180,7 @@ export const CreatorComposer = ({
         className="ct-composer-panel"
         role="dialog"
         aria-modal="false"
-        aria-labelledby="creator-production-composer-title"
+        aria-label="AI 创作"
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return;
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -143,63 +188,18 @@ export const CreatorComposer = ({
           onClose('escape');
         }}
       >
-        <header className="ct-composer-head">
-          <div className="ct-composer-title-group">
-            <span className="ct-composer-pill-icon" aria-hidden="true">
-              <CreatorIcon name="sparkle" size={16} />
-            </span>
-            <h2 id="creator-production-composer-title">AI 创作</h2>
-          </div>
-          <div className="ct-composer-head-actions">
-            <span className="ct-composer-context">
-              {selectedPlatforms.length}/{openPlatforms.length} 平台 · {selectedMaterialIds.length} 素材
-            </span>
-            <button
-              type="button"
-              className="ct-composer-close"
-              aria-label="收起 AI 创作输入器"
-              title="收起（Esc）"
-              onClick={() => onClose('close-button')}
-            >
-              <CreatorIcon name="close" size={13} />
-            </button>
-          </div>
-        </header>
+        <button
+          type="button"
+          className="ct-composer-close"
+          aria-label="收起 AI 创作输入器"
+          title="收起（Esc）"
+          onClick={() => onClose('close-button')}
+        >
+          <CreatorIcon name="close" size={13} />
+        </button>
 
         <div className="ct-composer-body">
           <div className="ct-composer-scroll">
-            <div className="ct-attachment-row">
-              <span className="ct-composer-label">
-                <CreatorIcon name="attach" size={14} />
-                附件
-              </span>
-              {attachments.length === 0 && <span className="ct-inline-muted">尚未添加附件</span>}
-              {attachments.map((attachment) => (
-                <span key={attachment.id} className="ct-attachment-chip">
-                  <CreatorIcon name={attachmentIcon(attachment.kind)} size={13} />
-                  <span>{attachment.name}</span>
-                  {attachment.meta && <span className="ct-attachment-meta">{attachment.meta}</span>}
-                  <button
-                    type="button"
-                    aria-label={`移除附件 ${attachment.name}`}
-                    onClick={() => onRemoveAttachment(attachment.id)}
-                  >
-                    <CreatorIcon name="close" size={11} />
-                  </button>
-                </span>
-              ))}
-              <button type="button" className="ct-attach-btn" onClick={onAddAttachment}>
-                <CreatorIcon name="plus" size={13} />
-                添加附件
-              </button>
-              {onImportVideo && (
-                <button type="button" className="ct-attach-btn" onClick={onImportVideo}>
-                  <CreatorIcon name="video" size={13} />
-                  导入视频
-                </button>
-              )}
-            </div>
-
             <div className="ct-ai-input-row">
               <textarea
                 ref={textareaRef}
@@ -218,68 +218,81 @@ export const CreatorComposer = ({
               />
             </div>
 
-            <div className="ct-composer-section">
-              <div className="ct-composer-section-head">
-                <span className="ct-composer-label">生成到</span>
-                {(onSelectAllPlatforms || onClearPlatforms) && (
-                  <div className="ct-composer-quick-select">
-                    {onSelectAllPlatforms && <button type="button" className="ct-text-btn"
-                      disabled={openPlatforms.length === 0 || selectedPlatforms.length === openPlatforms.length}
-                      onClick={onSelectAllPlatforms}>全选已打开</button>}
-                    {onClearPlatforms && <button type="button" className="ct-text-btn"
-                      disabled={selectedPlatforms.length === 0}
-                      onClick={onClearPlatforms}>清空选择</button>}
-                  </div>
-                )}
-              </div>
-              {selectedPlatforms.length > 1 && <p className="ct-inline-muted ct-composer-copy-hint">
-                只生成一篇，再复制到 {selectedPlatforms.length} 份本地草稿。不会自动发布。
-              </p>}
-              <div className="ct-platform-picker" role="group" aria-label="选择生成平台">
-                {openPlatforms.length === 0 && (
-                  <span className="ct-inline-muted">工作区没有打开的平台。</span>
-                )}
-                {openPlatforms.map((platform) => {
-                  const checked = selectedPlatformIds.includes(platform.platform);
-                  return (
-                    <label
-                      key={platform.platform}
-                      className={`ct-platform-check ${checked ? 'is-checked' : ''}`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => onTogglePlatform(platform.platform)}
-                      />
-                      <span className="ct-check-box" aria-hidden="true">
-                        <CreatorIcon name="check" size={11} />
-                      </span>
-                      <span className={`ct-dot platform-${platform.platform}`} />
-                      <span>{platform.displayName}</span>
-                      <small>{PAGE_STATE_LABEL[platform.pageState]}</small>
-                      {platform.collapsed && <span className="ct-soft-pill">已折叠</span>}
-                    </label>
-                  );
-                })}
-                {onOpenPlatformCard &&
-                  unopenedVideoPlatforms.map((platformId) => (
+            <div className="ct-platform-picker" role="group" aria-label="选择生成平台">
+              {openPlatforms.length === 0 && (!onOpenPlatformCard || unopenedVideoPlatforms.length === 0) && (
+                <span className="ct-inline-muted ct-platform-empty">工作区没有打开的平台。</span>
+              )}
+              {openPlatforms.map(({ platform, displayName, pageState, collapsed }) => {
+                const checked = selectedPlatformIds.includes(platform);
+                const status = PAGE_STATE_LABEL[pageState];
+                const statusId = `ct-composer-platform-status-${platform}`;
+                return (
+                  <div className="ct-platform-tile" key={platform}>
                     <button
-                      key={`open-${platformId}`}
                       type="button"
-                      className="ct-platform-check ct-platform-quick-open"
-                      title={`在工作区打开 ${PLATFORM_DISPLAY_NAMES[platformId]} 卡片并加入本次生成`}
-                      onClick={() => onOpenPlatformCard(platformId)}
+                      className="ct-platform-logo-toggle"
+                      aria-label={displayName}
+                      aria-describedby={statusId}
+                      aria-pressed={checked}
+                      title={`${displayName} · ${status}${collapsed ? ' · 已折叠' : ''}`}
+                      onClick={() => onTogglePlatform(platform)}
                     >
-                      <span className={`ct-dot platform-${platformId}`} />
-                      <span>+ {PLATFORM_DISPLAY_NAMES[platformId]}</span>
+                      <PlatformBrandIcon platform={platform} />
+                      {checked && <span className="ct-platform-mark" aria-hidden="true">
+                        <CreatorIcon name="check" size={10} />
+                      </span>}
                     </button>
-                  ))}
-              </div>
+                    {onRefreshPlatformStatus ? (
+                      <PlatformStatus
+                        id={statusId}
+                        platform={platform}
+                        displayName={displayName}
+                        pageState={pageState}
+                        collapsed={collapsed}
+                        onRefresh={onRefreshPlatformStatus}
+                      />
+                    ) : (
+                      <small className="ct-platform-status" data-state={pageState} id={statusId}>
+                        {status}{collapsed && <span className="ct-sr-only">，已折叠</span>}
+                      </small>
+                    )}
+                  </div>
+                );
+              })}
+              {onOpenPlatformCard && unopenedVideoPlatforms.map((platform) => (
+                <div className="ct-platform-tile" key={platform}>
+                  <button
+                    type="button"
+                    className="ct-platform-logo-toggle is-unopened"
+                    aria-label={`打开 ${PLATFORM_DISPLAY_NAMES[platform]} 并加入创作`}
+                    title={`打开 ${PLATFORM_DISPLAY_NAMES[platform]} 并加入创作`}
+                    onClick={() => onOpenPlatformCard(platform)}
+                  >
+                    <PlatformBrandIcon platform={platform} />
+                    <span className="ct-platform-mark" aria-hidden="true">
+                      <CreatorIcon name="plus" size={10} />
+                    </span>
+                  </button>
+                  <small className="ct-platform-status">未打开</small>
+                </div>
+              ))}
             </div>
 
             <div className="ct-composer-section">
               <div className="ct-composer-section-head">
                 <span className="ct-composer-label">关联素材</span>
+                <div className="ct-material-imports">
+                  <button type="button" className="ct-attach-btn" disabled={readOnly} onClick={onAddAttachment}>
+                    <CreatorIcon name="attach" size={13} />
+                    添加附件
+                  </button>
+                  {onImportVideo && (
+                    <button type="button" className="ct-attach-btn" disabled={readOnly} onClick={onImportVideo}>
+                      <CreatorIcon name="video" size={13} />
+                      导入视频
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="ct-material-picker" role="group" aria-label="选择关联素材">
                 {availableNotes.length === 0 && (
@@ -289,11 +302,31 @@ export const CreatorComposer = ({
                   <MaterialPreviewCard
                     key={note.id}
                     note={note}
+                    appearance="paper"
                     selected={selectedMaterialIds.includes(note.id)}
                     onToggle={() => onToggleMaterial(note.id)}
                   />
                 ))}
               </div>
+              {attachments.length > 0 && (
+                <div className="ct-attachment-row" role="group" aria-label="已关联附件">
+                  <CreatorIcon name="attach" size={13} />
+                  {attachments.map((attachment) => (
+                    <span key={attachment.id} className="ct-attachment-chip">
+                      <CreatorIcon name={attachmentIcon(attachment.kind)} size={13} />
+                      <span>{attachment.name}</span>
+                      {attachment.meta && <span className="ct-attachment-meta">{attachment.meta}</span>}
+                      <button
+                        type="button"
+                        aria-label={`移除附件 ${attachment.name}`}
+                        onClick={() => onRemoveAttachment(attachment.id)}
+                      >
+                        <CreatorIcon name="close" size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             {activeRun && runningResults.length > 0 && (
@@ -366,32 +399,33 @@ export const CreatorComposer = ({
             )}
           </div>
 
-          {summary && (
-            <div className="ct-composer-run-summary">
-              <span role="status" className="ct-composer-run-summary-label">{summary.label}</span>
-              <div className="ct-composer-run-summary-actions">
-                {hasRunning && <button type="button" className="ct-text-btn" onClick={() => onCancelRun()}>取消任务</button>}
-                {!hasRunning && summary.platformForReview && onReviewDraft && (
-                  <button type="button" className="ct-text-btn"
-                    onClick={() => onReviewDraft(summary.platformForReview!)}>审阅草稿</button>
-                )}
-                <button type="button" className="ct-text-btn" onClick={() => {
-                  detailsRef.current?.scrollIntoView({ block: 'nearest' });
-                  detailsRef.current?.focus({ preventScroll: true });
-                }}>创作详情</button>
-              </div>
-            </div>
-          )}
           <footer className="ct-composer-foot">
-            {blockedReason
-              ? <span className="ct-inline-muted ct-composer-blocked-reason" id="ct-composer-blocked-reason">{blockedReason}</span>
-              : <span className="ct-composer-hint" aria-hidden="true">
-                  <kbd className="ct-kbd">↵</kbd> 发送 · <kbd className="ct-kbd">⇧</kbd><kbd className="ct-kbd">↵</kbd> 换行
-                </span>}
+            <span role="status" className={runStatus ? 'ct-composer-blocked-reason' : 'ct-sr-only'}>{runStatus}</span>
+            {blockedReason && (
+              <span className={runStatus ? 'ct-sr-only' : 'ct-composer-blocked-reason'} id="ct-composer-blocked-reason">
+                {blockedReason}
+              </span>
+            )}
+            {!blockedReason && !runStatus && (
+              <span className="ct-composer-hint" aria-hidden="true">
+                <kbd className="ct-kbd">↵</kbd> 发送 · <kbd className="ct-kbd">⇧</kbd><kbd className="ct-kbd">↵</kbd> 换行
+              </span>
+            )}
             <span className="ct-sr-only">
               Enter 发送，Shift 加 Enter 换行；中文输入法组合期间不触发提交
             </span>
             <div className="ct-composer-actions">
+              {hasRunning && <button type="button" className="ct-text-btn" onClick={() => onCancelRun()}>取消任务</button>}
+              {!hasRunning && platformForReview && onReviewDraft && (
+                <button type="button" className="ct-composer-result-action"
+                  onClick={() => onReviewDraft(platformForReview)}>审阅草稿</button>
+              )}
+              {runningResults.length > 0 && (
+                <button type="button" className="ct-composer-result-action" onClick={() => {
+                  detailsRef.current?.scrollIntoView({ block: 'nearest' });
+                  detailsRef.current?.focus({ preventScroll: true });
+                }}>创作详情</button>
+              )}
               <span className="ct-composer-count">
                 {instruction.trim().length} 字 · {selectedPlatforms.length} 平台
               </span>

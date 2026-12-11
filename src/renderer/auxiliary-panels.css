@@ -91,18 +91,18 @@ html .creator-root.creator-native-dock[data-section="models"] .ct-model-radio in
 
 html[data-theme] .creator-native-view .ct-composer-dock.is-open
 :is(
-  .ct-composer-head, .ct-composer-foot, .ct-composer-pill-icon, .ct-composer-context, .ct-composer-close,
+  .ct-composer-foot, .ct-composer-close,
   .ct-ai-input-row, .ct-ai-textarea, .ct-attach-btn, .ct-attachment-chip,
-  .ct-platform-check, .ct-check-box, .ct-material-pick, .ct-composer-section, .ct-platform-quick-open,
+  .ct-composer-section,
   .ct-run-board, .ct-run-board-row, .ct-send-btn, .ct-btn, .ct-soft-pill, .ct-kbd, .ct-status-pill
 ) {
   border: 0;
   box-shadow: none;
 }
-html[data-theme] .creator-native-view .ct-composer-dock.is-open :is(.ct-composer-head, .ct-composer-foot, .ct-composer-section) {
+html[data-theme] .creator-native-view .ct-composer-dock.is-open :is(.ct-composer-foot, .ct-composer-section) {
   background: transparent;
 }
-html[data-theme] .creator-native-view .ct-composer-dock.is-open :is(.ct-ai-input-row, .ct-run-board, .ct-platform-check, .ct-material-pick, .ct-attachment-chip, .ct-check-box) {
+html[data-theme] .creator-native-view .ct-composer-dock.is-open :is(.ct-ai-input-row, .ct-run-board, .ct-attachment-chip) {
   background: var(--panel-neutral-well);
 }
 html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-ai-input-row {
@@ -118,21 +118,9 @@ html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-ai-input-row
 html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-ai-input-row:has(.ct-ai-textarea:focus-visible) {
   box-shadow: inset 0 -2px var(--gc-accent);
 }
-html[data-theme] .creator-native-view .ct-composer-dock.is-open :is(.ct-platform-check.is-checked, .ct-material-pick.is-checked) {
-  background: var(--gc-accent-soft);
-}
-html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-platform-check.is-checked .ct-check-box {
-  background: var(--gc-accent);
-}
-html[data-theme] .creator-native-view .ct-composer-dock.is-open :is(button, input, select, .ct-platform-check, .ct-material-pick):focus-visible,
-html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-platform-check:has(input:focus-visible) {
+html[data-theme] .creator-native-view .ct-composer-dock.is-open :is(button, input, select):focus-visible {
   outline: 2px solid var(--gc-focus-ring);
   outline-offset: 1px;
-}
-html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-composer-title-group h2 {
-  font-size: 16px;
-  font-weight: 680;
-  letter-spacing: -.025em;
 }
 /* Annotated panels: no wall of platform chips, and no shrinking review labels. */
 .ct-material-target-field {
@@ -275,7 +263,7 @@ html .creator-native-dock[data-section="review"] .ct-review .dock-platform-strip
 @media (forced-colors: active) {
   html .creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"])
   :is(.ct-btn, .ct-input, .ct-textarea, .ct-review-seg, .ct-model-row, .ct-material-card),
-  html[data-theme] .creator-native-view .ct-composer-dock.is-open :is(.ct-platform-check, .ct-ai-input-row, .ct-material-pick, .ct-send-btn) {
+  html[data-theme] .creator-native-view .ct-composer-dock.is-open :is(.ct-ai-input-row, .ct-send-btn) {
     border: 1px solid ButtonText;
   }
 }

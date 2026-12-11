@@ -190,11 +190,6 @@ export const CreatorPanelApp: React.FC = () => {
     );
   }, []);
 
-  const replacePlatformSelection = useCallback((selection: PlatformId[]) => {
-    userTouchedPlatformSelectionRef.current = true;
-    setSelectedPlatforms(selection);
-  }, []);
-
   const handleSubmitRun = useCallback(async () => {
     if (readOnlyFutureVersion || submitLock.current || (summarizeComposerRun(activeRunRef.current)?.running ?? 0) > 0) return;
     if (selectedPlatforms.length === 0) {
@@ -309,12 +304,11 @@ export const CreatorPanelApp: React.FC = () => {
         activeRun={activeRun}
         submitting={submitting}
         readOnly={readOnlyFutureVersion}
-        onSelectAllPlatforms={() => replacePlatformSelection(panelState.openPlatforms.map((card) => card.platform))}
-        onClearPlatforms={() => replacePlatformSelection([])}
         onReviewDraft={(platformId) => window.gaoChuangApi.openDockForPlatformReview(platformId)}
         onToggleOpen={(open) => window.gaoChuangApi.setCreatorPanelOpen(open, 'pill-click')}
         onChangeInstruction={setPromptText}
         onTogglePlatform={handleTogglePlatform}
+        onRefreshPlatformStatus={window.gaoChuangApi.refreshCreatorPlatformStatus}
         onOpenPlatformCard={(platform) => { void handleOpenPlatformCard(platform); }}
         onToggleMaterial={handleToggleMaterial}
         onAddAttachment={() => { if (!readOnlyFutureVersion) void importAttachments(); }}
