@@ -24,6 +24,7 @@ interface FloatingToolDockProps {
   activeTool: ToolId;
   onChangeDockState: (state: DockState) => void;
   onSelectTool: (tool: ToolId) => void;
+  editorHeader?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -102,6 +103,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   activeTool,
   onChangeDockState,
   onSelectTool,
+  editorHeader,
   children
 }) => {
   const surfaceRef = useRef<HTMLElement | null>(null);
@@ -306,6 +308,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
       {/* Single continuous liquid glass vessel: inflates seamlessly hidden -> pill -> expanded and deflates back */}
       <div
         className={`dock-vessel is-${visualState} morph-${morphKind}`}
+        data-tool={activeTool}
         style={vesselStyle}
         onMouseEnter={handlePointerEnter}
         onMouseLeave={handlePointerLeave}
@@ -345,22 +348,8 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
             style={{ width: DOCK_EXPANDED_WIDTH, height: expandedH }}
             aria-hidden={!panelRevealed}
           >
-            <header className="dock-panel-header">
-              <nav className="dock-quick-switcher" aria-label="切换创作模块">
-                {DOCK_TOOLS.map((tool) => (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    className={`dock-mini-btn ${tool.isAi ? 'is-ai' : ''} ${activeTool === tool.id ? 'is-active' : ''}`}
-                    title={tool.label}
-                    aria-label={tool.label}
-                    aria-pressed={activeTool === tool.id}
-                    onClick={() => handleToolClick(tool.id)}
-                  >
-                    {renderToolIcon(tool.id)}
-                  </button>
-                ))}
-              </nav>
+            <header className={`dock-panel-header${activeTool === 'note' && editorHeader ? ' is-platform-header' : ''}`}>
+              {activeTool === 'note' ? editorHeader : null}
               <button
                 type="button"
                 className="dock-collapse-btn"

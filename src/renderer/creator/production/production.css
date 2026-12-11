@@ -301,6 +301,18 @@
   margin-left: auto;
 }
 
+.creator-root .ct-dock-notice.ct-fill-warning {
+  color: var(--status-warn-text, var(--text-main));
+  background: var(--status-warn-bg, rgba(222, 154, 70, .16));
+}
+.creator-root .ct-dock-notice.ct-fill-warning svg {
+  color: inherit;
+}
+.creator-root .ct-fill-warning-text {
+  color: var(--status-warn-text, var(--text-main));
+  white-space: normal;
+}
+
 .ct-run-source,
 .ct-run-page {
   min-width: 0;

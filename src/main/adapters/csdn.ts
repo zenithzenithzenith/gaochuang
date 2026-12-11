@@ -64,11 +64,8 @@ function normalizeMarkdownForCompare(text: string): string {
 function isDefaultCsdnTemplate(text: string): boolean {
   const t = normalizeText(text);
   if (!t) return true;
-  return (
-    t.includes('欢迎使用Markdown编辑器') ||
-    t.includes('你好！ 这是你第一次使用 Markdown编辑器') ||
-    t.length <= 12
-  );
+  // Do not mistake a short hand-written draft or a later paragraph quoting the welcome text for a blank editor.
+  return /^(?:#{1,6}\s*)?(?:欢迎使用\s*Markdown\s*编辑器|你好！\s*这是你第一次使用\s*Markdown\s*编辑器)[！!。]?$/i.test(t);
 }
 
 export async function snapshotCsdnDom(wc: WebContents): Promise<CsdnDomSnapshot> {
@@ -209,6 +206,13 @@ export async function fillCsdnDraft(
   }
 
   if (!snap.hasMdEditor || !snap.url.includes('editor.csdn.net/md')) {
+    if ((snap.titleValue.trim() && snap.titleValue.trim() !== title) ||
+        (normalizeText(snap.mdText) && !isDefaultCsdnTemplate(snap.mdText))) {
+      return {
+        ok: false, platform: 'csdn', status: 'existing_content',
+        message: '右侧 CSDN 页面有未确认的内容，未跳转或覆盖。请先保存或打开空白编辑页。'
+      };
+    }
     await wc.loadURL(CSDN_EDITOR_URL);
     const deadline = Date.now() + 14000;
     while (Date.now() < deadline) {
@@ -239,12 +243,10 @@ export async function fillCsdnDraft(
   // Existing-content safety guard (allows clearing CSDN's built-in welcome guide)
   const existingMd = normalizeText(snap.mdText);
   const existingTitle = snap.titleValue.trim();
-  if (
-    !isDefaultCsdnTemplate(existingMd) &&
-    existingMd !== body &&
-    !existingMd.includes(body.slice(0, Math.min(50, body.length))) &&
-    existingTitle !== title
-  ) {
+  const sameBody = normalizeMarkdownForCompare(existingMd) === normalizeMarkdownForCompare(body);
+  const differentTitle = !!existingTitle && existingTitle !== title;
+  const differentBody = !!existingMd && !sameBody && (Boolean(existingTitle) || !isDefaultCsdnTemplate(existingMd));
+  if (differentTitle || differentBody) {
     return {
       ok: false,
       platform: 'csdn',
@@ -289,16 +291,9 @@ export async function fillCsdnDraft(
   await cdpPressShortcut(wc, 'Backspace', 'Backspace', 8, 0);
   await pause(150);
 
-  // Insert body cleanly line by line so CSDN's CodeMirror/cledit preserves newlines
-  const lines = body.split('\n');
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].length > 0) {
-      await cdpInsertText(wc, lines[i]);
-    }
-    if (i < lines.length - 1) {
-      await cdpPressShortcut(wc, 'Enter', 'Enter', 13, 0);
-    }
-  }
+  // Insert the complete Markdown in a single text event. Raw synthetic Enter
+  // is not guaranteed to create paragraph breaks in Chromium contenteditable.
+  await cdpInsertText(wc, body);
   await pause(350);
 
   // Step 3: Upload bound local images through CSDN image dialog -> <input type="file">
@@ -382,8 +377,8 @@ export async function fillCsdnDraft(
   // Final readback
   const after = await snapshotCsdnDom(wc);
   const titleVerified = after.titleValue.trim() === title;
-  const firstLine = lines.find((l) => l.trim().length > 4) || body.slice(0, 20);
-  const bodyVerified = normalizeText(after.mdText).includes(firstLine.trim().slice(0, 30));
+  const expectedBody = normalizeMarkdownForCompare(body);
+  const bodyVerified = expectedBody.length > 0 && normalizeMarkdownForCompare(after.mdText) === expectedBody;
   const allImagesUploaded = failedImages.length === 0;
 
   return {

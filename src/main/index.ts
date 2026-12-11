@@ -60,6 +60,7 @@ import type {
   WechatMpAuthStatusView,
   WechatMpConfigInput,
   WechatMpSaveDraftRequest,
+  WorkspaceLayoutState,
   WorkspacePlatformCard,
   YouTubeOAuthConfigInput
 } from '../shared/types';
@@ -74,6 +75,7 @@ import {
   isVideoPlatformId,
   JUEJIN_EDITOR_URL,
   KNOWN_PLATFORM_IDS,
+  isNotePaperTone,
   normalizeMaterialNoteKind,
   OFFICIAL_CREATOR_URLS,
   PLATFORM_CARD_MODE,
@@ -87,9 +89,16 @@ import {
   applyNoteCanvasUpdates,
   applyNotePlatformBind,
   applyNotePlatformUnbind,
+  applyWorkspaceLayoutUpdate,
   deleteMaterialNote,
   upsertMaterialNote
 } from '../shared/project-migration';
+import {
+  clampNoteToBoard,
+  computeWorkflowBoardBounds,
+  isWorkspaceFoldCorner,
+  MIN_CAMERA_ZOOM
+} from '../shared/workspace-layout';
 import {
   computeCreatorPanelGeometry,
   resolveNoteDropTarget,
@@ -105,7 +114,11 @@ import {
   type ResolvedDropTarget,
   type WorkspaceGeometrySnapshot
 } from '../shared/creator-prototype';
+import { CreatorSessionStore } from './creator-session-store';
+import { resolveXhsDeliveryDraft } from '../shared/xhs-image-bindings';
+import type { CreatorComposerDraft } from '../shared/creator-session';
 import { createModelHost, type ModelHost } from './services/model-host';
+import { createWindowsModelCipher } from './services/windows-model-cipher';
 import { createSafeStorageCipher } from './services/model-store';
 import { readPublicLink } from './services/link-reader';
 import {
@@ -271,6 +284,7 @@ fs.mkdirSync(options.userDataDir, { recursive: true });
 fs.mkdirSync(options.workspaceStoreDir, { recursive: true });
 fs.mkdirSync(options.recordingsDir, { recursive: true });
 app.setPath('userData', options.userDataDir);
+const ownsWorkspaceInstance = app.requestSingleInstanceLock();
 
 type WebViewPlatformId =
   | 'xhs'
@@ -361,30 +375,181 @@ function saveProjectPreservingWechatReceipt(
   }
 }
 
-function loadThemePref(): ThemeMode {
-  try {
-    if (fs.existsSync(UI_PREFS_PATH)) {
-      const raw = JSON.parse(fs.readFileSync(UI_PREFS_PATH, 'utf8')) as { theme?: unknown };
-      if (raw?.theme === 'dark' || raw?.theme === 'light') {
-        return raw.theme;
-      }
-    }
-  } catch {
-    // Ignore malformed ui-prefs.json and fallback to light
-  }
-  return 'light';
+interface SavedWindowBounds {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  maximized?: boolean;
 }
 
-function saveThemePref(theme: ThemeMode): void {
+interface UiPrefsData {
+  theme: ThemeMode;
+  windowBounds?: SavedWindowBounds;
+}
+
+function sanitizeSavedWindowBounds(raw: unknown): SavedWindowBounds | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const width = typeof rec.width === 'number' && Number.isFinite(rec.width) ? Math.round(rec.width) : 0;
+  const height = typeof rec.height === 'number' && Number.isFinite(rec.height) ? Math.round(rec.height) : 0;
+  if (width < 720 || height < 540) return undefined;
+  const x = typeof rec.x === 'number' && Number.isFinite(rec.x) ? Math.round(rec.x) : undefined;
+  const y = typeof rec.y === 'number' && Number.isFinite(rec.y) ? Math.round(rec.y) : undefined;
+  const maximized = rec.maximized === true;
+  return {
+    ...(x !== undefined ? { x } : {}),
+    ...(y !== undefined ? { y } : {}),
+    width,
+    height,
+    ...(maximized ? { maximized: true } : {})
+  };
+}
+
+function loadUiPrefs(): UiPrefsData {
+  try {
+    if (fs.existsSync(UI_PREFS_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(UI_PREFS_PATH, 'utf8')) as {
+        theme?: unknown;
+        windowBounds?: unknown;
+      };
+      const theme: ThemeMode = raw?.theme === 'dark' || raw?.theme === 'light' ? raw.theme : 'light';
+      const windowBounds = sanitizeSavedWindowBounds(raw?.windowBounds);
+      return {
+        theme,
+        ...(windowBounds ? { windowBounds } : {})
+      };
+    }
+  } catch {
+    // Ignore malformed ui-prefs.json and fallback to defaults
+  }
+  return { theme: 'light' };
+}
+
+const initialUiPrefs = loadUiPrefs();
+let currentTheme: ThemeMode = initialUiPrefs.theme;
+let savedWindowBounds: SavedWindowBounds | undefined = initialUiPrefs.windowBounds;
+let windowBoundsSaveTimer: NodeJS.Timeout | null = null;
+let pendingWorkspaceLayout: WorkspaceLayoutState | null = null;
+let pendingWorkspaceLayoutTimer: NodeJS.Timeout | null = null;
+const pendingCanvasNoteUpdates = new Map<string, NoteCanvasPosition>();
+let pendingCanvasNotesTimer: NodeJS.Timeout | null = null;
+
+function saveUiPrefsNow(): void {
   try {
     fs.mkdirSync(options.workspaceStoreDir, { recursive: true });
-    fs.writeFileSync(UI_PREFS_PATH, JSON.stringify({ theme }, null, 2), 'utf8');
+    const payload: UiPrefsData = {
+      theme: currentTheme,
+      ...(savedWindowBounds ? { windowBounds: savedWindowBounds } : {})
+    };
+    fs.writeFileSync(UI_PREFS_PATH, JSON.stringify(payload, null, 2), 'utf8');
   } catch {
     // Never crash on preference write failure
   }
 }
 
-let currentTheme: ThemeMode = loadThemePref();
+function saveThemePref(theme: ThemeMode): void {
+  currentTheme = theme;
+  saveUiPrefsNow();
+}
+
+function captureWindowBounds(win: BaseWindow): void {
+  if (win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
+  const maximized = win.isMaximized();
+  if (!maximized) {
+    const b = win.getBounds();
+    if (b.width >= 720 && b.height >= 540) {
+      savedWindowBounds = {
+        x: Math.round(b.x),
+        y: Math.round(b.y),
+        width: Math.round(b.width),
+        height: Math.round(b.height),
+        maximized: false
+      };
+    }
+  } else {
+    savedWindowBounds = {
+      ...(savedWindowBounds ? savedWindowBounds : { width: 1520, height: 940 }),
+      maximized: true
+    };
+  }
+}
+
+function scheduleWindowBoundsSave(): void {
+  if (windowBoundsSaveTimer) {
+    clearTimeout(windowBoundsSaveTimer);
+  }
+  windowBoundsSaveTimer = setTimeout(() => {
+    windowBoundsSaveTimer = null;
+    saveUiPrefsNow();
+  }, 250);
+}
+
+function flushWindowBoundsSave(): void {
+  if (windowBoundsSaveTimer) {
+    clearTimeout(windowBoundsSaveTimer);
+    windowBoundsSaveTimer = null;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    captureWindowBounds(mainWindow);
+  }
+  if (savedWindowBounds) {
+    saveUiPrefsNow();
+  }
+}
+
+function flushPendingCanvasPersistence(broadcast = true): void {
+  if (pendingWorkspaceLayoutTimer) {
+    clearTimeout(pendingWorkspaceLayoutTimer);
+    pendingWorkspaceLayoutTimer = null;
+  }
+  if (pendingCanvasNotesTimer) {
+    clearTimeout(pendingCanvasNotesTimer);
+    pendingCanvasNotesTimer = null;
+  }
+
+  const noteEntries = Array.from(pendingCanvasNoteUpdates.entries()).map(([noteId, position]) => ({
+    noteId,
+    position
+  }));
+  pendingCanvasNoteUpdates.clear();
+
+  const layoutSnapshot = pendingWorkspaceLayout;
+  pendingWorkspaceLayout = null;
+
+  if (noteEntries.length === 0 && !layoutSnapshot) {
+    return;
+  }
+
+  let nextProject = ensureProjectLoaded();
+  let changed = false;
+
+  if (noteEntries.length > 0) {
+    const withNotes = applyNoteCanvasUpdates(nextProject, noteEntries);
+    if (withNotes !== nextProject) {
+      nextProject = withNotes;
+      changed = true;
+    }
+  }
+
+  if (layoutSnapshot) {
+    const withLayout = applyWorkspaceLayoutUpdate(nextProject, layoutSnapshot);
+    if (withLayout !== nextProject) {
+      nextProject = withLayout;
+      changed = true;
+    }
+  }
+
+  if (!changed) return;
+
+  const saved = saveProjectPreservingWechatReceipt(nextProject);
+  if (saved.ok) {
+    currentProject = saved.project;
+    if (broadcast) {
+      broadcastToUiViews('project:updated', currentProject);
+    }
+  }
+}
 
 let mainWindow: BaseWindow | null = null;
 let uiView: WebContentsView | null = null;
@@ -401,8 +566,9 @@ let ctrlCameraActive = false;
 let shiftZoomActive = false;
 let shiftHoldTimer: NodeJS.Timeout | null = null;
 let currentDockState: DockState = 'hidden';
-let creatorPanelOpen = false;
-let topOverlayLayer: 'dock' | 'creator' = 'dock';
+const creatorSession = new CreatorSessionStore(options.workspaceStoreDir);
+let creatorPanelOpen = creatorSession.open;
+let topOverlayLayer: 'dock' | 'creator' = creatorPanelOpen ? 'creator' : 'dock';
 let lastNonCreatorFocus: FocusRestoreTarget = 'ui';
 let workspaceGeometry: WorkspaceGeometrySnapshot = {
   canvasRect: { x: 0, y: 0, width: 1520, height: 940 },
@@ -509,7 +675,7 @@ function syncUiViewBounds(): void {
 }
 
 function clampZoom(value: number): number {
-  return Math.round(Math.min(2.5, Math.max(0.25, value)) * 100) / 100;
+  return Math.round(Math.min(2.5, Math.max(MIN_CAMERA_ZOOM, value)) * 100) / 100;
 }
 
 function applyZoom(
@@ -685,13 +851,11 @@ function getOpenPlatformCards(): WorkspacePlatformCard[] {
 // (`CreatorModelService.generateForPlatform` from `src/main/services/creator-model-service.ts`)
 // when integrating external model providers.
 const creatorOrchestrator = new CreatorOrchestrator({
+  shareArticleInBatch: true,
   getOpenPlatforms: () => getOpenPlatformCards(),
   getProject: () => ensureProjectLoaded(),
-  saveProject: (project, revisionReason, revisionPlatform) => {
-    const saved = saveProjectPreservingWechatReceipt(project, revisionReason, revisionPlatform);
-    currentProject = saved.ok ? saved.project : project;
-    return saved;
-  },
+  // Publish live project state only via onProjectUpdated after the operation decides to apply it.
+  saveProject: saveProjectPreservingWechatReceipt,
   getSettings: () => ({ mode: 'structured-local', provider: 'openai-compatible', baseUrl: '', apiKey: '', model: '' }),
   getMigrationInfo: () => {
     const meta = store.getMigrationMeta();
@@ -709,6 +873,7 @@ const creatorOrchestrator = new CreatorOrchestrator({
     broadcastToUiViews('project:updated', project);
   },
   onRuntimeStateChanged: (state) => {
+    if (state.activeRun) creatorSession.setRun(creatorOrchestrator.getSessionCheckpoint(state.activeRun));
     broadcastToUiViews('creator:runtime-state', state);
   }
 });
@@ -739,6 +904,8 @@ function broadcastCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | nu
   broadcastToUiViews('creator:state-changed', buildCreatorPanelState(restoredFocusTarget));
 }
 
+const LIGHT_PILL_BACKDROP = 'rgba(238, 241, 246, 0.20)';
+
 function applyCreatorGlassSurface(): void {
   if (!creatorBackdropView) return;
   if (!creatorPanelOpen) {
@@ -749,9 +916,9 @@ function applyCreatorGlassSurface(): void {
     creatorBackdropView.setBackgroundColor(
       currentTheme === 'dark'
         ? 'rgba(22, 22, 26, 0.72)'
-        : 'rgba(244, 247, 252, 0.78)'
+        : LIGHT_PILL_BACKDROP
     );
-    creatorBackdropView.setBackgroundBlur(24);
+    creatorBackdropView.setBackgroundBlur(currentTheme === 'dark' ? 24 : 22);
     creatorBackdropView.setVisible(true);
   } catch {
     // Graceful fallback if compositor ignores blur
@@ -838,6 +1005,7 @@ function setCreatorPanelOpen(nextOpen: boolean): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const wasOpen = creatorPanelOpen;
   creatorPanelOpen = nextOpen;
+  if (wasOpen !== nextOpen) creatorSession.setOpen(nextOpen);
 
   if (nextOpen) {
     topOverlayLayer = 'creator';
@@ -1210,10 +1378,30 @@ function finishNoteDragSession(pointer?: NoteDragPointerPayload): void {
 
   // Persist real note canvas coordinates OR multi-target platform binding (strictly separated; binding NEVER moves canvas coordinates, NEVER writes to official webpage!)
   const proj = ensureProjectLoaded();
+  let dropPosition: NoteCanvasPosition | null = null;
+  if (target.kind === 'canvas-blank') {
+    const existingNote = proj.notes.find((n) => n.id === note.noteId);
+    const board = computeWorkflowBoardBounds(
+      workspaceGeometry.canvasRect.width || (mainWindow && !mainWindow.isDestroyed() ? mainWindow.getContentBounds().width : 1520),
+      workspaceGeometry.canvasRect.height || (mainWindow && !mainWindow.isDestroyed() ? mainWindow.getContentBounds().height : 940)
+    );
+    dropPosition = clampNoteToBoard(
+      {
+        ...(existingNote?.canvasPosition ?? {}),
+        canvasX: target.canvasX,
+        canvasY: target.canvasY
+      },
+      board
+    );
+    if (dropResult.kind === 'canvas-blank') {
+      dropResult.output.canvasX = dropPosition.canvasX;
+      dropResult.output.canvasY = dropPosition.canvasY;
+    }
+  }
   const nextProj =
     target.kind === 'platform-card'
       ? applyNotePlatformBind(proj, note.noteId, target.platformId, timestamp)
-      : applyNoteCanvasDrop(proj, note.noteId, { canvasX: target.canvasX, canvasY: target.canvasY }, timestamp);
+      : applyNoteCanvasDrop(proj, note.noteId, dropPosition, timestamp);
   if (nextProj !== proj) {
     const saved = saveProjectPreservingWechatReceipt(nextProj);
     currentProject = saved.ok ? saved.project : nextProj;
@@ -1263,7 +1451,7 @@ function applyDockGlassSurface(state: DockState): void {
     if (state === 'hidden') {
       dockBackdropView.setVisible(false);
     } else if (state === 'pill') {
-      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(24, 24, 26, 0.22)' : 'rgba(238, 241, 246, 0.20)');
+      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(24, 24, 26, 0.22)' : LIGHT_PILL_BACKDROP);
       dockBackdropView.setBackgroundBlur(22);
       dockBackdropView.setVisible(true);
     } else {
@@ -2112,11 +2300,19 @@ function registerIpcHandlers(
   ipcMain.handle(
     'project:save',
     (
-      _event,
+      event,
       payload: { project: ProjectDocument; revisionReason?: string; revisionPlatform?: PlatformId | 'both' | 'all' }
     ) => {
+      flushPendingCanvasPersistence(false);
+      const existing = ensureProjectLoaded();
+      const preserveCanvasLayout =
+        existing.workspaceLayout &&
+        (event.sender !== uiView?.webContents || !payload.project.workspaceLayout);
+      const mergedProject: ProjectDocument = preserveCanvasLayout
+        ? { ...payload.project, workspaceLayout: existing.workspaceLayout }
+        : payload.project;
       const saved = saveProjectPreservingWechatReceipt(
-        payload.project,
+        mergedProject,
         payload.revisionReason,
         payload.revisionPlatform
       );
@@ -2179,6 +2375,25 @@ function registerIpcHandlers(
     return { ok: saved.ok, project: currentProject, error: saved.error };
   });
 
+  ipcMain.handle('notes:set-paper-tone', (event, payload: { noteId: string; tone: unknown }) => {
+    if (event.sender !== uiView?.webContents) return { ok: false, error: '无效的便签颜色操作。' };
+    flushPendingCanvasPersistence(false);
+    const cur = ensureProjectLoaded();
+    const note = cur.notes.find((item) => item.id === payload?.noteId);
+    const tone = payload?.tone;
+    if (!note || (note.kind !== 'text' && note.kind !== 'link') || !isNotePaperTone(tone)) {
+      return { ok: false, error: '无效的便签颜色。' };
+    }
+    if (note.paperTone === tone) return { ok: true };
+    const next = { ...cur, notes: cur.notes.map((item) => item.id === note.id ? { ...item, paperTone: tone } : item) };
+    const saved = saveProjectPreservingWechatReceipt(next);
+    if (saved.ok) {
+      currentProject = saved.project;
+      broadcastToUiViews('project:updated', currentProject);
+    }
+    return { ok: saved.ok, error: saved.error };
+  });
+
   ipcMain.handle('notes:delete', (_event, payload: { noteId: string }) => {
     const cur = ensureProjectLoaded();
     const nextProj = deleteMaterialNote(cur, payload?.noteId || '');
@@ -2204,6 +2419,11 @@ function registerIpcHandlers(
     if (event.sender !== uiView?.webContents || !Array.isArray(updates)) {
       return { ok: false, error: '无效的画布布局更新。' };
     }
+    for (const item of updates) {
+      if (typeof item?.noteId === 'string') {
+        pendingCanvasNoteUpdates.delete(item.noteId);
+      }
+    }
     const cur = ensureProjectLoaded();
     const nextProject = applyNoteCanvasUpdates(cur, updates);
     if (cur === nextProject) return { ok: true };
@@ -2212,6 +2432,61 @@ function registerIpcHandlers(
     currentProject = saved.project;
     broadcastToUiViews('project:updated', currentProject);
     return { ok: true };
+  });
+
+  ipcMain.on('notes:stage-canvas-layouts', (event, updates: NoteCanvasUpdate[]) => {
+    if (event.sender !== uiView?.webContents || !Array.isArray(updates)) return;
+    let added = false;
+    for (const item of updates) {
+      if (
+        typeof item?.noteId === 'string' &&
+        item.position &&
+        Number.isFinite(item.position.canvasX) &&
+        Number.isFinite(item.position.canvasY)
+      ) {
+        pendingCanvasNoteUpdates.set(item.noteId, item.position);
+        added = true;
+      }
+    }
+    if (!added) return;
+    if (pendingCanvasNotesTimer) {
+      clearTimeout(pendingCanvasNotesTimer);
+    }
+    pendingCanvasNotesTimer = setTimeout(() => {
+      pendingCanvasNotesTimer = null;
+      flushPendingCanvasPersistence(true);
+    }, 200);
+  });
+
+  ipcMain.handle('workspace:save-layout', (event, layout: WorkspaceLayoutState) => {
+    if (event.sender !== uiView?.webContents || !layout || typeof layout !== 'object') {
+      return { ok: false, error: '无效的工作区布局更新。' };
+    }
+    if (pendingWorkspaceLayoutTimer) {
+      clearTimeout(pendingWorkspaceLayoutTimer);
+      pendingWorkspaceLayoutTimer = null;
+    }
+    pendingWorkspaceLayout = null;
+    const cur = ensureProjectLoaded();
+    const nextProject = applyWorkspaceLayoutUpdate(cur, layout);
+    if (cur === nextProject) return { ok: true };
+    const saved = saveProjectPreservingWechatReceipt(nextProject);
+    if (!saved.ok) return { ok: false, error: saved.error };
+    currentProject = saved.project;
+    broadcastToUiViews('project:updated', currentProject);
+    return { ok: true };
+  });
+
+  ipcMain.on('workspace:stage-layout', (event, layout: WorkspaceLayoutState) => {
+    if (event.sender !== uiView?.webContents || !layout || typeof layout !== 'object') return;
+    pendingWorkspaceLayout = layout;
+    if (pendingWorkspaceLayoutTimer) {
+      clearTimeout(pendingWorkspaceLayoutTimer);
+    }
+    pendingWorkspaceLayoutTimer = setTimeout(() => {
+      pendingWorkspaceLayoutTimer = null;
+      flushPendingCanvasPersistence(true);
+    }, 220);
   });
 
   ipcMain.handle(
@@ -2236,7 +2511,16 @@ function registerIpcHandlers(
       if (!isPlatformId(payload?.platformId)) {
         return { ok: false, project: cur, error: '无效的平台 ID。' };
       }
-      const nextProj = applyNotePlatformUnbind(cur, payload.noteId, payload.platformId);
+      let nextProj = applyNotePlatformUnbind(cur, payload.noteId, payload.platformId);
+      if (payload.platformId === 'xhs') {
+        const note = cur.notes.find((item) => item.id === payload.noteId && item.kind === 'image');
+        if (note?.imageAssetId) {
+          const xhs = nextProj.drafts.xhs;
+          nextProj = { ...nextProj, drafts: { ...nextProj.drafts,
+            xhs: { ...xhs, imageIds: xhs.imageIds.filter((id) => id !== note.imageAssetId) }
+          } };
+        }
+      }
       const saved = saveProjectPreservingWechatReceipt(nextProj);
       currentProject = saved.ok ? saved.project : nextProj;
       broadcastToUiViews('project:updated', currentProject);
@@ -2374,6 +2658,7 @@ function registerIpcHandlers(
   });
 
   ipcMain.handle('cards:set-open', (_event, payload: { platform: PlatformId; open: boolean }) => {
+    flushPendingCanvasPersistence(false);
     if (!isPlatformId(payload?.platform)) {
       return { ok: false, openPlatforms: ensureProjectLoaded().openPlatforms };
     }
@@ -2461,8 +2746,8 @@ function registerIpcHandlers(
     }
     return { ok: false, message: '无法识别模型配置操作。' };
   });
-  ipcMain.handle('models:discover', (_event, id: string) => modelHost.discoverModels(id));
-  ipcMain.handle('models:test', (_event, id: string) => modelHost.testConnection(id));
+  ipcMain.handle('models:discover', (_event, target: Parameters<ModelHost['discoverModels']>[0]) => modelHost.discoverModels(target));
+  ipcMain.handle('models:test', (_event, target: Parameters<ModelHost['testConnection']>[0]) => modelHost.testConnection(target));
   ipcMain.handle('material:read-public-link', (event, url: string) => {
     if (event.sender !== dockView?.webContents || typeof url !== 'string' || url.length > 4096) {
       return { ok: false, error: { message: '无法读取该链接。' } };
@@ -2533,6 +2818,11 @@ function registerIpcHandlers(
   });
 
   ipcMain.handle('creator:get-state', () => buildCreatorPanelState(null));
+  ipcMain.handle('creator:get-composer-draft', (event) =>
+    event.sender === creatorPanelView?.webContents ? creatorSession.draft : null);
+  ipcMain.on('creator:save-composer-draft', (event, input: CreatorComposerDraft) => {
+    if (event.sender === creatorPanelView?.webContents) creatorSession.setDraft(input);
+  });
 
   ipcMain.on('creator:set-open', (_event, payload: { open: boolean; source?: string }) => {
     setCreatorPanelOpen(Boolean(payload?.open));
@@ -2583,13 +2873,15 @@ function registerIpcHandlers(
     return creatorOrchestrator.dismissPendingCandidate(payload.platformId);
   });
 
-  ipcMain.on('creator:open-dock-review', (_event, payload: { platformId: PlatformId }) => {
+  ipcMain.on('creator:open-dock-review', (event, payload: { platformId: PlatformId }) => {
     if (!isPlatformId(payload?.platformId)) return;
+    if (event.sender === creatorPanelView?.webContents) setCreatorPanelOpen(false);
     if (!creatorPanelOpen) {
       topOverlayLayer = 'dock';
     }
     animateDockToState('expanded', false);
     broadcastToUiViews('creator:open-platform-review', payload.platformId);
+    if (event.sender === creatorPanelView?.webContents) dockView?.webContents.focus();
   });
 
   ipcMain.on('note-drag:start', (_event, payload: NoteDragStartPayload) => {
@@ -2670,14 +2962,13 @@ function registerIpcHandlers(
       if (!matchedPlatform || !matchedView) return;
 
       const content = mainWindow.getContentBounds();
-      const viewBounds = matchedView.getBounds();
-      const yOffset = canvasClipView ? TITLEBAR_HEIGHT : 0;
       const contentX = Math.round(payload.screenX - content.x);
       const contentY = Math.round(payload.screenY - content.y);
-      const localX = contentX - viewBounds.x;
-      const localY = contentY - (viewBounds.y + yOffset);
-      const zone: 'top-left' | 'body' = localX <= 56 && localY <= 56 ? 'top-left' : 'body';
-
+      if (!Number.isFinite(contentX) || !Number.isFinite(contentY) || !matchedView.getVisible()) return;
+      const card = workspaceGeometry.cards.find(({ platform }) => platform === matchedPlatform);
+      const zone = card && !card.collapsed && isWorkspaceFoldCorner(
+        contentX - card.x, contentY - card.y, card.width, card.height
+      ) ? 'top-left' : 'body';
       uiView.webContents.send('cards:dblclick-action', {
         platform: matchedPlatform,
         zone,
@@ -2870,7 +3161,7 @@ function registerIpcHandlers(
       const curProj = ensureProjectLoaded();
       const res =
         payload.platform === 'xhs'
-          ? await fillXhsDraft(runtime.view.webContents, payload.draft, payload.images)
+          ? await fillXhsDraft(runtime.view.webContents, resolveXhsDeliveryDraft(curProj, payload.draft), curProj.material.images)
           : payload.platform === 'csdn'
             ? await fillCsdnDraft(runtime.view.webContents, payload.draft, payload.images)
             : payload.platform === 'douyin'
@@ -2917,7 +3208,7 @@ function registerIpcHandlers(
       const curProj = ensureProjectLoaded();
       const res =
         payload.platform === 'xhs'
-          ? await saveXhsDraft(runtime.view.webContents, payload.draft, payload.images)
+          ? await saveXhsDraft(runtime.view.webContents, resolveXhsDeliveryDraft(curProj, payload.draft), curProj.material.images)
           : payload.platform === 'csdn'
             ? await saveCsdnDraft(runtime.view.webContents, payload.draft)
             : payload.platform === 'douyin'
@@ -3028,7 +3319,7 @@ function registerIpcHandlers(
       const curProj = ensureProjectLoaded();
       const res =
         payload.platform === 'xhs'
-          ? await verifyXhsReopenedDraft(runtime.view.webContents, payload.draft, payload.images)
+          ? await verifyXhsReopenedDraft(runtime.view.webContents, resolveXhsDeliveryDraft(curProj, payload.draft), curProj.material.images)
           : payload.platform === 'csdn'
             ? await verifyCsdnReopenedDraft(runtime.view.webContents, payload.draft, payload.images)
             : payload.platform === 'douyin'
@@ -3951,16 +4242,29 @@ function registerIpcHandlers(
           { label: '刷新稀土掘金页面', click: () => sendMenuCommand('reload-juejin') },
           { label: '刷新知乎专栏页面', click: () => sendMenuCommand('reload-zhihu') },
           { type: 'separator' },
-          { label: '切换「抖音」视频卡片', click: () => sendMenuCommand('toggle-platform-douyin') },
-          { label: '切换「YouTube」视频卡片', click: () => sendMenuCommand('toggle-platform-youtube') },
-          { label: '切换「快手」视频卡片', click: () => sendMenuCommand('toggle-platform-kuaishou') },
-          { label: '切换「哔哩哔哩」视频卡片', click: () => sendMenuCommand('toggle-platform-bilibili') },
-          { label: '切换「视频号」视频卡片', click: () => sendMenuCommand('toggle-platform-wechat-channels') },
-          { label: '切换「公众号」图文卡片', click: () => sendMenuCommand('toggle-platform-wechat-mp') },
-          { label: '切换「DEV」图文卡片', click: () => sendMenuCommand('toggle-platform-devto') },
-          { label: '切换「稀土掘金」创作卡片', click: () => sendMenuCommand('toggle-platform-juejin') },
-          { label: '切换「知乎专栏」创作卡片', click: () => sendMenuCommand('toggle-platform-zhihu') },
-          { label: '切换「TikTok」视频卡片', click: () => sendMenuCommand('toggle-platform-tiktok') },
+          ...(() => {
+            const openSet = new Set(ensureProjectLoaded().openPlatforms);
+            const items: Array<{ id: PlatformId; label: string }> = [
+              { id: 'xhs', label: '切换「小红书」创作卡片' },
+              { id: 'csdn', label: '切换「CSDN」创作卡片' },
+              { id: 'douyin', label: '切换「抖音」视频卡片' },
+              { id: 'youtube', label: '切换「YouTube」视频卡片' },
+              { id: 'kuaishou', label: '切换「快手」视频卡片' },
+              { id: 'bilibili', label: '切换「哔哩哔哩」视频卡片' },
+              { id: 'wechat-channels', label: '切换「视频号」视频卡片' },
+              { id: 'wechat-mp', label: '切换「公众号」图文卡片' },
+              { id: 'devto', label: '切换「DEV」图文卡片' },
+              { id: 'juejin', label: '切换「稀土掘金」创作卡片' },
+              { id: 'zhihu', label: '切换「知乎专栏」创作卡片' },
+              { id: 'tiktok', label: '切换「TikTok」视频卡片' }
+            ];
+            return items.map((item) => ({
+              label: item.label,
+              type: 'checkbox' as const,
+              checked: openSet.has(item.id),
+              click: () => sendMenuCommand(`toggle-platform-${item.id}` as AppMenuCommand)
+            }));
+          })(),
           { type: 'separator' },
           {
             label: '浅色主题',
@@ -4071,9 +4375,9 @@ function createCreatorPanelView(): WebContentsView {
   creatorBackdropView = new View();
   try {
     creatorBackdropView.setBackgroundColor(
-      currentTheme === 'dark' ? 'rgba(28, 28, 32, 0.56)' : 'rgba(240, 244, 250, 0.68)'
+      currentTheme === 'dark' ? 'rgba(28, 28, 32, 0.56)' : LIGHT_PILL_BACKDROP
     );
-    creatorBackdropView.setBackgroundBlur(18);
+    creatorBackdropView.setBackgroundBlur(currentTheme === 'dark' ? 18 : 22);
     creatorBackdropView.setBorderRadius(21);
   } catch {
     // Graceful fallback
@@ -4152,16 +4456,49 @@ function createDockView(): WebContentsView {
 }
 
 function createMainWindow(): void {
-  const workArea = screen.getPrimaryDisplay().workAreaSize;
-  const initialWidth = Math.min(1520, Math.max(760, workArea.width - 36));
-  const initialHeight = Math.min(940, Math.max(580, workArea.height - 36));
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+  const defaultWidth = Math.min(1520, Math.max(760, primaryWorkArea.width - 36));
+  const defaultHeight = Math.min(940, Math.max(580, primaryWorkArea.height - 36));
+
+  let initialWidth = defaultWidth;
+  let initialHeight = defaultHeight;
+  let initialX: number | undefined;
+  let initialY: number | undefined;
+  const shouldMaximizeOnShow = Boolean(savedWindowBounds?.maximized);
+
+  if (savedWindowBounds) {
+    const displays = screen.getAllDisplays();
+    const targetDisplay =
+      savedWindowBounds.x !== undefined && savedWindowBounds.y !== undefined
+        ? displays.find((d) => {
+            const wa = d.workArea;
+            const cx = savedWindowBounds!.x! + savedWindowBounds!.width / 2;
+            const cy = savedWindowBounds!.y! + savedWindowBounds!.height / 2;
+            return cx >= wa.x && cx <= wa.x + wa.width && cy >= wa.y && cy <= wa.y + wa.height;
+          })
+        : undefined;
+    const refWorkArea = targetDisplay?.workArea ?? primaryWorkArea;
+    if (shouldMaximizeOnShow) {
+      initialWidth = Math.max(720, refWorkArea.width);
+      initialHeight = Math.max(540, refWorkArea.height);
+      initialX = refWorkArea.x;
+      initialY = refWorkArea.y;
+    } else {
+      initialWidth = Math.min(refWorkArea.width, Math.max(720, savedWindowBounds.width));
+      initialHeight = Math.min(refWorkArea.height, Math.max(540, savedWindowBounds.height));
+      if (targetDisplay && savedWindowBounds.x !== undefined && savedWindowBounds.y !== undefined) {
+        initialX = Math.max(refWorkArea.x, Math.min(refWorkArea.x + refWorkArea.width - initialWidth, savedWindowBounds.x));
+        initialY = Math.max(refWorkArea.y, Math.min(refWorkArea.y + refWorkArea.height - initialHeight, savedWindowBounds.y));
+      }
+    }
+  }
 
   mainWindow = new BaseWindow({
     width: initialWidth,
     height: initialHeight,
+    ...(initialX !== undefined && initialY !== undefined ? { x: initialX, y: initialY } : { center: true }),
     minWidth: 720,
     minHeight: 540,
-    center: true,
     show: false,
     backgroundColor: currentTheme === 'dark' ? '#121212' : '#F4F6F9',
     title: '稿窗',
@@ -4225,29 +4562,16 @@ function createMainWindow(): void {
   }
 
   const initialProject = ensureProjectLoaded();
-  if (options.pages === 'dual' || options.pages === 'xhs') {
-    createPlatformView('xhs');
-  }
-  if (options.pages === 'dual' || options.pages === 'csdn') {
-    createPlatformView('csdn');
-  }
-  if (initialProject.openPlatforms.includes('douyin')) {
-    createPlatformView('douyin');
-  }
-  if (initialProject.openPlatforms.includes('kuaishou')) {
-    createPlatformView('kuaishou');
-  }
-  if (initialProject.openPlatforms.includes('bilibili')) {
-    createPlatformView('bilibili');
-  }
-  if (initialProject.openPlatforms.includes('wechat-channels')) {
-    createPlatformView('wechat-channels');
-  }
-  if (initialProject.openPlatforms.includes('juejin')) {
-    createPlatformView('juejin');
-  }
-  if (initialProject.openPlatforms.includes('zhihu')) {
-    createPlatformView('zhihu');
+  const initialOpenWebviews: PlatformId[] =
+    options.pages === 'xhs'
+      ? ['xhs']
+      : options.pages === 'csdn'
+        ? ['csdn']
+        : initialProject.openPlatforms;
+  for (const pid of initialOpenWebviews) {
+    if (isWebViewPlatform(pid)) {
+      createPlatformView(pid);
+    }
   }
   createDockView();
   createCreatorPanelView();
@@ -4269,10 +4593,32 @@ function createMainWindow(): void {
   mainWindow.on('resize', () => {
     notifyResize();
     setImmediate(notifyResize);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      captureWindowBounds(mainWindow);
+      scheduleWindowBoundsSave();
+    }
   });
 
   mainWindow.on('moved', () => {
     syncCreatorPanelGeometry(true);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      captureWindowBounds(mainWindow);
+      scheduleWindowBoundsSave();
+    }
+  });
+
+  mainWindow.on('maximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      captureWindowBounds(mainWindow);
+      scheduleWindowBoundsSave();
+    }
+  });
+
+  mainWindow.on('unmaximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      captureWindowBounds(mainWindow);
+      scheduleWindowBoundsSave();
+    }
   });
 
   mainWindow.on('blur', () => {
@@ -4309,8 +4655,18 @@ function createMainWindow(): void {
   uiView.webContents.once('did-finish-load', () => {
     syncUiViewBounds();
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.show();
+      if (shouldMaximizeOnShow) {
+        mainWindow.maximize();
+        syncUiViewBounds();
+      } else {
+        mainWindow.show();
+      }
     }
+  });
+
+  mainWindow.on('close', () => {
+    flushPendingCanvasPersistence(false);
+    flushWindowBoundsSave();
   });
 
   mainWindow.on('closed', () => {
@@ -4347,7 +4703,18 @@ function createMainWindow(): void {
   });
 }
 
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
 app.whenReady().then(async () => {
+  if (!ownsWorkspaceInstance) {
+    app.quit();
+    return;
+  }
   nativeTheme.themeSource = currentTheme;
   Menu.setApplicationMenu(null);
 
@@ -4418,6 +4785,7 @@ app.whenReady().then(async () => {
   const modelHost = await createModelHost({
     settingsDir: options.workspaceStoreDir,
     safeStorage,
+    ...(process.platform === 'win32' ? { wrapCipher: createWindowsModelCipher } : {}),
     fetchImpl: (url, init) => modelSession.fetch(url, init)
   });
   const youtubeService = new YouTubeDesktopService({
@@ -4467,8 +4835,17 @@ app.whenReady().then(async () => {
       return { availableImageIds: input.availableImageIds, selectedImageIds, images };
     })
   );
+  const lastCreatorRun = creatorSession.lastRun;
+  if (lastCreatorRun) creatorOrchestrator.restoreSessionCheckpoint(lastCreatorRun);
   registerIpcHandlers(modelHost, youtubeService, wechatBridge, devtoService, tiktokService);
   createMainWindow();
+});
+
+app.on('before-quit', () => {
+  if (!ownsWorkspaceInstance) return;
+  creatorSession.flush();
+  flushPendingCanvasPersistence(false);
+  flushWindowBoundsSave();
 });
 
 app.on('window-all-closed', () => {

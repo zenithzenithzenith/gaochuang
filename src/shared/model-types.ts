@@ -91,6 +91,11 @@ export interface ConnectionInput {
   apiKey: ApiKeyInput;
 }
 
+/** Model checks use saved settings or a one-off, non-persisted form. */
+export type ConnectionTarget =
+  | { kind: 'saved'; id: string }
+  | { kind: 'draft'; baseId?: string; input: ConnectionInput };
+
 export interface ModelSettingsView {
   mode: ModelMode;
   activeConnectionId: string | null;
@@ -168,6 +173,7 @@ export interface CreatorModelPlatformInput {
   images?: CreatorImageInput[];
   rewriteScope?: { paragraphIndex: number | null } | null;
   settings: CreatorModelSettings;
+  sharedArticle?: boolean;
   signal?: AbortSignal;
 }
 

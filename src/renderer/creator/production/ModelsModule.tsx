@@ -143,7 +143,7 @@ function formInput(form: FormState, existing: ConnectionView | null): Connection
     protocol: form.protocol,
     // Gemini 使用固定官方地址；显式传回，避免从 OpenAI 兼容切换协议时保留旧端点。
     baseUrl: form.protocol === 'gemini' ? GEMINI_BASE_URL : form.baseUrl.trim(),
-    model: form.model.trim(),
+    model: form.manualModel.trim() || form.model.trim(),
     vision: form.vision,
     apiKey
   };
@@ -185,7 +185,7 @@ const ModelRow = ({
   const status = connectionStatus(connection);
   const testDisabled = busy || !connection.hasApiKey || connection.keyNeedsReentry;
   const testHint = connection.keyNeedsReentry
-    ? '端点变更后需要先重新输入 Key'
+    ? '已存 Key 不可用，请重新输入'
     : connection.hasApiKey
       ? '真实生成一次短文本'
       : '先填写并保存 Key';
@@ -310,7 +310,17 @@ export const ModelsModule = ({
   const editingConnection = form?.id
     ? settings.connections.find((connection) => connection.id === form.id) ?? null
     : null;
-  const formModels: ModelListEntry[] = editingConnection?.models ?? [];
+  const [discovered, setDiscovered] = useState<{ endpoint: string; models: string[] } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const draftEndpoint = form ? `${form.protocol}\n${normalizeEndpoint(form.baseUrl)}` : '';
+  const draftModels = discovered?.endpoint === draftEndpoint ? discovered.models : [];
+  const existingModels = editingConnection?.models ?? [];
+  const formModels: ModelListEntry[] = [
+    ...existingModels,
+    ...draftModels.filter((id) => !existingModels.some((item) => item.id === id))
+      .map((id): ModelListEntry => ({ id, source: 'discovered' }))
+  ];
+  const modelName = form?.manualModel.trim() || form?.model.trim() || '';
   const endpointChanged = Boolean(
     form &&
       editingConnection &&
@@ -339,68 +349,80 @@ export const ModelsModule = ({
   };
 
   const openCreate = () => {
+    setDiscovered(null);
     setForm(createForm(settings.secretStorageAvailable));
     setConfirmDeleteId(null);
   };
 
   const openEdit = (connection: ConnectionView) => {
+    setDiscovered(null);
     setForm(editForm(connection));
     setConfirmDeleteId(null);
   };
 
-  const submitForm = () => {
-    if (!form) return;
-    if (!form.model.trim()) {
+  const submitForm = async () => {
+    if (!form || saving) return;
+    if (!modelName) {
       patchForm({ message: '请先选择、发现或手填一个模型名。' });
       return;
     }
     const input = formInput(form, editingConnection);
-    if (form.mode === 'create') {
-      onCreateConnection(input);
-      setForm(null);
-      return;
+    setSaving(true);
+    try {
+      const result = await (form.id ? onUpdateConnection(form.id, input) : onCreateConnection(input));
+      if (result && !result.ok) {
+        setForm((previous) => previous === form ? { ...previous, message: result.message } : previous);
+        return;
+      }
+      setForm((previous) => previous !== form ? previous : form.id
+        ? { ...form, model: input.model, manualModel: '', apiKey: '', message: result?.notice ?? '已保存修改。' }
+        : null);
+    } catch {
+      setForm((previous) => previous === form ? { ...previous, message: '保存失败，输入未清除，请重试。' } : previous);
+    } finally {
+      setSaving(false);
     }
-    if (!form.id) return;
-    onUpdateConnection(form.id, input);
-    setForm((previous) =>
-      previous
-        ? {
-            ...previous,
-            apiKey: '',
-            message: keyNeedsReentry
-              ? '已提交保存。端点已变更，请重新输入 Key 后再测试。'
-              : '已提交保存。'
-          }
-        : previous
-    );
   };
 
-  const testForm = () => {
+  const testForm = async () => {
     if (!form) return;
-    if (!form.model.trim()) {
+    if (!modelName) {
       patchForm({ message: '测试前请先选择或手填模型名。' });
       return;
     }
     if (!hasUsableKey) {
       patchForm({
         message: keyNeedsReentry
-          ? '端点变更后旧 Key 不再可用，请重新输入 Key。'
+          ? '已存 Key 不可用，请重新输入。'
           : '测试前请先填写 API Key。'
       });
       return;
     }
-    onTestConnection(formTarget(form, editingConnection));
-    patchForm({ message: '已发出连接测试请求，结果由宿主回填。' });
+    try {
+      const result = await onTestConnection(formTarget(form, editingConnection));
+      if (result) setForm((previous) => previous === form
+        ? { ...previous, message: result.ok ? `连接通过（${result.latencyMs} ms），表单尚未保存。` : result.error?.message ?? '连接测试失败。' }
+        : previous);
+    } catch {
+      setForm((previous) => previous === form ? { ...previous, message: '连接测试未完成，请重试。' } : previous);
+    }
   };
 
-  const discoverForm = () => {
+  const discoverForm = async () => {
     if (!form) return;
     if (!form.baseUrl.trim()) {
       patchForm({ message: '发现模型前请先填写 Base URL。' });
       return;
     }
-    onDiscoverModels(formTarget(form, editingConnection));
-    patchForm({ message: '已发出模型发现请求；失败时仍可手填模型名。' });
+    try {
+      const result = await onDiscoverModels(formTarget(form, editingConnection));
+      if (result?.ok) setDiscovered({ endpoint: draftEndpoint, models: result.models });
+      if (result) setForm((previous) => previous === form
+        ? { ...previous, message: result.ok ? `发现 ${result.models.length} 个模型，可在列表选择。` : result.error?.message ?? '未能获取模型列表，可手填模型名。' }
+        : previous);
+    } catch {
+      setForm((previous) => previous === form ? { ...previous, message: '未能获取模型列表，可手填模型名。' } : previous);
+    }
   };
 
   const clearSavedKey = () => {
@@ -584,7 +606,7 @@ export const ModelsModule = ({
               <select
                 className="ct-input"
                 value={form.model}
-                onChange={(event) => patchForm({ model: event.target.value })}
+                onChange={(event) => patchForm({ model: event.target.value, manualModel: '' })}
               >
                 <option value="">选择模型</option>
                 {formModels.map((model) => (
@@ -665,7 +687,7 @@ export const ModelsModule = ({
                   keyNeedsReentry
                     ? '重新输入 Key'
                     : editingConnection?.hasApiKey
-                      ? '留空保持原 Key'
+                      ? '已保存 API Key，留空保留'
                       : settings.secretStorageAvailable
                         ? '输入 API Key'
                         : '仅本次进程有效'
@@ -679,7 +701,7 @@ export const ModelsModule = ({
               )}
             </span>
             {keyNeedsReentry && !endpointChanged && (
-              <span className="ct-field-warning">已保存的 Key 与当前端点不匹配，请重新输入。</span>
+              <span className="ct-field-warning">无法使用旧密钥，请重新输入并保存。</span>
             )}
           </label>
 
@@ -697,9 +719,9 @@ export const ModelsModule = ({
             <button
               type="button"
               className="ct-btn ct-btn-soft ct-btn-sm"
-              disabled={testBusy || !hasUsableKey || !form.model.trim()}
+              disabled={saving || testBusy || discoverBusy || !hasUsableKey || !modelName}
               title={
-                !form.model.trim()
+                !modelName
                   ? '先选择或手填模型'
                   : hasUsableKey
                     ? '只发测试请求，不保存'
@@ -710,9 +732,9 @@ export const ModelsModule = ({
               <CreatorIcon name="test" size={14} />
               {testBusy ? '测试中…' : '测试'}
             </button>
-            <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" onClick={submitForm}>
+            <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" disabled={saving || testBusy || discoverBusy} onClick={submitForm}>
               <CreatorIcon name="check" size={14} />
-              {form.mode === 'create' ? '保存连接' : '保存修改'}
+              {saving ? '保存中…' : form.mode === 'create' ? '保存连接' : '保存修改'}
             </button>
           </footer>
         </section>

@@ -180,6 +180,7 @@ function mergeModels(discovered: string[], existing: ModelListEntry[]): ModelLis
 export class ModelSettingsStore {
   private config: ConfigV2 = defaultConfig();
   private secrets: Record<string, SecretEntry> = {};
+  private unreadableKeys = new Set<string>();
   /** 仅在内存中保存的 Key（加密不可用时的新 Key，或尚未迁移的旧 Key）。 */
   private sessionKeys = new Map<string, { fingerprint: string; key: string }>();
   /** 非 null 表示旧版明文 Key 尚未迁移，此时不写配置文件。 */
@@ -210,6 +211,9 @@ export class ModelSettingsStore {
     const record = raw as Record<string, unknown>;
     if (record.version === 2) {
       this.config = this.sanitizeConfig(record);
+      await Promise.all(this.config.connections.map(async (conn) => {
+        if (this.secrets[conn.id]?.fingerprint === fingerprintOf(conn)) await this.resolveKey(conn);
+      }));
       return;
     }
 
@@ -332,10 +336,16 @@ export class ModelSettingsStore {
     return this.config.connections.find((c) => c.id === id);
   }
 
+  private needsKeyReentry(conn: StoredConnection): boolean {
+    const entry = this.secrets[conn.id];
+    return this.keyStorageOf(conn) === 'none' && entry !== undefined &&
+      (entry.fingerprint !== fingerprintOf(conn) || this.unreadableKeys.has(conn.id));
+  }
+
   private keyStorageOf(conn: StoredConnection): KeyStorage {
     const fingerprint = fingerprintOf(conn);
     const entry = this.secrets[conn.id];
-    if (entry && entry.fingerprint === fingerprint) return 'safe-storage';
+    if (entry && entry.fingerprint === fingerprint && !this.unreadableKeys.has(conn.id)) return 'safe-storage';
     const session = this.sessionKeys.get(conn.id);
     if (session && session.fingerprint === fingerprint) return 'session-only';
     return 'none';
@@ -354,7 +364,7 @@ export class ModelSettingsStore {
       models: conn.models,
       hasApiKey: keyStorage !== 'none',
       keyStorage,
-      keyNeedsReentry: keyStorage === 'none' && entry !== undefined && entry.fingerprint !== fingerprintOf(conn),
+      keyNeedsReentry: this.needsKeyReentry(conn),
       lastTest: conn.lastTest,
       updatedAt: conn.updatedAt
     };
@@ -377,10 +387,14 @@ export class ModelSettingsStore {
     if (session && session.fingerprint === fingerprint) return session.key;
     const entry = this.secrets[conn.id];
     if (!entry || entry.fingerprint !== fingerprint || !this.options.cipher) return null;
-    if (!(await this.cipherAvailable())) return null;
     try {
-      return await this.options.cipher.decrypt(Buffer.from(entry.data, 'base64'));
+      if (!(await this.cipherAvailable())) throw new Error('Key storage unavailable');
+      const key = await this.options.cipher.decrypt(Buffer.from(entry.data, 'base64'));
+      if (!key?.trim()) throw new Error('Stored key is empty');
+      this.unreadableKeys.delete(conn.id);
+      return key;
     } catch {
+      this.unreadableKeys.add(conn.id);
       return null;
     }
   }
@@ -400,6 +414,7 @@ export class ModelSettingsStore {
 
   private dropKey(conn: StoredConnection): void {
     this.sessionKeys.delete(conn.id);
+    this.unreadableKeys.delete(conn.id);
     if (this.secrets[conn.id]) {
       const next = { ...this.secrets };
       delete next[conn.id];
@@ -415,6 +430,7 @@ export class ModelSettingsStore {
       this.sessionKeys.delete(conn.id);
       this.secrets = { ...this.secrets, [conn.id]: { fingerprint, data: cipherText.toString('base64') } };
       this.persistSecrets();
+      this.unreadableKeys.delete(conn.id);
       return 'safe-storage';
     }
     // 加密不可用：不写入明文，只保留在内存中
@@ -548,12 +564,36 @@ export class ModelSettingsStore {
     });
   }
 
+  /** Build a dry-run configuration. A saved key never follows a changed endpoint. */
+  async buildDraftRuntime(input: ConnectionInput, baseId?: string): Promise<ConnectionRuntime> {
+    if (!input || !PROTOCOLS.includes(input.protocol) || !VISIONS.includes(input.vision) ||
+        typeof input.baseUrl !== 'string' || typeof input.model !== 'string' ||
+        typeof input.name !== 'string' || !input.apiKey ||
+        !['keep', 'set', 'clear'].includes(input.apiKey.action) ||
+        (input.apiKey.action === 'set' && typeof input.apiKey.value !== 'string')) {
+      throw new Error('Invalid model configuration');
+    }
+    const base = baseId ? this.find(baseId) : undefined;
+    const endpoint = normalizeEndpoint(input.protocol, input.baseUrl);
+    const sameEndpoint = !!base && endpoint.ok &&
+      fingerprintOf(base) === endpointFingerprint(input.protocol, endpoint.baseUrl);
+    const apiKey = input.apiKey.action === 'set' ? input.apiKey.value.trim() || null
+      : input.apiKey.action === 'keep' && base && sameEndpoint ? await this.resolveKey(base) : null;
+    return {
+      id: baseId ?? '', name: input.name.trim(), protocol: input.protocol,
+      baseUrl: input.baseUrl, model: input.model.trim(), vision: input.vision, apiKey, revision: 0
+    };
+  }
+
   /** 拉取模型列表。失败不影响手填，调用方应展示错误并允许手填。 */
   async discover(connectionId: string): Promise<ModelDiscoveryResult> {
     const conn = this.find(connectionId);
     if (!conn) return { ok: false, models: [], error: modelError('invalid_config') };
     const snapshot = snapshotOf(conn);
     const runtime = await this.buildRuntime(conn);
+    if (!runtime.apiKey && this.needsKeyReentry(conn)) {
+      return { ok: false, models: [], error: modelError('key_missing') };
+    }
     const result = await discoverModels(runtime, { fetchImpl: this.fetchImpl });
     if (result.ok) {
       await this.serial(async () => {
@@ -585,7 +625,9 @@ export class ModelSettingsStore {
     }
     const snapshot = snapshotOf(conn);
     const runtime = await this.buildRuntime(conn);
-    const result = await testConnection(runtime, { fetchImpl: this.fetchImpl });
+    const result = !runtime.apiKey && this.needsKeyReentry(conn)
+      ? { ok: false, model: runtime.model, latencyMs: 0, attempts: 0, testedAt: nowIso(), error: modelError('key_missing') }
+      : await testConnection(runtime, { fetchImpl: this.fetchImpl });
     const { sample: _sample, ...summary } = result;
     await this.serial(async () => {
       const current = this.find(connectionId);
@@ -604,7 +646,7 @@ export class ModelSettingsStore {
     const conn = this.config.activeConnectionId ? this.find(this.config.activeConnectionId) : undefined;
     if (!conn) return { mode, runtime: null, runtimeError: modelError('invalid_config') };
     const runtime = await this.buildRuntime(conn);
-    if (needsApiKey(runtime.protocol, runtime.baseUrl) && !runtime.apiKey) {
+    if (!runtime.apiKey && (needsApiKey(runtime.protocol, runtime.baseUrl) || this.needsKeyReentry(conn))) {
       return { mode, runtime: null, runtimeError: modelError('key_missing') };
     }
     return { mode, runtime };

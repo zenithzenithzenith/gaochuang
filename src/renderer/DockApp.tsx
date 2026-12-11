@@ -1,13 +1,15 @@
+import { isBundledDemoRelease } from '../shared/fact-check';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   isVideoPlatformId,
+  KNOWN_PLATFORM_IDS,
   PLATFORM_DISPLAY_NAMES,
   type CreatorRunEvent,
   type CreatorRuntimeState,
   type MaterialNote,
   type MaterialNoteKind,
 } from '../shared/creator-contract';
-import { syncReleaseMaterialToNotes } from '../shared/project-migration';
+import { applyNotePlatformBind, syncReleaseMaterialToNotes } from '../shared/project-migration';
 import {
   createDefaultDevtoStatus,
   createDefaultTikTokStatus,
@@ -43,6 +45,7 @@ import {
   type YouTubeAuthStatus,
 } from '../shared/types';
 import { FloatingToolDock, type ToolId } from './components/FloatingToolDock';
+import { EditorPlatformStrip } from './components/EditorPlatformStrip';
 import { CreatorDockPanel, type ConnectionTarget, type EditorPlatformActions, type ModelPendingAction, type NoteDraftInput, type WorkbenchSectionId } from './creator/production';
 import { toWorkbenchNote } from './creator/note-view';
 import type { ModelSettingsView } from '../shared/model-types';
@@ -82,6 +85,7 @@ export const DockApp: React.FC = () => {
   const [dockState, setDockState] = useState<DockState>('hidden');
   const [activeTool, setActiveTool] = useState<ToolId>('note');
   const [activePlatform, setActivePlatform] = useState<PlatformId>('xhs');
+  const [materialTarget, setMaterialTarget] = useState<PlatformId | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [lastFeedback, setLastFeedback] = useState<
     AdapterResult | { ok: boolean; message: string; manualSteps?: string[] } | null
@@ -116,6 +120,7 @@ export const DockApp: React.FC = () => {
           message: res.error || '保存项目失败，原磁盘文件已保留。'
         });
       }
+      return res;
     },
     []
   );
@@ -142,30 +147,47 @@ export const DockApp: React.FC = () => {
     await persistProject(next, '导入产品发布说明');
   }, [persistProject]);
 
-  const handleImportImages = useCallback(async () => {
-    const cur = projectRef.current;
-    if (!cur) return;
+  const handleImportImages = useCallback(async (target?: 'xhs') => {
+    if (!projectRef.current) return;
     const res = await window.gaoChuangApi.importImageFiles();
-    if (res.canceled || res.images.length === 0) return;
+    const cur = projectRef.current;
+    if (!cur || res.canceled || res.images.length === 0) return;
     const existingIds = new Set(cur.material.images.map((i) => i.id));
     const mergedImages = [
       ...cur.material.images,
       ...res.images.filter((i) => !existingIds.has(i.id))
-    ].slice(0, 9);
-    const allIds = mergedImages.map((i) => i.id);
+    ];
+    const allIds = mergedImages.slice(0, 9).map((i) => i.id);
+    const xhsIds = target === 'xhs'
+      ? [...new Set([...cur.drafts.xhs.imageIds, ...res.images.map((image) => image.id)])].slice(0, 9)
+      : allIds;
     const next: ProjectDocument = {
       ...cur,
       material: {
         ...cur.material,
-        images: mergedImages
+        images: target === 'xhs' ? mergedImages : mergedImages.slice(0, 9)
       },
       drafts: {
         ...cur.drafts,
-        xhs: { ...cur.drafts.xhs, imageIds: allIds },
-        csdn: { ...cur.drafts.csdn, imageIds: allIds }
+        xhs: { ...cur.drafts.xhs, imageIds: xhsIds },
+        ...(target === 'xhs' ? {} : { csdn: { ...cur.drafts.csdn, imageIds: allIds } })
       }
     };
-    await persistProject(next, `导入 ${res.images.length} 张截图`, 'all');
+    const selected = new Set(res.images.map((image) => image.id));
+    let toSave = next;
+    if (target === 'xhs') {
+      toSave = syncReleaseMaterialToNotes(next, formatNowShort());
+      for (const note of toSave.notes) {
+        if (note.kind === 'image' && note.imageAssetId && selected.has(note.imageAssetId)) {
+          toSave = applyNotePlatformBind(toSave, note.id, 'xhs');
+        }
+      }
+    }
+    const saved = await persistProject(toSave, `导入 ${res.images.length} 张图片`, target === 'xhs' ? 'xhs' : 'all');
+    if (target === 'xhs' && saved.ok) {
+      setLastFeedback({ ok: true, platform: 'xhs', status: 'images_ready',
+        message: '小红书配图已保存。点「填入编辑页」才会上传并写入文案，不会发布。' });
+    }
   }, [persistProject]);
 
   const handleImportVideo = useCallback(async () => {
@@ -504,7 +526,9 @@ export const DockApp: React.FC = () => {
   };
 
   const handleToggleNotePlatformBinding = async (note: MaterialNote, platformId: PlatformId) => {
-    const bound = note.boundPlatformIds.includes(platformId);
+    const bound = note.boundPlatformIds.includes(platformId) ||
+      (platformId === 'xhs' && note.kind === 'image' && !!note.imageAssetId &&
+        !!projectRef.current?.drafts.xhs.imageIds.includes(note.imageAssetId));
     const res = bound
       ? await window.gaoChuangApi.unbindNotePlatform(note.id, platformId)
       : await window.gaoChuangApi.bindNotePlatform(note.id, platformId);
@@ -620,11 +644,16 @@ export const DockApp: React.FC = () => {
     setBusyAction(`fill-${platform}`);
     setActivePlatform(platform);
     try {
-      await persistProject(cur);
+      const saved = await persistProject(cur);
+      if (!saved.ok) {
+        setLastFeedback({ ok: false, platform, status: 'local_save_failed',
+          message: saved.error || '本地稿件没保存成功，未执行网页填入。' });
+        return;
+      }
       const res = await window.gaoChuangApi.fillPlatformDraft(
         platform,
-        cur.drafts[platform],
-        cur.material.images
+        saved.project.drafts[platform],
+        saved.project.material.images
       );
       setLastFeedback(res);
       if (res.ok) {
@@ -736,6 +765,9 @@ export const DockApp: React.FC = () => {
           }
         });
       }
+    } catch {
+      setLastFeedback({ ok: false, platform, status: 'fill_error',
+        message: '编辑页未能完成填入。本地稿件仍在，请检查右侧网页后重试，或复制正文手动粘贴。' });
     } finally {
       setBusyAction(null);
     }
@@ -998,6 +1030,10 @@ export const DockApp: React.FC = () => {
   if (!project || !bootstrap || !settings) return null;
 
   const platforms = creatorRuntime.openPlatforms;
+  const editorPlatforms = KNOWN_PLATFORM_IDS.map((platform) => platforms.find((item) => item.platform === platform) ?? {
+    platform, displayName: PLATFORM_DISPLAY_NAMES[platform], collapsed: false, visible: false, zOrder: 0,
+    bounds: { x: 0, y: 0, width: 0, height: 0 }, pageState: 'unknown' as const
+  });
   const notes = project.notes.map((note) => toWorkbenchNote(note, project.material.images));
   const section = (Object.keys(SECTION_TOOL) as WorkbenchSectionId[])
     .find((name) => SECTION_TOOL[name] === activeTool) ?? 'editor';
@@ -1023,19 +1059,17 @@ export const DockApp: React.FC = () => {
     const result = await window.gaoChuangApi.changeModelSettings(action);
     if (result.ok) setSettings(result.view);
     setLastFeedback({ ok: result.ok, message: result.ok ? result.notice ?? '模型配置已更新。' : result.message });
+    return result;
   };
-  const checkModel = async (kind: 'test' | 'discover', target: ConnectionTarget) => {
-    if (target.kind === 'draft') {
-      setLastFeedback({ ok: false, message: '请先保存连接，再获取模型列表或测试。' });
-      return;
-    }
-    setModelPending({ kind, connectionId: target.id });
+  const checkModel = async <R extends { ok: boolean; error?: { message: string } },>(
+    kind: 'test' | 'discover', target: ConnectionTarget, run: (target: ConnectionTarget) => Promise<R>
+  ): Promise<R> => {
+    setModelPending({ kind, connectionId: target.kind === 'saved' ? target.id : target.baseId ?? null });
     try {
-      const result = kind === 'test'
-        ? await window.gaoChuangApi.testModelConnection(target.id)
-        : await window.gaoChuangApi.discoverModels(target.id);
-      setSettings(await window.gaoChuangApi.getModelSettings());
-      setLastFeedback({ ok: result.ok, message: result.ok ? '操作成功。' : result.error?.message ?? '操作失败。' });
+      const result = await run(target);
+      if (target.kind === 'saved') setSettings(await window.gaoChuangApi.getModelSettings());
+      setLastFeedback({ ok: result.ok, message: result.ok ? (kind === 'test' ? '连接测试通过。' : '已获取模型列表。') : result.error?.message ?? '操作失败。' });
+      return result;
     } finally {
       setModelPending(null);
     }
@@ -1340,11 +1374,29 @@ export const DockApp: React.FC = () => {
   })) as Partial<Record<PlatformId, EditorPlatformActions>>;
 
   return (
-    <FloatingToolDock dockState={dockState} activeTool={activeTool} onChangeDockState={updateDockState} onSelectTool={chooseTool}>
+    <FloatingToolDock
+      dockState={dockState}
+      activeTool={activeTool}
+      onChangeDockState={updateDockState}
+      onSelectTool={chooseTool}
+      editorHeader={<EditorPlatformStrip
+        selected={activePlatform}
+        onSelect={setActivePlatform}
+        pending={creatorRuntime.pendingCandidatesByPlatform}
+      />}
+    >
       {migrationBanner && (
         <div className="notice-box warn" role="status">
           {migrationBanner}
           {!creatorRuntime.readOnlyFutureVersion && <button type="button" onClick={() => setMigrationBanner(null)}>关闭</button>}
+        </div>
+      )}
+      {section === 'editor' && !platformActions[activePlatform] && (
+        <div className="dock-editor-offline">
+          <span>可先编辑本地草稿</span>
+          <button type="button" onClick={() => void window.gaoChuangApi.setPlatformCardOpen(activePlatform, true)}>
+            打开工作卡片
+          </button>
         </div>
       )}
       {section === 'materials' && (
@@ -1357,20 +1409,26 @@ export const DockApp: React.FC = () => {
           }}>导入视频</button>
         </div>
       )}
-      <div className="creator-root creator-native-dock">
+      <div className="creator-root creator-native-dock" data-section={section}>
+      {section !== 'editor' && (
+        <header className="dock-section-heading">
+          <h2>{section === 'materials' ? '素材' : section === 'review' ? '核对与版本' : '模型配置'}</h2>
+        </header>
+      )}
       <CreatorDockPanel
         activeSection={section}
         onSectionChange={selectSection}
         notice={section === 'editor' ? undefined : lastFeedback?.message}
         editor={{
-          platforms,
+          platforms: editorPlatforms,
+          singlePlatformId: activePlatform,
           drafts: project.drafts,
           notes,
           videoNotes: notes.filter((note) => note.kind === 'video'),
           images: project.material.images,
           activeRun,
           latestResults: creatorRuntime.latestResultsByPlatform,
-          materialContent: project.material.content,
+          materialContent: isBundledDemoRelease(project.material.sourcePath) ? '' : project.material.content,
           pendingCandidates: Object.fromEntries(Object.entries(creatorRuntime.pendingCandidatesByPlatform)
             .map(([platform, candidate]) => [platform, candidate.draft])),
           busyByPlatform: {
@@ -1394,13 +1452,16 @@ export const DockApp: React.FC = () => {
           onOpenMaterials: () => selectSection('materials'),
           onImportVideo: () => void handleImportVideo(),
           onImportImages: () => void handleImportImages(),
+          onImportXhsImages: () => void handleImportImages('xhs'),
           platformActions,
           notice: lastFeedback?.message,
-          noticePlatform: lastFeedback && 'platform' in lastFeedback ? lastFeedback.platform : actionPlatform ?? null
+          noticeOk: lastFeedback?.ok,
+          noticePlatform: lastFeedback && 'platform' in lastFeedback ? lastFeedback.platform : activePlatform
         }}
         materials={{
-          notes, platforms, selectedPlatformId: actionPlatform ?? null,
-          onSelectTargetPlatform: (id) => { if (id) setActivePlatform(id); },
+          notes, platforms,
+          selectedPlatformId: platforms.some(({ platform }) => platform === materialTarget) ? materialTarget : null,
+          onSelectTargetPlatform: setMaterialTarget,
           onCreateNote: (input) => void handleCreateNote({ ...input, url: input.href ?? undefined }),
           onUpdateNote: (id, input) => void updateNote(id, input),
           onDeleteNote: (id) => void handleDeleteNote(id),
@@ -1429,7 +1490,7 @@ export const DockApp: React.FC = () => {
           selectedPlatformId: actionPlatform ?? null,
           selectedRevisionId: selectedRevision,
           latestResults: creatorRuntime.latestResultsByPlatform,
-          materialContent: project.material.content,
+          materialContent: isBundledDemoRelease(project.material.sourcePath) ? '' : project.material.content,
           onSelectPlatform: setActivePlatform,
           onSelectRevision: setSelectedRevision,
           onRestoreRevision: (id) => { if (actionPlatform) void handleRestoreRevisionForPlatform(id, actionPlatform); },
@@ -1439,11 +1500,11 @@ export const DockApp: React.FC = () => {
           settings, pendingAction: modelPending,
           onSetMode: (mode) => void changeModel({ kind: 'mode', mode }),
           onSelectConnection: (id) => { if (id) void changeModel({ kind: 'select', id }); },
-          onCreateConnection: (input) => void changeModel({ kind: 'save', id: null, input }),
-          onUpdateConnection: (id, input) => void changeModel({ kind: 'save', id, input }),
+          onCreateConnection: (input) => changeModel({ kind: 'save', id: null, input }),
+          onUpdateConnection: (id, input) => changeModel({ kind: 'save', id, input }),
           onDeleteConnection: (id) => void changeModel({ kind: 'delete', id }),
-          onDiscoverModels: (target) => void checkModel('discover', target),
-          onTestConnection: (target) => void checkModel('test', target)
+          onDiscoverModels: (target) => checkModel('discover', target, window.gaoChuangApi.discoverModels),
+          onTestConnection: (target) => checkModel('test', target, window.gaoChuangApi.testModelConnection)
         }}
         composer={{
           open: composerOpen, openPlatforms: platforms, selectedPlatformIds: activeRun?.platformIds ?? [],

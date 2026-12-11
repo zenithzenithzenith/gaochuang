@@ -12,7 +12,8 @@ import type {
   ProjectDocumentV3,
   ProjectDocumentV4,
   ProjectDocumentV5,
-  ProjectDocumentV6
+  ProjectDocumentV6,
+  WorkspaceLayoutState
 } from './creator-contract';
 import type {
   CreatorPanelStatePayload,
@@ -67,7 +68,7 @@ export * from './wechat-mp';
 export * from './devto';
 export * from './tiktok';
 
-import type { ConnectionInput, ConnectionTestSummary, ModelDiscoveryResult, ModelMode, ModelSettingsView } from './model-types';
+import type { ConnectionInput, ConnectionTarget, ConnectionTestSummary, ModelDiscoveryResult, ModelMode, ModelSettingsView } from './model-types';
 
 export type PlatformId = TextPlatformId | VideoPlatformId | NativeArticlePlatformId;
 
@@ -393,12 +394,16 @@ export interface GaoChuangApi {
     error?: string;
   }>;
   upsertNote: (note: MaterialNote) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
+  setNotePaperTone: (noteId: string, tone: import('./creator-contract').NotePaperTone) => Promise<{ ok: boolean; error?: string }>;
   deleteNote: (noteId: string) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
   updateNotePlacement: (
     noteId: string,
     position: NoteCanvasPosition | null
   ) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
   updateCanvasNotes: (updates: NoteCanvasUpdate[]) => Promise<{ ok: boolean; error?: string }>;
+  stageCanvasNotes: (updates: NoteCanvasUpdate[]) => void;
+  saveWorkspaceLayout: (layout: WorkspaceLayoutState) => Promise<{ ok: boolean; error?: string }>;
+  stageWorkspaceLayout: (layout: WorkspaceLayoutState) => void;
   bindNotePlatform: (
     noteId: string,
     platformId: PlatformId
@@ -418,8 +423,8 @@ export interface GaoChuangApi {
   // Agent settings & legacy generation compatibility
   getModelSettings: () => Promise<ModelSettingsView>;
   changeModelSettings: (action: ModelSettingsAction) => Promise<ModelSettingsActionResult>;
-  discoverModels: (id: string) => Promise<ModelDiscoveryResult>;
-  testModelConnection: (id: string) => Promise<ConnectionTestSummary>;
+  discoverModels: (target: string | ConnectionTarget) => Promise<ModelDiscoveryResult>;
+  testModelConnection: (target: string | ConnectionTarget) => Promise<ConnectionTestSummary>;
   readPublicLink: (url: string) => Promise<{ ok: true; url: string; title: string; text: string; truncated: boolean } | { ok: false; error: { message: string } }>;
 
   // Phase 2 Creator Run Orchestration (per-platform dispatch, epoch, cancel, retry, manual-edit conflict)
@@ -439,6 +444,8 @@ export interface GaoChuangApi {
   syncWorkspaceGeometry: (snapshot: WorkspaceGeometrySnapshot) => void;
   setDockState: (state: DockState) => void;
   getCreatorPanelState: () => Promise<CreatorPanelStatePayload>;
+  getCreatorComposerDraft: () => Promise<import('./creator-session').CreatorComposerDraft>;
+  saveCreatorComposerDraft: (input: import('./creator-session').CreatorComposerDraft) => void;
   setCreatorPanelOpen: (open: boolean, source?: string) => void;
   startNoteDrag: (payload: NoteDragStartPayload) => void;
   updateNoteDrag: (pointer?: NoteDragPointerPayload) => void;

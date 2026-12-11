@@ -13,16 +13,19 @@
   --ct-primary-hover: var(--gc-accent-hover);
   --ct-primary-text: var(--gc-accent-ink);
   --ct-line: var(--gc-card-border);
-  height: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 /* 展开态撑满窗口高度，面板在有限高度内收缩，内容区独立滚动，避免底部溢出被裁切 */
 .creator-root.creator-native-view > .ct-bottom-view.is-open {
-  flex: 1 1 auto;
+  grid-row: 2;
   min-height: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -30,6 +33,7 @@
 .creator-root.creator-native-view > .ct-bottom-view.is-open > .ct-composer-dock.is-open {
   flex: 1 1 auto;
   min-height: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -299,6 +303,30 @@
 }
 
 /* 运行看板：醒目的独立卡片 */
+.ct-composer-dock.is-open .ct-composer-quick-select,
+.ct-composer-dock.is-open .ct-composer-run-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ct-composer-dock.is-open .ct-composer-copy-hint { margin: 0; }
+.ct-composer-dock.is-open .ct-composer-run-summary {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px 8px;
+  flex-wrap: wrap;
+  padding: 4px 12px;
+  color: var(--text-primary);
+  font-size: 11px;
+  border-top: 1px solid var(--ct-line);
+}
+.ct-composer-dock.is-open .ct-composer-run-summary-label { font-weight: 600; }
+.ct-composer-dock.is-open .ct-composer-blocked-reason { font-size: 10.5px; }
+.ct-composer-dock.is-open .ct-composer-foot { flex-wrap: wrap; }
+
 .ct-composer-dock.is-open .ct-run-board {
   gap: 8px;
   padding: 10px 12px;

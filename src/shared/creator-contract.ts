@@ -200,10 +200,31 @@ export type NotePlacement =
   | { kind: 'tray' }
   | { kind: 'canvas'; canvasX: number; canvasY: number };
 
+export const NOTE_PAPER_TONES = ['rose', 'amber', 'mint', 'blue', 'lilac'] as const;
+export type NotePaperTone = typeof NOTE_PAPER_TONES[number];
+
+export function isNotePaperTone(value: unknown): value is NotePaperTone {
+  return typeof value === 'string' && NOTE_PAPER_TONES.some((tone) => tone === value);
+}
+
+/** Estimate visible lines in a typical canvas note, including explicit line breaks. */
+export function getNotePaperSheetCount(content: string): number {
+  let rows = 0;
+  for (const line of content.split(/\r\n?|\n/)) {
+    let columns = 0;
+    for (const char of line) columns += char.codePointAt(0)! > 0xff ? 2 : 1;
+    rows += Math.max(1, Math.ceil(columns / 42));
+    if (rows > 32) return 5;
+  }
+  return rows > 24 ? 4 : rows > 16 ? 3 : rows > 7 ? 2 : 1;
+}
+
 export interface MaterialNote {
   id: string;
   kind: MaterialNoteKind;
   title: string;
+  /** 画布纸质便签的可选颜色；不改变素材内容、坐标或平台绑定。 */
+  paperTone?: NotePaperTone;
   /** 文本正文、链接摘要、图片说明或视频备注 */
   content: string;
   /** kind === 'link' 时的公开链接地址（正文抓取留给集成阶段） */
@@ -433,6 +454,30 @@ export interface ProjectDocumentV2 {
   status: DeliveryStageStatus;
 }
 
+export interface SavedWorkspaceCardLayout {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  expandedHeight: number;
+  collapsed: boolean;
+  zOrder: number;
+  userZoom: number;
+}
+
+export interface SavedWorkspaceCamera {
+  panX: number;
+  panY: number;
+  zoom: number;
+}
+
+export interface WorkspaceLayoutState {
+  camera?: SavedWorkspaceCamera;
+  cards?: Partial<Record<PlatformId, SavedWorkspaceCardLayout>>;
+  boardWidth?: number;
+  boardHeight?: number;
+}
+
 export interface ProjectDocumentV6 {
   version: 6;
   projectName: string;
@@ -446,6 +491,8 @@ export interface ProjectDocumentV6 {
   drafts: Record<PlatformId, PlatformDraft>;
   revisions: DraftRevision[];
   status: DeliveryStageStatus;
+  /** 工作区画布自动保存状态（平台卡片位置/尺寸/折叠/层级/内缩放与画布相机视角） */
+  workspaceLayout?: WorkspaceLayoutState;
 }
 
 /** 兼容旧名：v6 起当前文档即 ProjectDocumentV6；ProjectDocumentV5 / V4 / V3 指向同一结构。 */
@@ -524,6 +571,7 @@ export interface CreatorModelPlatformInput {
   currentDraft: PlatformDraft;
   availableImageIds: string[];
   rewriteScope?: { paragraphIndex: number | null };
+  sharedArticle?: boolean;
   settings: AgentSettings;
   signal: AbortSignal;
 }

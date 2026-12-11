@@ -487,8 +487,10 @@ export const App: React.FC = () => {
           onRemoveNoteFromCanvas={(noteId) => {
             void window.gaoChuangApi.updateNotePlacement(noteId, null);
           }}
-          onTogglePlatformCard={(platform, open) => {
-            void window.gaoChuangApi.setPlatformCardOpen(platform, open);
+          onChangeNotePaperTone={(noteId, tone) => {
+            void window.gaoChuangApi.setNotePaperTone(noteId, tone).then((result) => {
+              if (!result.ok) showToast(result.error || '未能保存便签颜色。');
+            }).catch(() => showToast('未能保存便签颜色。'));
           }}
           onShowToast={showToast}
         />

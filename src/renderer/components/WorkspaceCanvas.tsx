@@ -3,16 +3,41 @@ import {
   KNOWN_PLATFORM_IDS,
   NOTE_CANVAS_LIMITS,
   PLATFORM_CARD_MODE,
-  PLATFORM_DISPLAY_NAMES,
   type MaterialNote,
-  type MaterialNoteKind,
-  type NoteCanvasPosition
+  type NotePaperTone,
+  type NoteCanvasPosition,
+  type SavedWorkspaceCardLayout
 } from '../../shared/creator-contract';
 import {
-  accentForNoteKind,
   type NoteDropResult,
   type WorkspaceCardSnapshot
 } from '../../shared/creator-prototype';
+import {
+  buildInitialCardsForViewport,
+  buildWorkspaceLayoutSnapshot,
+  clampCameraToBoard,
+  clampCardResize,
+  clampCardToBoard,
+  clampGroupDragDelta,
+  clampNoteResize,
+  clampNoteToBoard,
+  computeWorkflowBoardBounds,
+  DEFAULT_NOTE_HEIGHT,
+  DEFAULT_NOTE_WIDTH,
+  getCardWorldFootprint,
+  isWorkspaceFoldCorner,
+  LOGO_TILE_SIZE,
+  MAX_CAMERA_ZOOM,
+  MIN_CAMERA_ZOOM,
+  MIN_CARD_H,
+  placeSingleNewCardWithinBoard,
+  TITLEBAR_CLIP_Y,
+  toSavedCardLayout,
+  type WorkflowBoardBounds,
+  type WorkspaceCameraState,
+  type WorkspaceCardLayout,
+  type WorkspaceResizeDir
+} from '../../shared/workspace-layout';
 import type {
   CardBoundsPayload,
   CardDblClickAction,
@@ -30,44 +55,16 @@ import { YouTubeCard } from './YouTubeCard';
 import { WechatMpCard } from './WechatMpCard';
 import { DevtoCard } from './DevtoCard';
 import { TikTokCard } from './TikTokCard';
+import { CanvasMaterialFace } from './CanvasMaterialFace';
+import { PlatformBrandIcon } from './PlatformBrandIcon';
 
 /** 原生渲染卡片（非 WebContentsView 覆盖）：YouTube 与公众号都在 renderer 内直接画。 */
 function isNativeCardPlatform(platform: PlatformId): boolean {
   return PLATFORM_CARD_MODE[platform] === 'native-card';
 }
 
-function formatNoteKindLabel(kind: MaterialNoteKind): string {
-  switch (kind) {
-    case 'link':
-      return '链接';
-    case 'image':
-      return '图片';
-    case 'video':
-      return '视频';
-    case 'text':
-    default:
-      return '文本';
-  }
-}
-
-interface CardLayout {
-  platform: PlatformId;
-  displayName: string;
-  left: number; // world X
-  top: number; // world Y
-  width: number; // world width (expanded)
-  height: number; // world height (expanded)
-  expandedHeight: number;
-  collapsed: boolean;
-  zOrder: number;
-  userZoom: number;
-}
-
-interface CameraState {
-  panX: number;
-  panY: number;
-  zoom: number;
-}
+type CardLayout = WorkspaceCardLayout;
+type CameraState = WorkspaceCameraState;
 
 interface ScreenRect {
   left: number;
@@ -76,7 +73,7 @@ interface ScreenRect {
   height: number;
 }
 
-type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+type ResizeDir = WorkspaceResizeDir;
 
 interface ActiveInteraction {
   kind: 'group-drag' | 'resize' | 'pan' | 'marquee';
@@ -111,20 +108,11 @@ interface WorkspaceCanvasProps {
   resetCameraTick: number;
   onSelectActivePlatform: (platform: PlatformId) => void;
   onRemoveNoteFromCanvas: (noteId: string) => void;
+  onChangeNotePaperTone: (noteId: string, tone: NotePaperTone) => void;
   onNoteLayoutError: (message: string) => void;
-  onTogglePlatformCard: (platform: PlatformId, open: boolean) => void;
   onShowToast: (message: string) => void;
 }
 
-const LOGO_TILE_SIZE = 54;
-const CORNER_COLLAPSE_PX = 56;
-const CARD_GAP = 18;
-const TOP_SAFE_INSET = 44;
-const TITLEBAR_CLIP_Y = 36;
-const MIN_CARD_W = 320;
-const MIN_CARD_H = 240;
-const MIN_CAMERA_ZOOM = 0.4;
-const MAX_CAMERA_ZOOM = 2.0;
 const Q_BOUNCE_EXPAND_MS = 450;
 const Q_BOUNCE_COLLAPSE_MS = 430;
 const RESIZE_DIRECTIONS: ResizeDir[] = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'];
@@ -154,7 +142,7 @@ function rectsIntersect(a: ScreenRect, b: ScreenRect): boolean {
 }
 
 function getNoteSize(position: NoteCanvasPosition) {
-  return { width: position.width ?? 248, height: position.height ?? 194 };
+  return { width: position.width ?? DEFAULT_NOTE_WIDTH, height: position.height ?? DEFAULT_NOTE_HEIGHT };
 }
 
 function getNoteRect(position: NoteCanvasPosition, camera: CameraState): ScreenRect {
@@ -167,234 +155,15 @@ function getNoteRect(position: NoteCanvasPosition, camera: CameraState): ScreenR
   };
 }
 
-function createCardLayout(platform: PlatformId, idx: number, existingCards: CardLayout[]): CardLayout {
-  const maxZ = existingCards.reduce((acc, c) => Math.max(acc, c.zOrder), 12);
-  const offset = idx * 42;
-  const width = isNativeCardPlatform(platform) ? 560 : 660;
-  const height = 780;
-  return {
-    platform,
-    displayName: PLATFORM_DISPLAY_NAMES[platform],
-    left: 28 + offset,
-    top: TOP_SAFE_INSET + (idx >= 2 ? 28 : 0),
-    width,
-    height,
-    expandedHeight: height,
-    collapsed: false,
-    zOrder: maxZ + 1,
-    userZoom: 1
-  };
+function resolveTargetPlatforms(pages: 'dual' | 'xhs' | 'csdn', project: ProjectDocument | null): PlatformId[] {
+  if (pages === 'xhs') return ['xhs'];
+  if (pages === 'csdn') return ['csdn'];
+  if (project && Array.isArray(project.openPlatforms)) {
+    return project.openPlatforms;
+  }
+  return ['xhs', 'csdn'];
 }
 
-function createInitialCards(pages: 'dual' | 'xhs' | 'csdn', openPlatforms?: PlatformId[]): CardLayout[] {
-  const targetPlatforms: PlatformId[] = [];
-  if (pages === 'dual' || pages === 'xhs') targetPlatforms.push('xhs');
-  if (pages === 'dual' || pages === 'csdn') targetPlatforms.push('csdn');
-  if (Array.isArray(openPlatforms)) {
-    for (const pid of openPlatforms) {
-      if (!targetPlatforms.includes(pid)) targetPlatforms.push(pid);
-    }
-  }
-  const list: CardLayout[] = [];
-  targetPlatforms.forEach((platform, idx) => {
-    list.push({
-      platform,
-      displayName: PLATFORM_DISPLAY_NAMES[platform],
-      left: idx === 0 ? 28 : idx === 1 ? 706 : 28 + idx * 64,
-      top: TOP_SAFE_INSET + (idx >= 2 ? 28 : 0),
-      width: isNativeCardPlatform(platform) ? 560 : 660,
-      height: 780,
-      expandedHeight: 780,
-      collapsed: false,
-      zOrder: 11 + idx,
-      userZoom: 1
-    });
-  });
-  return list;
-}
-
-function renderPlatformLogo(platform: PlatformId, tilePx = 54) {
-  if (platform === 'xhs') {
-    const fontSize = Math.max(10, Math.round(tilePx * 0.255));
-    return (
-      <span
-        style={{
-          fontSize,
-          fontWeight: 800,
-          letterSpacing: '-0.03em',
-          lineHeight: 1,
-          color: '#ffffff',
-          fontFamily: '"PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif'
-        }}
-      >
-        小红书
-      </span>
-    );
-  }
-  if (platform === 'douyin') {
-    const fontSize = Math.max(11, Math.round(tilePx * 0.29));
-    return (
-      <span
-        style={{
-          fontSize,
-          fontWeight: 800,
-          lineHeight: 1,
-          color: '#ffffff',
-          textShadow: '-1px -1px 0 #00f2ea, 1px 1px 0 #ff0050'
-        }}
-      >
-        抖音
-      </span>
-    );
-  }
-  if (platform === 'youtube') {
-    const svgSize = Math.max(22, Math.round(tilePx * 0.56));
-    return (
-      <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
-        <rect x="4" y="8" width="28" height="20" rx="6" fill="#ffffff" />
-        <polygon points="15,13 24,18 15,23" fill="#dc2626" />
-      </svg>
-    );
-  }
-  if (platform === 'kuaishou') {
-    const fontSize = Math.max(11, Math.round(tilePx * 0.29));
-    return (
-      <span
-        style={{
-          fontSize,
-          fontWeight: 800,
-          lineHeight: 1,
-          color: '#ffffff'
-        }}
-      >
-        快手
-      </span>
-    );
-  }
-  if (platform === 'bilibili') {
-    const fontSize = Math.max(10, Math.round(tilePx * 0.28));
-    return (
-      <span
-        style={{
-          fontSize,
-          fontWeight: 800,
-          lineHeight: 1,
-          color: '#ffffff',
-          letterSpacing: '-0.5px'
-        }}
-      >
-        bilibili
-      </span>
-    );
-  }
-  if (platform === 'wechat-channels') {
-    const fontSize = Math.max(10, Math.round(tilePx * 0.26));
-    return (
-      <span
-        style={{
-          fontSize,
-          fontWeight: 800,
-          lineHeight: 1,
-          color: '#ffffff',
-          letterSpacing: '-0.02em'
-        }}
-      >
-        视频号
-      </span>
-    );
-  }
-  if (platform === 'wechat-mp') {
-    const svgSize = Math.max(22, Math.round(tilePx * 0.56));
-    return (
-      <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
-        <ellipse cx="14" cy="14" rx="9" ry="7" fill="#2aae67" />
-        <circle cx="11" cy="13" r="1.2" fill="#ffffff" />
-        <circle cx="16.5" cy="13" r="1.2" fill="#ffffff" />
-        <path d="M10 20 L8 23 L12.5 21.5 Z" fill="#2aae67" />
-        <ellipse cx="24" cy="23" rx="7" ry="5.5" fill="#4cc97f" />
-        <circle cx="22" cy="22.5" r="1" fill="#ffffff" />
-        <circle cx="26" cy="22.5" r="1" fill="#ffffff" />
-        <path d="M28 27 L30 29.5 L26 28.5 Z" fill="#4cc97f" />
-      </svg>
-    );
-  }
-  if (platform === 'devto') {
-    const fontSize = Math.max(11, Math.round(tilePx * 0.30));
-    return (
-      <span
-        style={{
-          fontSize,
-          fontWeight: 900,
-          letterSpacing: '0.02em',
-          lineHeight: 1,
-          color: '#ffffff',
-          fontFamily: '"JetBrains Mono", "Consolas", "Segoe UI", monospace'
-        }}
-      >
-        DEV
-      </span>
-    );
-  }
-  if (platform === 'juejin') {
-    const fontSize = Math.max(11, Math.round(tilePx * 0.28));
-    return (
-      <span
-        style={{
-          fontSize,
-          fontWeight: 800,
-          lineHeight: 1,
-          color: '#ffffff'
-        }}
-      >
-        掘金
-      </span>
-    );
-  }
-  if (platform === 'zhihu') {
-    const fontSize = Math.max(11, Math.round(tilePx * 0.28));
-    return (
-      <span
-        style={{
-          fontSize,
-          fontWeight: 800,
-          lineHeight: 1,
-          color: '#ffffff'
-        }}
-      >
-        知乎
-      </span>
-    );
-  }
-  if (platform === 'tiktok') {
-    const fontSize = Math.max(10, Math.round(tilePx * 0.27));
-    return (
-      <span
-        style={{
-          fontSize,
-          fontWeight: 900,
-          lineHeight: 1,
-          letterSpacing: '-0.02em',
-          color: '#ffffff',
-          textShadow: '-1px -1px 0 #25f4ee, 1px 1px 0 #fe2c55'
-        }}
-      >
-        TikTok
-      </span>
-    );
-  }
-  const svgSize = Math.max(22, Math.round(tilePx * 0.56));
-  return (
-    <svg width={svgSize} height={svgSize} viewBox="0 0 36 36" fill="none" aria-hidden="true">
-      <path
-        d="M25.6 11.4C23.7 9.4 21.0 8.2 18.0 8.2C12.3 8.2 7.8 12.6 7.8 18C7.8 23.4 12.3 27.8 18.0 27.8C21.1 27.8 23.8 26.5 25.7 24.4"
-        stroke="#ffffff"
-        strokeWidth="4.2"
-        strokeLinecap="round"
-      />
-      <circle cx="24.5" cy="18" r="2.6" fill="#ffffff" />
-    </svg>
-  );
-}
 
 function createPlatformRecord<T>(value: T): Record<PlatformId, T> {
   return {
@@ -426,8 +195,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   resetCameraTick,
   onSelectActivePlatform,
   onRemoveNoteFromCanvas,
+  onChangeNotePaperTone,
   onNoteLayoutError,
-  onTogglePlatformCard,
   onShowToast
 }) => {
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -437,9 +206,26 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const lastAppliedZoomRef = useRef<Record<PlatformId, number>>(createPlatformRecord(1));
   const lastSelectionCursorRef = useRef<string>('default');
   const bounceTimersRef = useRef<Record<PlatformId, number | null>>(createPlatformRecord(null));
+  const rememberedCardsRef = useRef<Partial<Record<PlatformId, SavedWorkspaceCardLayout>>>(
+    project?.workspaceLayout?.cards ? { ...project.workspaceLayout.cards } : {}
+  );
 
-  const [cards, setCards] = useState<CardLayout[]>(() => createInitialCards(pages, project?.openPlatforms));
-  const [camera, setCamera] = useState<CameraState>({ panX: 0, panY: 0, zoom: 1 });
+  const [cards, setCards] = useState<CardLayout[]>(() => {
+    const initialW = typeof window !== 'undefined' ? window.innerWidth || 1520 : 1520;
+    const initialH = typeof window !== 'undefined' ? window.innerHeight || 940 : 940;
+    return buildInitialCardsForViewport(
+      resolveTargetPlatforms(pages, project),
+      project?.workspaceLayout?.cards,
+      initialW,
+      initialH
+    );
+  });
+  const [camera, setCamera] = useState<CameraState>(() => {
+    const initialW = typeof window !== 'undefined' ? window.innerWidth || 1520 : 1520;
+    const initialH = typeof window !== 'undefined' ? window.innerHeight || 940 : 940;
+    const savedCam = project?.workspaceLayout?.camera;
+    return clampCameraToBoard(savedCam ?? { panX: 0, panY: 0, zoom: 1 }, initialW, initialH);
+  });
   const [ctrlMode, setCtrlMode] = useState(false);
   const [shiftZoomMode, setShiftZoomMode] = useState(false);
   const [shiftHoveredPlatform, setShiftHoveredPlatform] = useState<PlatformId | null>(null);
@@ -453,8 +239,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [workspaceSize, setWorkspaceSize] = useState({ width: 0, height: 0 });
   const [dropHitPlatform, setDropHitPlatform] = useState<PlatformId | null>(null);
   const dropHitTimerRef = useRef<number | null>(null);
-  const initializedLayoutRef = useRef(false);
-  const syncedInitialOpenPlatformsRef = useRef(false);
+  const hydratedProjectLayoutRef = useRef(false);
+  const workspaceSizeRef = useRef(workspaceSize);
+  workspaceSizeRef.current = workspaceSize;
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
 
   const cardsRef = useRef(cards);
   cardsRef.current = cards;
@@ -479,6 +270,39 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const qBouncingRef = useRef(qBouncing);
   qBouncingRef.current = qBouncing;
 
+  const getViewportDimensions = useCallback(() => {
+    const el = canvasRef.current;
+    const width = el?.clientWidth || workspaceSizeRef.current.width || window.innerWidth || 1520;
+    const height = el?.clientHeight || workspaceSizeRef.current.height || window.innerHeight || 940;
+    return { width, height };
+  }, []);
+
+  const getCurrentBoard = useCallback((): WorkflowBoardBounds => {
+    const { width, height } = getViewportDimensions();
+    return computeWorkflowBoardBounds(width, height);
+  }, [getViewportDimensions]);
+
+  const persistWorkspaceLayout = useCallback(
+    (nextCards: readonly CardLayout[], nextCamera: CameraState, immediate: boolean) => {
+      const board = getCurrentBoard();
+      for (const card of nextCards) {
+        rememberedCardsRef.current[card.platform] = toSavedCardLayout(card);
+      }
+      const snapshot = buildWorkspaceLayoutSnapshot(
+        nextCards,
+        rememberedCardsRef.current,
+        nextCamera,
+        board
+      );
+      if (immediate) {
+        void window.gaoChuangApi.saveWorkspaceLayout(snapshot).catch(() => null);
+      } else {
+        window.gaoChuangApi.stageWorkspaceLayout(snapshot);
+      }
+    },
+    [getCurrentBoard]
+  );
+
   const updateNotePreviews = useCallback((updates: Record<string, NoteCanvasPosition>) => {
     const next = { ...notePreviewsRef.current, ...updates };
     notePreviewsRef.current = next;
@@ -496,13 +320,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, []);
 
   const saveNoteLayouts = useCallback((noteIds: string[]) => {
+    const board = getCurrentBoard();
     const committed: Record<string, NoteCanvasPosition> = {};
     for (const id of noteIds) {
       const timer = noteZoomTimersRef.current.get(id);
       if (timer !== undefined) window.clearTimeout(timer);
       noteZoomTimersRef.current.delete(id);
       const preview = notePreviewsRef.current[id];
-      if (preview) committed[id] = preview;
+      if (preview) committed[id] = clampNoteToBoard(preview, board);
     }
     const updates = Object.entries(committed).map(([noteId, position]) => ({ noteId, position }));
     if (!updates.length) return;
@@ -511,21 +336,48 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }).catch(() => {
       noteLayoutErrorRef.current('便签布局保存失败。');
     }).finally(() => clearNotePreviews(committed));
-  }, [clearNotePreviews]);
+  }, [clearNotePreviews, getCurrentBoard]);
 
   useEffect(() => {
     const timers = noteZoomTimersRef.current;
+    const flushOnUnload = () => {
+      const board = getCurrentBoard();
+      const pendingNotes = Object.entries(notePreviewsRef.current).map(([noteId, position]) => ({
+        noteId,
+        position: clampNoteToBoard(position, board)
+      }));
+      if (pendingNotes.length > 0) {
+        window.gaoChuangApi.stageCanvasNotes(pendingNotes);
+      }
+      const activeInter = interactionRef.current;
+      if (activeInter && activeInter.movedEnough && activeInter.kind !== 'marquee') {
+        persistWorkspaceLayout(cardsRef.current, cameraRef.current, false);
+      }
+    };
+    window.addEventListener('beforeunload', flushOnUnload);
+    window.addEventListener('pagehide', flushOnUnload);
     return () => {
+      window.removeEventListener('beforeunload', flushOnUnload);
+      window.removeEventListener('pagehide', flushOnUnload);
       for (const timer of timers.values()) window.clearTimeout(timer);
       timers.clear();
     };
-  }, []);
+  }, [getCurrentBoard, persistWorkspaceLayout]);
+
+  const resetCameraToDefault = useCallback(() => {
+    const { width, height } = getViewportDimensions();
+    const board = computeWorkflowBoardBounds(width, height);
+    const nextCamera = clampCameraToBoard({ panX: 0, panY: 0, zoom: 1 }, width, height, board);
+    cameraRef.current = nextCamera;
+    setCamera(nextCamera);
+    persistWorkspaceLayout(cardsRef.current, nextCamera, true);
+  }, [getViewportDimensions, persistWorkspaceLayout]);
 
   useEffect(() => {
     if (resetCameraTick > 0) {
-      setCamera({ panX: 0, panY: 0, zoom: 1 });
+      resetCameraToDefault();
     }
-  }, [resetCameraTick]);
+  }, [resetCameraTick, resetCameraToDefault]);
 
   // Keep native selection shield in sync with selectedPlatforms so selected boards can be dragged smoothly over WebContentsViews
   useEffect(() => {
@@ -561,50 +413,84 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     };
   }, []);
 
+  // Hydrate saved cards & camera ONCE when both project and real viewport size are ready (never overwrites saved positions)
   useEffect(() => {
-    if (!project || syncedInitialOpenPlatformsRef.current) return;
-    syncedInitialOpenPlatformsRef.current = true;
-    const desired = project.openPlatforms || [];
-    if (desired.length === 0) return;
-    setCards((prev) => {
-      const next = [...prev];
-      desired.forEach((pid, idx) => {
-        if (!next.some((c) => c.platform === pid)) {
-          next.push(createCardLayout(pid, idx, next));
-        }
-      });
-      return next;
-    });
-  }, [project]);
+    if (!project || workspaceSize.width <= 0 || workspaceSize.height <= 0 || hydratedProjectLayoutRef.current) {
+      return;
+    }
+    hydratedProjectLayoutRef.current = true;
+    const savedCards = project.workspaceLayout?.cards;
+    if (savedCards) {
+      rememberedCardsRef.current = { ...savedCards };
+    }
+    const board = computeWorkflowBoardBounds(workspaceSize.width, workspaceSize.height);
+    const targetPlatforms = resolveTargetPlatforms(pages, project);
+    const hydratedCards = buildInitialCardsForViewport(
+      targetPlatforms,
+      savedCards,
+      workspaceSize.width,
+      workspaceSize.height,
+      board
+    );
+    zCounterRef.current = hydratedCards.reduce((acc, c) => Math.max(acc, c.zOrder), 20);
+    cardsRef.current = hydratedCards;
+    setCards(hydratedCards);
+
+    const nextCam = clampCameraToBoard(
+      project.workspaceLayout?.camera ?? { panX: 0, panY: 0, zoom: 1 },
+      workspaceSize.width,
+      workspaceSize.height,
+      board
+    );
+    cameraRef.current = nextCam;
+    setCamera(nextCam);
+  }, [pages, project, workspaceSize.height, workspaceSize.width]);
 
   useEffect(() => {
     const offToggle = window.gaoChuangApi.onPlatformCardToggleRequested(({ platform, open }) => {
-      setCards((prev) => {
-        const exists = prev.some((c) => c.platform === platform);
-        if (open) {
-          if (exists) {
-            zCounterRef.current += 1;
-            const nextZ = zCounterRef.current;
-            return prev.map((c) =>
-              c.platform === platform ? { ...c, collapsed: false, zOrder: nextZ } : c
-            );
-          }
-          zCounterRef.current += 1;
-          const card = createCardLayout(platform, prev.length, prev);
-          card.zOrder = zCounterRef.current;
-          return [...prev, card];
+      const board = getCurrentBoard();
+      const prev = cardsRef.current;
+      const existing = prev.find((c) => c.platform === platform);
+      let nextCards = prev;
+      let changed = false;
+
+      if (open) {
+        zCounterRef.current += 1;
+        const nextZ = zCounterRef.current;
+        if (existing) {
+          nextCards = prev.map((c) =>
+            c.platform === platform
+              ? clampCardToBoard({ ...c, collapsed: false, zOrder: nextZ }, board)
+              : c
+          );
+          changed = true;
+        } else {
+          const card = placeSingleNewCardWithinBoard(
+            platform,
+            prev,
+            rememberedCardsRef.current[platform],
+            nextZ,
+            board
+          );
+          nextCards = [...prev, card];
+          changed = true;
         }
-        if (!exists) return prev;
-        return prev.filter((c) => c.platform !== platform);
-      });
-      if (!open) {
-        setSelectedPlatforms((prev) => prev.filter((p) => p !== platform));
-      } else {
         onSelectActivePlatform(platform);
+      } else if (existing) {
+        rememberedCardsRef.current[platform] = toSavedCardLayout(existing);
+        nextCards = prev.filter((c) => c.platform !== platform);
+        changed = true;
+        setSelectedPlatforms((sel) => sel.filter((p) => p !== platform));
+      }
+
+      if (changed) {
+        cardsRef.current = nextCards;
+        setCards(nextCards);
+        persistWorkspaceLayout(nextCards, cameraRef.current, true);
       }
     });
     return () => offToggle();
-  }, [onSelectActivePlatform]);
+  }, [getCurrentBoard, onSelectActivePlatform, persistWorkspaceLayout]);
 
   useEffect(() => {
     return () => {
@@ -620,8 +506,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const left = Math.round(c.panX + card.left * c.zoom);
     const top = Math.round(c.panY + card.top * c.zoom);
     if (card.collapsed) {
-      const tile = Math.max(38, Math.round(LOGO_TILE_SIZE * c.zoom));
-      return { left, top, width: tile, height: tile };
+      const tile = Math.max(28, Math.round(LOGO_TILE_SIZE * c.zoom));
+      const b = getCurrentBoard();
+      const minLeft = Math.round(c.panX + b.minX * c.zoom);
+      const maxLeft = Math.max(minLeft, Math.round(c.panX + b.maxX * c.zoom) - tile);
+      const minTop = Math.round(c.panY + b.minY * c.zoom);
+      const maxTop = Math.max(minTop, Math.round(c.panY + b.maxY * c.zoom) - tile);
+      return { left: clamp(left, minLeft, maxLeft), top: clamp(top, minTop, maxTop), width: tile, height: tile };
     }
     if (isNativeCardPlatform(card.platform)) {
       return { left, top, width: card.width * c.zoom, height: card.height * c.zoom };
@@ -629,10 +520,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     return {
       left,
       top,
-      width: Math.max(240, Math.round(card.width * c.zoom)),
-      height: Math.max(160, Math.round(card.height * c.zoom))
+      width: Math.max(48, Math.round(card.width * c.zoom)),
+      height: Math.max(36, Math.round(card.height * c.zoom))
     };
-  }, []);
+  }, [getCurrentBoard]);
 
   const syncNativeBounds = useCallback((snapshot?: CardLayout[]) => {
     const list = snapshot || cardsRef.current;
@@ -710,7 +601,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         y: Math.round(rect.top),
         width: w,
         height: h,
-        // Keep native WebContentsView hidden during the 400ms Q-bounce expand/collapse so webpage never reflows mid-animation
         visible,
         zOrder: card.zOrder
       };
@@ -734,7 +624,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       syncNativeBounds(cards);
       for (const card of cards) {
         if (PLATFORM_CARD_MODE[card.platform] !== 'webview') continue;
-        const targetZoom = Math.round(clamp(card.userZoom * camera.zoom, 0.25, 2.5) * 100) / 100;
+        const targetZoom = Math.round(clamp(card.userZoom * camera.zoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
         if (Math.abs(lastAppliedZoomRef.current[card.platform] - targetZoom) >= 0.02) {
           lastAppliedZoomRef.current[card.platform] = targetZoom;
           void window.gaoChuangApi.setCardZoom(card.platform, targetZoom);
@@ -748,10 +638,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     (platform: PlatformId) => {
       zCounterRef.current += 1;
       const nextZ = zCounterRef.current;
-      setCards((prev) => prev.map((c) => (c.platform === platform ? { ...c, zOrder: nextZ } : c)));
+      const nextCards = cardsRef.current.map((c) => (c.platform === platform ? { ...c, zOrder: nextZ } : c));
+      cardsRef.current = nextCards;
+      setCards(nextCards);
+      persistWorkspaceLayout(nextCards, cameraRef.current, false);
       onSelectActivePlatform(platform);
     },
-    [onSelectActivePlatform]
+    [onSelectActivePlatform, persistWorkspaceLayout]
   );
 
   const triggerQBounce = useCallback((platform: PlatformId, durationMs: number) => {
@@ -772,16 +665,21 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       // Enable CSS Q-bounce transition first, then expand on next frame so Chromium always animates 54x54 -> WxH smoothly
       triggerQBounce(platform, Q_BOUNCE_EXPAND_MS);
       requestAnimationFrame(() => {
-        setCards((prev) =>
-          prev.map((c) =>
-            c.platform === platform
-              ? { ...c, collapsed: false, height: Math.max(MIN_CARD_H, c.expandedHeight) }
-              : c
-          )
+        const board = getCurrentBoard();
+        const nextCards = cardsRef.current.map((c) =>
+          c.platform === platform
+            ? clampCardToBoard(
+                { ...c, collapsed: false, height: Math.max(MIN_CARD_H, c.expandedHeight) },
+                board
+              )
+            : c
         );
+        cardsRef.current = nextCards;
+        setCards(nextCards);
+        persistWorkspaceLayout(nextCards, cameraRef.current, true);
       });
     },
-    [bringToFront, triggerQBounce]
+    [bringToFront, getCurrentBoard, persistWorkspaceLayout, triggerQBounce]
   );
 
   const collapseBoard = useCallback(
@@ -790,17 +688,21 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       // Hide WebContentsView & enable CSS Q-bounce transition first, then collapse WxH -> 54x54 on next frame
       triggerQBounce(platform, Q_BOUNCE_COLLAPSE_MS);
       requestAnimationFrame(() => {
-        setCards((prev) =>
-          prev.map((c) =>
-            c.platform === platform ? { ...c, collapsed: true, expandedHeight: c.height } : c
-          )
+        const board = getCurrentBoard();
+        const nextCards = cardsRef.current.map((c) =>
+          c.platform === platform
+            ? clampCardToBoard({ ...c, collapsed: true, expandedHeight: c.height }, board)
+            : c
         );
+        cardsRef.current = nextCards;
+        setCards(nextCards);
+        persistWorkspaceLayout(nextCards, cameraRef.current, true);
       });
     },
-    [triggerQBounce]
+    [getCurrentBoard, persistWorkspaceLayout, triggerQBounce]
   );
 
-  // Initialize initial dual-card placement once on mount; never squeeze canvas on sidebar toggle
+  // Track viewport size; clamp camera & modules to the 20% workflow board on resize without overwriting saved layouts
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
@@ -809,34 +711,26 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const w = el.clientWidth;
       const h = el.clientHeight;
       if (w <= 0 || h <= 0) return;
-      setWorkspaceSize({ width: w, height: h });
+      workspaceSizeRef.current = { width: w, height: h };
+      setWorkspaceSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
 
-      if (!initializedLayoutRef.current) {
-        initializedLayoutRef.current = true;
-        setCards((prev) => {
-          const cardH = Math.max(420, h - TOP_SAFE_INSET - CARD_GAP);
-          const margin = 24;
-          if (prev.length === 1) {
-            const cardW = Math.max(MIN_CARD_W, w - margin * 2);
-            return prev.map((c) => ({
-              ...c,
-              left: margin,
-              top: TOP_SAFE_INSET,
-              width: cardW,
-              height: cardH,
-              expandedHeight: cardH
-            }));
-          }
-          const eachW = Math.max(MIN_CARD_W, Math.floor((w - margin * 2 - CARD_GAP) / 2));
-          return prev.map((c, idx) => ({
-            ...c,
-            left: margin + idx * (eachW + CARD_GAP),
-            top: TOP_SAFE_INSET,
-            width: eachW,
-            height: cardH,
-            expandedHeight: cardH
-          }));
-        });
+      if (hydratedProjectLayoutRef.current) {
+        const board = computeWorkflowBoardBounds(w, h);
+        const clampedCam = clampCameraToBoard(cameraRef.current, w, h, board);
+        if (
+          clampedCam.panX !== cameraRef.current.panX ||
+          clampedCam.panY !== cameraRef.current.panY ||
+          clampedCam.zoom !== cameraRef.current.zoom
+        ) {
+          cameraRef.current = clampedCam;
+          setCamera(clampedCam);
+        }
+        const prevCards = cardsRef.current;
+        const clampedCards = prevCards.map((c) => clampCardToBoard(c, board));
+        if (clampedCards.some((c, i) => c !== prevCards[i])) {
+          cardsRef.current = clampedCards;
+          setCards(clampedCards);
+        }
       }
     };
 
@@ -966,28 +860,39 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     setShiftHoveredPlatform(hit && !hit.card.collapsed ? hit.card.platform : null);
   }, [findNoteAt, findTopBoardAt]);
 
-  // Zoom overall canvas camera anchored smoothly at cursor position (Ctrl + Wheel)
+  // Zoom overall canvas camera anchored smoothly at cursor position (Ctrl + Wheel), bounded by the 20% workflow board
   const applyCameraWheel = useCallback((clientX: number, clientY: number, deltaX: number, deltaY: number) => {
     const el = canvasRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const cx = clientX - rect.left;
     const cy = clientY - rect.top;
+    const prev = cameraRef.current;
+    const board = computeWorkflowBoardBounds(rect.width, rect.height);
 
-    setCamera((prev) => {
-      const zoomFactor = Math.exp(-deltaY * 0.0014);
-      const nextZoom = Math.round(clamp(prev.zoom * zoomFactor, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM) * 1000) / 1000;
-      const worldX = (cx - prev.panX) / prev.zoom;
-      const worldY = (cy - prev.panY) / prev.zoom;
-      const nextPanX = cx - worldX * nextZoom - deltaX * 0.85;
-      const nextPanY = cy - worldY * nextZoom;
-      return {
-        panX: Math.round(nextPanX * 10) / 10,
-        panY: Math.round(nextPanY * 10) / 10,
-        zoom: nextZoom
-      };
-    });
-  }, []);
+    const zoomFactor = Math.exp(-deltaY * 0.0014);
+    const nextZoom = Math.round(clamp(prev.zoom * zoomFactor, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM) * 1000) / 1000;
+    const worldX = (cx - prev.panX) / prev.zoom;
+    const worldY = (cy - prev.panY) / prev.zoom;
+    const nextPanX = cx - worldX * nextZoom - deltaX * 0.85;
+    const nextPanY = cy - worldY * nextZoom;
+    const nextCamera = clampCameraToBoard(
+      { panX: nextPanX, panY: nextPanY, zoom: nextZoom },
+      rect.width,
+      rect.height,
+      board
+    );
+    if (
+      nextCamera.panX === prev.panX &&
+      nextCamera.panY === prev.panY &&
+      nextCamera.zoom === prev.zoom
+    ) {
+      return;
+    }
+    cameraRef.current = nextCamera;
+    setCamera(nextCamera);
+    persistWorkspaceLayout(cardsRef.current, nextCamera, false);
+  }, [persistWorkspaceLayout]);
 
   // Shift long-press + Wheel over an expanded work page: zoom ONLY that page's internal layout centered at cursor
   const applyHoveredCardWheelZoom = useCallback(
@@ -1004,7 +909,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         const { minZoom, maxZoom } = NOTE_CANVAS_LIMITS;
         const zoom = Math.round(clamp(contentZoom * Math.exp(-primaryDelta * 0.0016), minZoom, maxZoom) * 100) / 100;
         if (zoom === contentZoom) return;
-        updateNotePreviews({ [note.id]: { ...position, contentZoom: zoom } });
+        const nextPos = clampNoteToBoard({ ...position, contentZoom: zoom }, getCurrentBoard());
+        updateNotePreviews({ [note.id]: nextPos });
+        window.gaoChuangApi.stageCanvasNotes([{ noteId: note.id, position: nextPos }]);
         const previousTimer = noteZoomTimersRef.current.get(note.id);
         if (previousTimer !== undefined) window.clearTimeout(previousTimer);
         noteZoomTimersRef.current.set(note.id, window.setTimeout(() => saveNoteLayouts([note.id]), 160));
@@ -1024,7 +931,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const nextUserZoom = Math.round(clamp(hit.card.userZoom * zoomFactor, 0.5, 2.0) * 100) / 100;
       if (Math.abs(nextUserZoom - hit.card.userZoom) < 0.005) return;
 
-      const combinedZoom = Math.round(clamp(nextUserZoom * cameraRef.current.zoom, 0.25, 2.5) * 100) / 100;
+      const combinedZoom = Math.round(clamp(nextUserZoom * cameraRef.current.zoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
       lastAppliedZoomRef.current[hit.card.platform] = combinedZoom;
       if (PLATFORM_CARD_MODE[hit.card.platform] === 'webview') {
         void window.gaoChuangApi.setCardZoom(hit.card.platform, combinedZoom, {
@@ -1033,11 +940,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         });
       }
 
-      setCards((prev) =>
-        prev.map((c) => (c.platform === hit.card.platform ? { ...c, userZoom: nextUserZoom } : c))
+      const nextCards = cardsRef.current.map((c) =>
+        c.platform === hit.card.platform ? { ...c, userZoom: nextUserZoom } : c
       );
+      cardsRef.current = nextCards;
+      setCards(nextCards);
+      persistWorkspaceLayout(nextCards, cameraRef.current, false);
     },
-    [findNoteAt, findTopBoardAt, saveNoteLayouts, updateNotePreviews]
+    [findNoteAt, findTopBoardAt, getCurrentBoard, persistWorkspaceLayout, saveNoteLayouts, updateNotePreviews]
   );
 
   const applyInteractionPoint = useCallback(
@@ -1047,13 +957,25 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       const dx = clientX - inter.startClientX;
       const dy = clientY - inter.startClientY;
+      const { width: viewW, height: viewH } = getViewportDimensions();
+      const board = computeWorkflowBoardBounds(viewW, viewH);
 
       if (inter.kind === 'pan') {
-        setCamera((prev) => ({
-          ...prev,
-          panX: Math.round(inter.origPanX + dx),
-          panY: Math.round(inter.origPanY + dy)
-        }));
+        if (!inter.movedEnough && Math.hypot(dx, dy) >= 1) {
+          inter.movedEnough = true;
+        }
+        const nextCamera = clampCameraToBoard(
+          {
+            panX: Math.round(inter.origPanX + dx),
+            panY: Math.round(inter.origPanY + dy),
+            zoom: cameraRef.current.zoom
+          },
+          viewW,
+          viewH,
+          board
+        );
+        cameraRef.current = nextCamera;
+        setCamera(nextCamera);
         return;
       }
 
@@ -1075,7 +997,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         setSelectedPlatforms(hitPlatforms);
         setSelectedNoteIds(notesRef.current.filter((note) => {
           const position = note.canvasPosition && (notePreviewsRef.current[note.id] ?? note.canvasPosition);
-          return position && rectsIntersect(box, getNoteRect(position, cameraRef.current));
+          return position && rectsIntersect(box, getNoteRect(clampNoteToBoard(position, board), cameraRef.current));
         }).map((note) => note.id));
         return;
       }
@@ -1092,27 +1014,52 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           window.gaoChuangApi.setInteractionShield(true, 'grabbing');
         }
         const origins = inter.groupOrigins;
-        const minWorldTop = (TITLEBAR_CLIP_Y - cameraRef.current.panY) / z;
-        setCards((prev) =>
-          prev.map((c) => {
+        const noteEntries = Object.entries(inter.noteOrigins ?? {});
+        const groupBoxes = [
+          ...cardsRef.current.flatMap((c) => {
+            const orig = origins[c.platform];
+            if (!orig) return [];
+            const foot = getCardWorldFootprint(c);
+            return [{ left: orig.left, top: orig.top, width: foot.width, height: foot.height }];
+          }),
+          ...noteEntries.map(([, origin]) => {
+            const size = getNoteSize(origin);
+            return { left: origin.canvasX, top: origin.canvasY, width: size.width, height: size.height };
+          })
+        ];
+        const { dx: clampedDx, dy: clampedDy } = clampGroupDragDelta(wdx, wdy, groupBoxes, board);
+
+        if (Object.keys(origins).length > 0) {
+          const nextCards = cardsRef.current.map((c) => {
             const orig = origins[c.platform];
             if (!orig) return c;
-            return {
-              ...c,
-              left: Math.round(orig.left + wdx),
-              top: Math.round(Math.max(minWorldTop, orig.top + wdy))
-            };
-          })
-        );
-        const notes = Object.entries(inter.noteOrigins ?? {});
-        if (notes.length) {
-          const minNoteTop = Math.min(...notes.map(([, position]) => position.canvasY));
-          const noteDeltaY = Math.max(wdy, Math.min(0, minWorldTop - minNoteTop));
-          inter.noteDrafts = Object.fromEntries(notes.map(([id, origin]) => [id, {
-            ...origin,
-            canvasX: Math.round(origin.canvasX + wdx),
-            canvasY: Math.round(origin.canvasY + noteDeltaY)
-          }]));
+            return clampCardToBoard(
+              {
+                ...c,
+                left: Math.round(orig.left + clampedDx),
+                top: Math.round(orig.top + clampedDy)
+              },
+              board
+            );
+          });
+          cardsRef.current = nextCards;
+          setCards(nextCards);
+        }
+
+        if (noteEntries.length) {
+          inter.noteDrafts = Object.fromEntries(
+            noteEntries.map(([id, origin]) => [
+              id,
+              clampNoteToBoard(
+                {
+                  ...origin,
+                  canvasX: Math.round(origin.canvasX + clampedDx),
+                  canvasY: Math.round(origin.canvasY + clampedDy)
+                },
+                board
+              )
+            ])
+          );
           updateNotePreviews(inter.noteDrafts);
         }
         return;
@@ -1122,17 +1069,25 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         const dir = inter.dir;
         const origin = inter.noteOrigins?.[inter.noteId];
         if (!origin) return;
-        const { minWidth, minHeight, maxSize } = NOTE_CANVAS_LIMITS;
-        const width = clamp(inter.origWidth + (dir.includes('w') ? -wdx : dir.includes('e') ? wdx : 0), minWidth, maxSize);
-        const height = clamp(inter.origHeight + (dir.includes('n') ? -wdy : dir.includes('s') ? wdy : 0), minHeight, maxSize);
+        const resized = clampNoteResize(
+          { left: inter.origLeft, top: inter.origTop, width: inter.origWidth, height: inter.origHeight },
+          dir,
+          wdx,
+          wdy,
+          board
+        );
+        inter.movedEnough = true;
         inter.noteDrafts = {
-          [inter.noteId]: {
-            ...origin,
-            canvasX: Math.round(inter.origLeft + (dir.includes('w') ? inter.origWidth - width : 0)),
-            canvasY: Math.round(inter.origTop + (dir.includes('n') ? inter.origHeight - height : 0)),
-            width: Math.round(width),
-            height: Math.round(height)
-          }
+          [inter.noteId]: clampNoteToBoard(
+            {
+              ...origin,
+              canvasX: resized.left,
+              canvasY: resized.top,
+              width: resized.width,
+              height: resized.height
+            },
+            board
+          )
         };
         updateNotePreviews(inter.noteDrafts);
         return;
@@ -1140,48 +1095,34 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       if (inter.kind === 'resize' && inter.platform && inter.dir) {
         const dir = inter.dir;
-        let nextLeft = inter.origLeft;
-        let nextTop = inter.origTop;
-        let nextW = inter.origWidth;
-        let nextH = inter.origHeight;
-
-        if (dir.includes('e')) {
-          nextW = Math.max(MIN_CARD_W, inter.origWidth + wdx);
-        }
-        if (dir.includes('s')) {
-          nextH = Math.max(MIN_CARD_H, inter.origHeight + wdy);
-        }
-        if (dir.includes('w')) {
-          const maxLeft = inter.origLeft + inter.origWidth - MIN_CARD_W;
-          const proposedLeft = Math.min(maxLeft, inter.origLeft + wdx);
-          nextW = inter.origWidth + (inter.origLeft - proposedLeft);
-          nextLeft = proposedLeft;
-        }
-        if (dir.includes('n')) {
-          const minWorldTop = (TITLEBAR_CLIP_Y - cameraRef.current.panY) / z;
-          const maxTop = inter.origTop + inter.origHeight - MIN_CARD_H;
-          const proposedTop = Math.max(minWorldTop, Math.min(maxTop, inter.origTop + wdy));
-          nextH = inter.origHeight + (inter.origTop - proposedTop);
-          nextTop = proposedTop;
-        }
-
-        setCards((prev) =>
-          prev.map((c) =>
-            c.platform === inter.platform
-              ? {
-                  ...c,
-                  left: Math.round(nextLeft),
-                  top: Math.round(nextTop),
-                  width: Math.round(nextW),
-                  height: Math.round(nextH),
-                  expandedHeight: Math.round(nextH)
-                }
-              : c
-          )
+        const resized = clampCardResize(
+          { left: inter.origLeft, top: inter.origTop, width: inter.origWidth, height: inter.origHeight },
+          dir,
+          wdx,
+          wdy,
+          board
         );
+        inter.movedEnough = true;
+        const nextCards = cardsRef.current.map((c) =>
+          c.platform === inter.platform
+            ? clampCardToBoard(
+                {
+                  ...c,
+                  left: resized.left,
+                  top: resized.top,
+                  width: resized.width,
+                  height: resized.height,
+                  expandedHeight: resized.height
+                },
+                board
+              )
+            : c
+        );
+        cardsRef.current = nextCards;
+        setCards(nextCards);
       }
     },
-    [getCardScreenRect, updateNotePreviews]
+    [getCardScreenRect, getViewportDimensions, updateNotePreviews]
   );
 
   const endInteraction = useCallback(() => {
@@ -1199,20 +1140,32 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     if (cur.kind === 'group-drag') {
       setIsDraggingSelection(false);
       window.gaoChuangApi.setInteractionShield(false);
+      if (cur.movedEnough && cur.groupOrigins && Object.keys(cur.groupOrigins).length > 0) {
+        persistWorkspaceLayout(cardsRef.current, cameraRef.current, true);
+      }
       return;
     }
 
-    if (cur.kind !== 'pan') {
-      window.gaoChuangApi.setInteractionShield(false);
+    if (cur.kind === 'pan') {
+      if (cur.movedEnough) {
+        persistWorkspaceLayout(cardsRef.current, cameraRef.current, true);
+      }
+      return;
     }
-  }, [saveNoteLayouts]);
+
+    if (cur.kind === 'resize' && cur.platform && cur.movedEnough) {
+      persistWorkspaceLayout(cardsRef.current, cameraRef.current, true);
+    }
+
+    window.gaoChuangApi.setInteractionShield(false);
+  }, [persistWorkspaceLayout, saveNoteLayouts]);
 
   // Subscribe to Ctrl camera mode, Shift long-press page zoom, platform double-click actions, Esc, & shield pointer events
   useEffect(() => {
     const offCtrl = window.gaoChuangApi.onCtrlModeChanged((active) => {
       setCtrlMode(active);
       if (!active && interactionRef.current?.kind === 'pan') {
-        interactionRef.current = null;
+        endInteraction();
       }
     });
 
@@ -1243,12 +1196,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       if (!target || target.collapsed) return;
 
       if (action.zone === 'top-left') {
-        collapseBoard(action.platform);
-      } else {
-        bringToFront(action.platform);
-        setSelectedPlatforms([action.platform]);
-        setSelectedNoteIds([]);
+        const hit = findTopBoardAt(action.contentX, action.contentY);
+        if (hit?.card.platform === action.platform && !findNoteAt(action.contentX, action.contentY)) {
+          collapseBoard(action.platform);
+          return;
+        }
       }
+      bringToFront(action.platform);
+      setSelectedPlatforms([action.platform]);
+      setSelectedNoteIds([]);
     });
 
     const onMouseMove = (e: MouseEvent) => {
@@ -1264,7 +1220,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       applyInteractionPoint(e.clientX, e.clientY);
     };
     const onMouseUp = () => endInteraction();
+    const onFoldShortcut = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.repeat || e.code !== 'KeyM' ||
+        !e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || interactionRef.current ||
+        (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable]'))) return;
+      const selected = selectedPlatformsRef.current.filter((platform) =>
+        cardsRef.current.some((card) => card.platform === platform && !card.collapsed)
+      );
+      if (selected.length === 0) return;
+      e.preventDefault();
+      selected.forEach(collapseBoard);
+    };
 
+    window.addEventListener('keydown', onFoldShortcut);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
 
@@ -1290,7 +1258,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           expandBoard(hit.card.platform);
           return;
         }
-        if (hit.localX <= CORNER_COLLAPSE_PX && hit.localY <= CORNER_COLLAPSE_PX) {
+        if (!ctrlModeRef.current && !shiftZoomModeRef.current &&
+          isWorkspaceFoldCorner(hit.localX, hit.localY, hit.rect.width, hit.rect.height)) {
           collapseBoard(hit.card.platform);
           return;
         }
@@ -1329,8 +1298,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             const dir = target?.closest<HTMLElement>('[data-note-resize]')?.dataset.noteResize as ResizeDir | undefined;
             if (dir) {
               startNoteResize(ev.contentX, ev.contentY, note, dir);
-            } else if (target?.closest('.canvas-sticky-close')) {
-              target.closest<HTMLButtonElement>('.canvas-sticky-close')?.click();
+            } else if (target?.closest('button')) {
+              target.closest<HTMLButtonElement>('button')?.click();
             } else {
               const alreadySelected = selectedNoteIdsRef.current.includes(note.id);
               const platformIds = alreadySelected ? selectedPlatformsRef.current : [];
@@ -1413,6 +1382,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       offEscape();
       offDblClick();
       offShield();
+      window.removeEventListener('keydown', onFoldShortcut);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
@@ -1553,6 +1523,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const cameraModified =
     Math.abs(camera.zoom - 1) > 0.005 || Math.abs(camera.panX) > 2 || Math.abs(camera.panY) > 2;
+  const board = computeWorkflowBoardBounds(
+    workspaceSize.width || window.innerWidth || 1520,
+    workspaceSize.height || window.innerHeight || 940
+  );
 
   return (
     <div className="main-area">
@@ -1570,49 +1544,16 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         onMouseMove={handleCanvasMouseMove}
         onMouseLeave={handleCanvasMouseLeave}
       >
-        <nav
-          className="workspace-platform-bar"
-          aria-label="工作区平台卡片开关"
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {KNOWN_PLATFORM_IDS.map((pid) => {
-            const card = cards.find((c) => c.platform === pid);
-            const isOpen = Boolean(card);
-            return (
-              <span key={pid} className={`ws-platform-chip ${isOpen ? 'is-open' : ''}`}>
-                <button
-                  type="button"
-                  className="ws-platform-chip-main"
-                  aria-pressed={isOpen}
-                  title={isOpen ? `聚焦 ${PLATFORM_DISPLAY_NAMES[pid]} 卡片` : `打开 ${PLATFORM_DISPLAY_NAMES[pid]} 卡片`}
-                  onClick={() => {
-                    if (!isOpen) {
-                      onTogglePlatformCard(pid, true);
-                    } else if (card?.collapsed) {
-                      expandBoard(pid);
-                    } else {
-                      bringToFront(pid);
-                    }
-                  }}
-                >
-                  <span className={`ws-platform-dot platform-${pid}`} aria-hidden="true" />
-                  <span>{PLATFORM_DISPLAY_NAMES[pid]}</span>
-                </button>
-                {isOpen && (
-                  <button
-                    type="button"
-                    className="ws-platform-chip-close"
-                    aria-label={`关闭 ${PLATFORM_DISPLAY_NAMES[pid]} 卡片`}
-                    title={`关闭 ${PLATFORM_DISPLAY_NAMES[pid]} 卡片（本地稿件会保留）`}
-                    onClick={() => onTogglePlatformCard(pid, false)}
-                  >
-                    ×
-                  </button>
-                )}
-              </span>
-            );
-          })}
-        </nav>
+        <div
+          className="workspace-board-boundary"
+          aria-hidden="true"
+          style={{
+            left: Math.round(camera.panX + board.minX * camera.zoom),
+            top: Math.round(camera.panY + board.minY * camera.zoom),
+            width: Math.round(board.width * camera.zoom),
+            height: Math.round(board.height * camera.zoom)
+          }}
+        />
 
         {cards.map((card) => {
           const rect = getCardScreenRect(card, camera);
@@ -1640,6 +1581,27 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 height: rect.height,
                 zIndex: card.zOrder
               }}
+              onDoubleClickCapture={(e) => {
+                if (card.collapsed || isBouncing || e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+                if (e.target instanceof Element && e.target.closest(
+                  'button, input, select, textarea, a[href], [contenteditable]:not([contenteditable="false"]), [role="button"]'
+                )) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                if (!isWorkspaceFoldCorner(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height)) return;
+                // Native card content may swallow the bubbling double-click.
+                e.preventDefault();
+                e.stopPropagation();
+                collapseBoard(card.platform);
+              }}
+              onDoubleClick={(e) => {
+                if (card.collapsed || !isNativeCardPlatform(card.platform) ||
+                  !(e.target instanceof Element && e.target.closest('.card-board-surface'))) return;
+                e.stopPropagation();
+                bringToFront(card.platform);
+                setSelectedPlatforms([card.platform]);
+                setSelectedNoteIds([]);
+              }}
+              data-workspace-platform={card.platform}
               aria-label={`${card.displayName}工作板`}
             >
               {card.collapsed ? (
@@ -1653,7 +1615,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     expandBoard(card.platform);
                   }}
                 >
-                  {renderPlatformLogo(card.platform, rect.width)}
+                  <PlatformBrandIcon platform={card.platform} />
                 </button>
               ) : (
                 <>
@@ -1662,20 +1624,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       bodySlotRefs.current[card.platform] = node;
                     }}
                     className={`card-board-surface ${isNativeCardPlatform(card.platform) ? 'is-native-card' : ''}`}
-                    onDoubleClick={
-                      isNativeCardPlatform(card.platform)
-                        ? (e) => {
-                            const r = e.currentTarget.getBoundingClientRect();
-                            if (e.clientX - r.left <= CORNER_COLLAPSE_PX && e.clientY - r.top <= CORNER_COLLAPSE_PX) {
-                              collapseBoard(card.platform);
-                            } else {
-                              bringToFront(card.platform);
-                              setSelectedPlatforms([card.platform]);
-                              setSelectedNoteIds([]);
-                            }
-                          }
-                        : undefined
-                    }
                   >
                     {isNativeCardPlatform(card.platform) && !isBouncing && (
                       <div style={{
@@ -1715,13 +1663,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     {isBouncing && (
                       <div className="card-expand-splash">
                         <div className={`card-logo-tile platform-${card.platform}`} style={{ width: 54, height: 54 }}>
-                          {renderPlatformLogo(card.platform, 54)}
+                          <PlatformBrandIcon platform={card.platform} />
                         </div>
                       </div>
                     )}
-                    <span className="card-corner-hint" />
                   </div>
-
                   {RESIZE_DIRECTIONS.map((dir) => (
                     <div
                       key={dir}
@@ -1737,20 +1683,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
         {notes.map((note) => {
             if (!note.canvasPosition) return null;
-            const position = notePreviews[note.id] ?? note.canvasPosition;
+            const position = clampNoteToBoard(notePreviews[note.id] ?? note.canvasPosition, board);
+            const noteWorldSize = getNoteSize(position);
             const rect = getNoteRect(position, camera);
-            const accent = accentForNoteKind(note.kind);
             const selected = selectedNoteIds.includes(note.id);
             const image = note.kind === 'image'
               ? images.find(({ id }) => id === note.imageAssetId)
               : undefined;
-            const excerpt = note.content || (note.kind === 'link' ? note.url : '');
-            const zoom = position.contentZoom ?? 1;
+            const isMedia = note.kind === 'image' || note.kind === 'video';
             return (
               <article
                 key={note.id}
                 data-note-id={note.id}
-                className={`canvas-sticky-note accent-${accent}${selected ? ' is-selected' : ''}`}
+                className={`canvas-sticky-note ${isMedia ? 'is-media' : 'is-paper'}${selected ? ' is-selected' : ''}`}
                 style={rect}
                 onMouseDown={(e) => {
                   if (e.button !== 0 || e.ctrlKey || ctrlModeRef.current || e.shiftKey || shiftZoomModeRef.current) return;
@@ -1764,43 +1709,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                   startGroupDrag(e.clientX, e.clientY, nextPlatforms, nextNotes);
                 }}
               >
-                <div className="canvas-sticky-head">
-                  <strong title={note.title}>{note.title}</strong>
-                  <div className="canvas-sticky-actions">
-                    <span className="sticky-note-tag">{formatNoteKindLabel(note.kind)}</span>
-                    <button
-                      type="button"
-                      className="canvas-sticky-close"
-                      title="移回左侧素材托盘（保留便签内容与平台绑定）"
-                      aria-label={`移回托盘：${note.title}`}
-                      onClick={() => {
-                        setSelectedNoteIds((previous) => previous.filter((id) => id !== note.id));
-                        onRemoveNoteFromCanvas(note.id);
-                      }}
-                    >
-                      ×
-                    </button>
-                  </div>
-                </div>
-                <div className="canvas-sticky-body" style={{ fontSize: 13 * zoom * camera.zoom }}>
-                  {image?.previewDataUrl ? (
-                    <img
-                      src={image.previewDataUrl}
-                      alt={note.title}
-                      draggable={false}
-                      style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}
-                    />
-                  ) : (
-                    <p className="canvas-sticky-excerpt">
-                      {excerpt || (note.kind === 'image' ? '暂无图片预览' : '')}
-                    </p>
-                  )}
-                </div>
-                {note.boundPlatformIds.length > 0 && (
-                  <div className="canvas-sticky-bindings">
-                    {note.boundPlatformIds.map((pid) => PLATFORM_DISPLAY_NAMES[pid]).join(' · ')}
-                  </div>
-                )}
+                <CanvasMaterialFace
+                  note={note}
+                  image={image}
+                  width={noteWorldSize.width}
+                  height={noteWorldSize.height}
+                  scale={camera.zoom}
+                  contentZoom={position.contentZoom ?? 1}
+                  onChangeTone={(tone) => onChangeNotePaperTone(note.id, tone)}
+                  onReturn={() => {
+                    setSelectedNoteIds((previous) => previous.filter((id) => id !== note.id));
+                    onRemoveNoteFromCanvas(note.id);
+                  }}
+                />
                 {selected && RESIZE_DIRECTIONS.map((dir) => (
                   <div
                     key={dir}
@@ -1841,8 +1762,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           <button
             type="button"
             className="camera-hud-pill"
-            onClick={() => setCamera({ panX: 0, panY: 0, zoom: 1 })}
-            title="Ctrl+滚轮缩放画布 / Shift+滚轮缩放悬停工作页或便签内容；点击复位 100%"
+            onClick={resetCameraToDefault}
+            title="Ctrl+滚轮缩放画布（最小 20% 完整工作板） / Shift+滚轮缩放悬停工作页或便签内容；点击复位 100%"
           >
             {shiftZoomMode
               ? (() => {

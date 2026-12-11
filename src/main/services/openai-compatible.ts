@@ -22,6 +22,8 @@ export interface TextRequest {
   maxTokens: number;
   /** 部分兼容端点只认其中一个参数名，连接测试时会自动切换重试一次。 */
   tokenParam?: 'max_tokens' | 'max_completion_tokens';
+  /** 仅为明确支持该参数的官方模型设置。 */
+  reasoningEffort?: 'low';
   /** 仅 Gemini 使用：要求 JSON 输出。 */
   json?: boolean;
 }
@@ -58,6 +60,7 @@ export function buildChatBody(model: string, req: TextRequest): Record<string, u
     model,
     messages,
     [req.tokenParam ?? 'max_tokens']: req.maxTokens,
+    ...(req.reasoningEffort ? { reasoning_effort: req.reasoningEffort } : {}),
     stream: false
   };
 }
@@ -89,7 +92,7 @@ export function parseChatResponse(payload: unknown): TextResult {
       .join('');
   }
   if (!text.trim()) {
-    throw new ModelCallError('empty_output');
+    throw new ModelCallError('empty_output', undefined, false, choice.finish_reason === 'length');
   }
   return { text };
 }

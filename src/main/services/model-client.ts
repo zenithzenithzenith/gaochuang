@@ -20,6 +20,16 @@ export const DISCOVERY_TIMEOUT_MS = 20_000;
 export const TEST_TIMEOUT_MS = 20_000;
 export const GENERATE_TIMEOUT_MS = 45_000;
 
+// Match only the official origins and published Chat Completions base paths.
+export function isOfficialGlmReasoningConnection(runtime: ConnectionRuntime): boolean {
+  if (runtime.protocol !== 'openai-compatible' || !/^glm-(?:5\.3(?:-flashx?)?|5\.4)$/i.test(runtime.model.trim())) return false;
+  const endpoint = normalizeEndpoint(runtime.protocol, runtime.baseUrl);
+  if (!endpoint.ok) return false;
+  const url = new URL(endpoint.baseUrl);
+  return ['https://open.bigmodel.cn', 'https://api.z.ai'].includes(url.origin) &&
+    /^\/api\/(?:coding\/)?paas\/v4$/.test(url.pathname);
+}
+
 const defaultFetch: FetchLike = (url, init) => fetch(url, init);
 
 export interface ClientOptions {
@@ -111,17 +121,21 @@ export async function testConnection(
     };
   }
 
-  const request = (tokenParam?: TextRequest['tokenParam']): TextRequest => ({
+  const officialGlm = isOfficialGlmReasoningConnection(runtime);
+  const initialBudget = officialGlm ? 1024 : 16;
+  const request = (tokenParam: TextRequest['tokenParam'], maxTokens: number): TextRequest => ({
     system: 'You are a connectivity check. Reply with exactly: OK',
     user: 'Reply with exactly: OK',
-    maxTokens: 16,
+    maxTokens,
+    ...(officialGlm ? { reasoningEffort: 'low' as const } : {}),
     ...(tokenParam ? { tokenParam } : {})
   });
-  const timeoutMs = opts.timeoutMs ?? TEST_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutMs ?? (officialGlm ? 35_000 : TEST_TIMEOUT_MS);
   let attempts = 0;
-  const send = (tokenParam?: TextRequest['tokenParam']) => {
+  const send = (tokenParam?: TextRequest['tokenParam'], budget = initialBudget) => {
     attempts += 1;
-    return generateText(runtime, request(tokenParam), { ...opts, timeoutMs });
+    const remaining = officialGlm ? Math.max(1, timeoutMs - (Date.now() - startedAt)) : timeoutMs;
+    return generateText(runtime, request(tokenParam, budget), { ...opts, timeoutMs: remaining });
   };
 
   try {
@@ -129,7 +143,10 @@ export async function testConnection(
     try {
       result = await send(runtime.protocol === 'openai-compatible' ? 'max_tokens' : undefined);
     } catch (error) {
-      if (
+      if (officialGlm && error instanceof ModelCallError && error.info.kind === 'empty_output' &&
+          error.outputLimitHit && !opts.signal?.aborted && Date.now() - startedAt < timeoutMs) {
+        result = await send('max_tokens', 4096);
+      } else if (
         runtime.protocol === 'openai-compatible' &&
         error instanceof ModelCallError &&
         error.info.kind === 'bad_request' &&

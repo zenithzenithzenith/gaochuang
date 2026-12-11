@@ -30,8 +30,10 @@ import {
   type ProjectDocumentV3,
   type WorkspacePlatformCard
 } from '../shared/creator-contract';
-import { runPlatformFactCheck } from '../shared/fact-check';
-import { createEmptyDraft, formatLocalTimestamp, MAX_PROJECT_REVISIONS } from '../shared/project-migration';
+import { isBundledDemoRelease, runPlatformFactCheck } from '../shared/fact-check';
+import { adaptSharedArticle } from './services/creator-model';
+import type { CreatorSessionCheckpoint } from '../shared/creator-session';
+import { buildRevisionDraftMap, createEmptyDraft, formatLocalTimestamp, MAX_PROJECT_REVISIONS } from '../shared/project-migration';
 import { generateLocalDraftForPlatform, generatePlatformDrafts, rewritePlatformDraft } from './agent';
 import type { SaveProjectResult } from './project-disk-store';
 
@@ -385,6 +387,7 @@ export function createLocalCreatorModelService(): CreatorModelService {
 }
 
 export interface CreatorOrchestratorDeps {
+  shareArticleInBatch?: boolean;
   getOpenPlatforms: () => WorkspacePlatformCard[];
   getProject: () => ProjectDocumentV3;
   saveProject: (
@@ -451,6 +454,38 @@ export class CreatorOrchestrator {
    */
   setExecutor(executor: CreatorPlatformExecutor): void {
     this.executor = executor;
+  }
+
+  getSessionCheckpoint(snapshot: CreatorRunSnapshot): CreatorSessionCheckpoint {
+    const rewriteScope = this.runInputsById.get(snapshot.requestId)?.rewriteScope;
+    return { snapshot, ...(rewriteScope ? { rewriteScope } : {}) };
+  }
+
+  restoreSessionCheckpoint(checkpoint: CreatorSessionCheckpoint): void {
+    if (this.latestRunId) return;
+    const { snapshot, rewriteScope } = structuredClone(checkpoint);
+    const stoppedAt = nowIso();
+    for (const id of snapshot.platformIds) {
+      const result = snapshot.results[id];
+      if (!result) continue;
+      if (result.status === 'running' || result.status === 'pending') {
+        result.status = 'aborted';
+        result.error = createAbortError('上次退出软件时中断，未自动重新提交。');
+        result.finishedAt = stoppedAt;
+      } else if (result.conflictWithManualEdit) {
+        result.status = 'aborted';
+        result.error = createAbortError('上次的待确认候选稿未保存，原手稿保留，可重新生成。');
+        delete result.conflictWithManualEdit;
+      }
+      this.latestEpochByPlatform.set(id, result.platformEpoch);
+      this.latestResultsByPlatform[id] = result;
+    }
+    snapshot.finishedAt ??= stoppedAt;
+    this.runsById.set(snapshot.requestId, snapshot);
+    this.runInputsById.set(snapshot.requestId, {
+      instruction: snapshot.instruction, materialIds: snapshot.materialIds, rewriteScope
+    });
+    this.latestRunId = snapshot.requestId;
   }
 
   getRuntimeState(): CreatorRuntimeState {
@@ -523,7 +558,9 @@ export class CreatorOrchestrator {
   private resolveMaterialsForPlatform(
     project: ProjectDocumentV3,
     platformId: PlatformId,
-    explicitMaterialIds: string[]
+    explicitMaterialIds: string[],
+    includePlatformBindings = true,
+    includeDemoFallback = true
   ): {
     materials: CreatorModelMaterialItem[];
     availableImageIds: string[];
@@ -549,7 +586,7 @@ export class CreatorOrchestrator {
 
     // 2. Notes explicitly bound to this target platform (multi-target bindings supported)
     for (const note of project.notes) {
-      if (note.boundPlatformIds.includes(platformId)) {
+      if (includePlatformBindings && note.boundPlatformIds.includes(platformId)) {
         pushNote(note);
       }
     }
@@ -574,7 +611,8 @@ export class CreatorOrchestrator {
     const hasTextContext = materials.some(
       (item) => item.kind !== 'image' && (item.content.trim().length > 0 || item.title.trim().length > 0)
     );
-    if (!hasTextContext && (project.material.content.trim() || project.material.title.trim())) {
+    if (!hasTextContext && (includeDemoFallback || !isBundledDemoRelease(project.material.sourcePath)) &&
+        (project.material.content.trim() || project.material.title.trim())) {
       materials.push({
         id: 'note_legacy_release',
         kind: 'text',
@@ -641,6 +679,11 @@ export class CreatorOrchestrator {
     }
 
     const projectAtSubmit = this.deps.getProject();
+    const sharedArticle = this.deps.shareArticleInBatch && !input.rewriteScope && requestedPlatforms.length > 1;
+    const sharedMaterials = sharedArticle ? this.resolveMaterialsForPlatform(projectAtSubmit, requestedPlatforms[0],
+      [...materialIds, ...projectAtSubmit.notes
+        .filter((note) => requestedPlatforms.every((platformId) => note.boundPlatformIds.includes(platformId)))
+        .map((note) => note.id)], false, !instruction).materials : [];
     const hasAnyBoundNotes = requestedPlatforms.some((platformId) =>
       projectAtSubmit.notes.some((note) => note.boundPlatformIds.includes(platformId))
     );
@@ -649,12 +692,12 @@ export class CreatorOrchestrator {
       materialIds.length > 0 ||
       hasAnyBoundNotes ||
       projectAtSubmit.material.content.trim().length > 0;
-    if (!hasAnyInput) {
+    if (!hasAnyInput || (sharedArticle && !instruction && sharedMaterials.length === 0)) {
       return {
         accepted: false,
         requestId,
         rejectedReason: 'INVALID_REQUEST',
-        message: '请输入创作指令，或选择/导入至少一条素材。'
+        message: sharedArticle ? '批量复制请填写创作指令，或显式勾选要在所有目标平台共用的素材。' : '请输入创作指令，或选择/导入至少一条素材。'
       };
     }
 
@@ -739,6 +782,21 @@ export class CreatorOrchestrator {
     }
 
     const settings = this.deps.getSettings();
+    let sharedResult: Promise<CreatorModelPlatformOutput> | null = null;
+    if (sharedArticle) {
+      const batchController = new AbortController();
+      const onPlatformCancelled = () => {
+        if (tasksToLaunch.every((task) => task.controller.signal.aborted)) batchController.abort();
+      };
+      for (const task of tasksToLaunch) task.controller.signal.addEventListener('abort', onPlatformCancelled);
+      sharedResult = Promise.resolve().then(() => this.executor({
+        requestId, platformId: 'csdn', instruction, materials: sharedMaterials,
+        currentDraft: createEmptyDraft('csdn'), availableImageIds: projectAtSubmit.material.images.map((image) => image.id),
+        settings: structuredClone(settings), signal: batchController.signal, sharedArticle: true
+      })).finally(() => {
+        for (const task of tasksToLaunch) task.controller.signal.removeEventListener('abort', onPlatformCancelled);
+      });
+    }
     const runPromise = Promise.allSettled(
       tasksToLaunch.map(async (task) => {
         const { platformId, epoch, baseEditSeq, controller, startedAt, startedMs } = task;
@@ -769,7 +827,24 @@ export class CreatorOrchestrator {
         let caughtError: unknown = null;
 
         try {
-          output = await this.executor(modelInput);
+          if (sharedResult) {
+            const article = await sharedResult;
+            output = { ...article, platformId };
+            if (article.ok && article.draft) {
+              const content = [instruction, ...sharedMaterials.filter((item) => item.kind !== 'video').map((item) => item.content)].join('\n\n');
+              const selectedImages = [...new Set(materials.flatMap((item) =>
+                item.imageAssetId && availableImageIds.includes(item.imageAssetId) ? [item.imageAssetId] : []
+              ))];
+              const draft = adaptSharedArticle(article.draft, platformId, modelInput.currentDraft, content, selectedImages);
+              output = {
+                ...output, draft,
+                factCheck: runPlatformFactCheck(content, platformId, draft),
+                notice: article.notice ?? '已将同一篇文章复制为本平台草稿。'
+              };
+            }
+          } else {
+            output = await this.executor(modelInput);
+          }
         } catch (err) {
           caughtError = err;
         }
@@ -1099,13 +1174,7 @@ export class CreatorOrchestrator {
     const savedAt = formatLocalTimestamp();
     const platformLabel = PLATFORM_DISPLAY_NAMES[platformId] || platformId;
     // Save a backup snapshot of the user's manual draft BEFORE replacing with AI candidate
-    const preAcceptDrafts = {
-      xhs: structuredClone(currentProject.drafts.xhs),
-      csdn: structuredClone(currentProject.drafts.csdn),
-      douyin: structuredClone(currentProject.drafts.douyin),
-      youtube: structuredClone(currentProject.drafts.youtube),
-      kuaishou: structuredClone(currentProject.drafts.kuaishou)
-    };
+    const preAcceptDrafts = buildRevisionDraftMap(currentProject.drafts);
     const preAcceptBackup = {
       id: `rev_manual_backup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       createdAt: savedAt,
@@ -1129,17 +1198,23 @@ export class CreatorOrchestrator {
     };
 
     const saved = this.deps.saveProject(nextProject, `用户确认采纳 ${platformLabel} AI 候选稿`, platformId);
-    const finalProject = saved.ok ? saved.project : nextProject;
+    if (!saved.ok) {
+      return {
+        ok: false, project: currentProject,
+        error: `未采纳 AI 候选稿，手稿和候选稿仍保留，可重试。${saved.error ? ' ' + saved.error : ''}`
+      };
+    }
+    const finalProject = saved.project;
     delete this.pendingCandidatesByPlatform[platformId];
     this.draftEditSeqByPlatform[platformId] = (this.draftEditSeqByPlatform[platformId] ?? 0) + 1;
 
     const latestRes = this.latestResultsByPlatform[platformId];
     if (latestRes && latestRes.requestId === candidate.requestId) {
-      this.latestResultsByPlatform[platformId] = {
-        ...latestRes,
-        conflictWithManualEdit: false,
-        notice: '已先自动备份原手稿并采纳本次 AI 候选稿。'
-      };
+      const accepted = { ...latestRes, conflictWithManualEdit: false,
+        notice: '已先自动备份原手稿并采纳本次 AI 候选稿。' };
+      this.latestResultsByPlatform[platformId] = accepted;
+      const run = this.runsById.get(candidate.requestId);
+      if (run) run.results[platformId] = accepted;
     }
 
     this.deps.onProjectUpdated?.(finalProject);
@@ -1160,11 +1235,11 @@ export class CreatorOrchestrator {
 
     const latestRes = this.latestResultsByPlatform[platformId];
     if (latestRes && latestRes.requestId === candidate.requestId) {
-      this.latestResultsByPlatform[platformId] = {
-        ...latestRes,
-        conflictWithManualEdit: false,
-        notice: '已保留你手动编辑的稿件，忽略该候选结果。'
-      };
+      const dismissed = { ...latestRes, conflictWithManualEdit: false,
+        notice: '已保留你手动编辑的稿件，忽略该候选结果。' };
+      this.latestResultsByPlatform[platformId] = dismissed;
+      const run = this.runsById.get(candidate.requestId);
+      if (run) run.results[platformId] = dismissed;
     }
 
     this.emitRuntimeState();

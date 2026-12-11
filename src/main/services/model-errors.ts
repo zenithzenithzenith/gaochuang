@@ -23,7 +23,7 @@ const DEFAULTS: Record<ModelErrorKind, { message: string; retryable: boolean }> 
   model_not_found: { message: '上游找不到该模型或端点，请检查模型名与 Base URL', retryable: false },
   context_too_long: { message: '输入内容超过模型上下文上限，请缩短素材', retryable: false },
   vision_unsupported: { message: '当前模型不支持图片输入', retryable: false },
-  empty_output: { message: '模型没有返回文本', retryable: true },
+  empty_output: { message: '模型已响应，但没有返回可用正文', retryable: true },
   content_filtered: { message: '内容被上游安全策略拦截', retryable: false },
   invalid_response: { message: '上游响应格式不符合预期', retryable: true },
   server_error: { message: '上游服务暂时不可用（5xx）', retryable: true }
@@ -35,7 +35,7 @@ export class ModelCallError extends Error {
   /** 仅供内部重试判断（如 max_tokens 参数名），不对外暴露。 */
   readonly tokenParamHint: boolean;
 
-  constructor(kind: ModelErrorKind, httpStatus?: number, tokenParamHint = false) {
+  constructor(kind: ModelErrorKind, httpStatus?: number, tokenParamHint = false, readonly outputLimitHit = false) {
     const meta = DEFAULTS[kind];
     super(meta.message);
     this.name = 'ModelCallError';

@@ -103,6 +103,45 @@ test('endpoint: 拒绝 userinfo、query 与 fragment', () => {
   assert.equal(normalizeEndpoint('openai-compatible', 'https://api.example.com/v1#x').ok, false);
 });
 
+test('官方 GLM-5.3-Flash：为思考预留预算，截断可重试一次，不能拿思考当正文', async () => {
+  const calls = [];
+  const runtime = runtimeOf('https://open.bigmodel.cn/api/paas/v4', { model: 'glm-5.3-flash' });
+  const result = await testConnection(runtime, { fetchImpl: async (url, init) => {
+    assert.equal(url, 'https://open.bigmodel.cn/api/paas/v4/chat/completions');
+    const req = JSON.parse(init.body);
+    calls.push(req);
+    return Response.json(calls.length === 1 ? { choices: [{
+      finish_reason: 'length', message: { content: '', reasoning_content: 'fixture thinking only' }
+    }] } : chatOk('OK'));
+  } });
+  assert.equal(result.ok, true);
+  assert.equal(result.attempts, 2);
+  assert.equal(result.sample, 'OK');
+  assert.deepEqual(calls.map(x => x.max_tokens), [1024, 4096]);
+  assert.ok(calls.every(x => x.reasoning_effort === 'low' && x.thinking === undefined));
+});
+
+test('重试仍无正文保留失败；第三方同名模型不继承官方 GLM 请求参数', async () => {
+  const calls = [];
+  const fetchImpl = async (_url, init) => {
+    calls.push(JSON.parse(init.body));
+    return Response.json({ choices: [{
+      finish_reason: 'length', message: { content: '', reasoning_content: 'fixture thinking only' }
+    }] });
+  };
+  const withoutText = await testConnection(runtimeOf('https://open.bigmodel.cn/api/paas/v4', { model: 'glm-5.3-flash' }), { fetchImpl });
+  assert.equal(withoutText.ok, false);
+  assert.equal(withoutText.error.kind, 'empty_output');
+  assert.equal(withoutText.sample, undefined);
+  assert.equal(calls.length, 2);
+  calls.length = 0;
+  const thirdParty = await testConnection(runtimeOf('https://relay.example.com/v1', { model: 'glm-5.3-flash' }), { fetchImpl });
+  assert.equal(thirdParty.ok, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].max_tokens, 16);
+  assert.equal(calls[0].reasoning_effort, undefined);
+});
+
 // ---------- 连接测试与文本请求 ----------
 
 test('成功：连接测试发送真实文本请求并返回样例', async () => {

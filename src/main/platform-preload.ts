@@ -6,7 +6,9 @@ import { ipcRenderer } from 'electron';
 window.addEventListener(
   'dblclick',
   (e: MouseEvent) => {
-    if (e.button !== 0) return;
+    if (!e.isTrusted || e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+    if (e.composedPath().some((node) => node instanceof Element &&
+      node.matches('button, input, select, textarea, a[href], [contenteditable]:not([contenteditable="false"]), [role="button"]'))) return;
     ipcRenderer.send('platform:dblclick', {
       screenX: e.screenX,
       screenY: e.screenY

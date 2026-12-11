@@ -18,6 +18,7 @@ import {
   isVideoPlatformId,
   KNOWN_PLATFORM_IDS,
   normalizeMaterialNoteKind,
+  isNotePaperTone,
   normalizeNoteCanvasPosition,
   PLATFORM_DISPLAY_NAMES,
   setNoteCanvasPosition,
@@ -26,8 +27,19 @@ import {
   type MigrationResult,
   type NoteCanvasPosition,
   type NoteCanvasUpdate,
-  type ProjectDocumentV3
+  type ProjectDocumentV3,
+  type SavedWorkspaceCamera,
+  type SavedWorkspaceCardLayout,
+  type WorkspaceLayoutState
 } from './creator-contract';
+import {
+  MAX_CAMERA_ZOOM,
+  MAX_CARD_USER_ZOOM,
+  MIN_CAMERA_ZOOM,
+  MIN_CARD_H,
+  MIN_CARD_USER_ZOOM,
+  MIN_CARD_W
+} from './workspace-layout';
 import {
   createDefaultWebArticleStatus,
   createDefaultWebVideoStatus,
@@ -710,6 +722,99 @@ function dedupePlatformIds(values: unknown[]): PlatformId[] {
   return out;
 }
 
+function clampFinite(value: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, value));
+}
+
+export function sanitizeWorkspaceLayout(raw: unknown): WorkspaceLayoutState | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+
+  let camera: SavedWorkspaceCamera | undefined;
+  if (
+    isPlainRecord(raw.camera) &&
+    typeof raw.camera.panX === 'number' &&
+    Number.isFinite(raw.camera.panX) &&
+    typeof raw.camera.panY === 'number' &&
+    Number.isFinite(raw.camera.panY) &&
+    typeof raw.camera.zoom === 'number' &&
+    Number.isFinite(raw.camera.zoom)
+  ) {
+    camera = {
+      panX: Math.round(raw.camera.panX * 10) / 10,
+      panY: Math.round(raw.camera.panY * 10) / 10,
+      zoom: Math.round(clampFinite(raw.camera.zoom, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM) * 1000) / 1000
+    };
+  }
+
+  let cards: Partial<Record<PlatformId, SavedWorkspaceCardLayout>> | undefined;
+  if (isPlainRecord(raw.cards)) {
+    const cleanCards: Partial<Record<PlatformId, SavedWorkspaceCardLayout>> = {};
+    for (const pid of KNOWN_PLATFORM_IDS) {
+      const entry = raw.cards[pid];
+      if (!isPlainRecord(entry)) continue;
+      if (
+        typeof entry.left !== 'number' ||
+        !Number.isFinite(entry.left) ||
+        typeof entry.top !== 'number' ||
+        !Number.isFinite(entry.top) ||
+        typeof entry.width !== 'number' ||
+        !Number.isFinite(entry.width) ||
+        typeof entry.height !== 'number' ||
+        !Number.isFinite(entry.height)
+      ) {
+        continue;
+      }
+      const width = Math.round(Math.max(MIN_CARD_W, entry.width));
+      const height = Math.round(Math.max(MIN_CARD_H, entry.height));
+      const expandedHeight =
+        typeof entry.expandedHeight === 'number' && Number.isFinite(entry.expandedHeight)
+          ? Math.round(Math.max(MIN_CARD_H, entry.expandedHeight))
+          : height;
+      const zOrder =
+        typeof entry.zOrder === 'number' && Number.isFinite(entry.zOrder)
+          ? Math.round(entry.zOrder)
+          : 11;
+      const userZoom =
+        typeof entry.userZoom === 'number' && Number.isFinite(entry.userZoom)
+          ? Math.round(clampFinite(entry.userZoom, MIN_CARD_USER_ZOOM, MAX_CARD_USER_ZOOM) * 100) / 100
+          : 1;
+      cleanCards[pid] = {
+        left: Math.round(entry.left),
+        top: Math.round(entry.top),
+        width,
+        height,
+        expandedHeight,
+        collapsed: Boolean(entry.collapsed),
+        zOrder,
+        userZoom
+      };
+    }
+    if (Object.keys(cleanCards).length > 0) {
+      cards = cleanCards;
+    }
+  }
+
+  const boardWidth =
+    typeof raw.boardWidth === 'number' && Number.isFinite(raw.boardWidth) && raw.boardWidth >= MIN_CARD_W
+      ? Math.round(raw.boardWidth)
+      : undefined;
+  const boardHeight =
+    typeof raw.boardHeight === 'number' && Number.isFinite(raw.boardHeight) && raw.boardHeight >= MIN_CARD_H
+      ? Math.round(raw.boardHeight)
+      : undefined;
+
+  if (!camera && !cards && boardWidth === undefined && boardHeight === undefined) {
+    return undefined;
+  }
+
+  return {
+    ...(camera ? { camera } : {}),
+    ...(cards ? { cards } : {}),
+    ...(boardWidth !== undefined ? { boardWidth } : {}),
+    ...(boardHeight !== undefined ? { boardHeight } : {})
+  };
+}
+
 function sanitizeNote(raw: unknown, index: number, fallbackTs: string): MaterialNote | null {
   if (!isPlainRecord(raw)) return null;
   const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `note_migrated_${index + 1}`;
@@ -765,6 +870,7 @@ function sanitizeNote(raw: unknown, index: number, fallbackTs: string): Material
     ...(kind === 'link' || url ? { url } : {}),
     sourcePath,
     ...(imageAssetId ? { imageAssetId } : {}),
+    ...(isNotePaperTone(raw.paperTone) ? { paperTone: raw.paperTone } : {}),
     createdAt,
     updatedAt,
     placement: canvasPosition
@@ -973,6 +1079,8 @@ export function migrateProjectDocument(
       ? raw.projectName
       : '默认发布项目';
 
+  const workspaceLayout = sanitizeWorkspaceLayout(raw.workspaceLayout);
+
   const document: ProjectDocumentV3 = {
     version: CURRENT_PROJECT_VERSION,
     projectName,
@@ -981,7 +1089,8 @@ export function migrateProjectDocument(
     openPlatforms,
     drafts,
     revisions,
-    status
+    status,
+    ...(workspaceLayout ? { workspaceLayout } : {})
   };
 
   return {
@@ -993,7 +1102,7 @@ export function migrateProjectDocument(
   };
 }
 
-function buildRevisionDraftMap(drafts: Record<PlatformId, PlatformDraft>): Record<PlatformId, PlatformDraft> {
+export function buildRevisionDraftMap(drafts: Record<PlatformId, PlatformDraft>): Record<PlatformId, PlatformDraft> {
   return {
     xhs: structuredClone(drafts.xhs),
     csdn: structuredClone(drafts.csdn),
@@ -1125,6 +1234,11 @@ export function restoreRevisionForPlatform(
   const targetLabel =
     target === 'all' ? '全部平台' : target === 'both' ? '双平台' : PLATFORM_DISPLAY_NAMES[target];
 
+  const missing = targetPlatforms.filter((pid) => getRevisionDraft(targetRevision, pid) === null);
+  if (missing.length > 0) {
+    return { ok: false, project, error: `该版本不包含以下平台的稿件，未修改当前稿件：${missing.map((pid) => PLATFORM_DISPLAY_NAMES[pid]).join('、')}。` };
+  }
+
   const currentSnapshot = buildRevisionDraftMap(project.drafts);
   const backupRevision: DraftRevision = {
     id: `rev_pre_restore_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1189,6 +1303,7 @@ export function syncReleaseMaterialToNotes(
       kind: 'text',
       title: project.material.title.trim() || '发布说明',
       content: project.material.content,
+      ...(prev?.paperTone ? { paperTone: prev.paperTone } : {}),
       sourcePath: project.material.sourcePath ?? null,
       createdAt: prev?.createdAt || project.material.importedAt || updatedAt,
       updatedAt,
@@ -1314,4 +1429,41 @@ export function applyNotePlatformUnbind(
     return unbindNoteFromPlatform(note, platformId, updatedAt);
   });
   return changed ? { ...project, notes: nextNotes } : project;
+}
+
+export function applyWorkspaceLayoutUpdate(
+  project: ProjectDocumentV3,
+  layout: WorkspaceLayoutState
+): ProjectDocumentV3 {
+  const sanitized = sanitizeWorkspaceLayout(layout);
+  if (!sanitized) return project;
+  const mergedCards: Partial<Record<PlatformId, SavedWorkspaceCardLayout>> = {
+    ...(project.workspaceLayout?.cards ?? {}),
+    ...(sanitized.cards ?? {})
+  };
+  const nextLayout: WorkspaceLayoutState = {
+    ...(sanitized.camera
+      ? { camera: sanitized.camera }
+      : project.workspaceLayout?.camera
+        ? { camera: project.workspaceLayout.camera }
+        : {}),
+    ...(Object.keys(mergedCards).length > 0 ? { cards: mergedCards } : {}),
+    ...(sanitized.boardWidth !== undefined
+      ? { boardWidth: sanitized.boardWidth }
+      : project.workspaceLayout?.boardWidth !== undefined
+        ? { boardWidth: project.workspaceLayout.boardWidth }
+        : {}),
+    ...(sanitized.boardHeight !== undefined
+      ? { boardHeight: sanitized.boardHeight }
+      : project.workspaceLayout?.boardHeight !== undefined
+        ? { boardHeight: project.workspaceLayout.boardHeight }
+        : {})
+  };
+  if (JSON.stringify(project.workspaceLayout ?? null) === JSON.stringify(nextLayout)) {
+    return project;
+  }
+  return {
+    ...project,
+    workspaceLayout: nextLayout
+  };
 }

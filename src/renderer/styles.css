@@ -713,13 +713,8 @@ body,
   color: #4f46e5;
 }
 
-[data-theme="dark"] .dock-tool-btn.is-ai,
-[data-theme="dark"] .dock-mini-btn.is-ai {
+[data-theme="dark"] .dock-tool-btn.is-ai {
   color: #a5b4fc;
-}
-
-.dock-mini-btn.is-ai {
-  color: #4f46e5;
 }
 
 .dock-tool-btn.is-ai:hover,
@@ -797,56 +792,6 @@ html.dock-view-root .btn:not(.btn-primary):not(.btn-xhs):not(.btn-csdn):not(.btn
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.dock-quick-switcher {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  background: var(--bg-muted);
-  border: 1px solid var(--border-hairline);
-  flex-shrink: 0;
-}
-
-.dock-mini-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.dock-mini-btn:hover,
-.dock-mini-btn:focus-visible {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-  outline: none;
-}
-
-.dock-mini-btn:focus-visible {
-  box-shadow: 0 0 0 2px var(--gc-focus-ring);
-}
-
-.dock-mini-btn.is-active {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14);
-}
-
-.dock-mini-btn.is-ai {
-  background: var(--dock-ai-bg);
-}
-
-.dock-mini-btn.is-ai.is-active {
-  background: var(--dock-ai-bg-hover);
 }
 
 .dock-collapse-btn {
@@ -1751,6 +1696,18 @@ details.disclosure[open] > summary {
   opacity: 1;
 }
 
+.workspace-board-boundary {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 1px dashed rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="dark"] .workspace-board-boundary {
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
 .camera-hud-pill {
   position: fixed;
   right: 14px;
@@ -2008,126 +1965,6 @@ details.disclosure[open] > summary {
   transform: scale(0.95);
 }
 
-.card-logo-tile.platform-xhs {
-  background: linear-gradient(145deg, #ff385c 0%, #e11d48 100%);
-  box-shadow: 0 10px 26px rgba(225, 29, 72, 0.34);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-csdn {
-  background: linear-gradient(145deg, #fc5531 0%, #d93b1a 100%);
-  box-shadow: 0 10px 26px rgba(252, 85, 49, 0.32);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-douyin {
-  background: linear-gradient(145deg, #18181b 0%, #09090b 100%);
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.34);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-youtube {
-  background: linear-gradient(145deg, #ff1f1f 0%, #c81010 100%);
-  box-shadow: 0 10px 26px rgba(220, 38, 38, 0.34);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-kuaishou {
-  background: linear-gradient(145deg, #ff6a00 0%, #ea580c 100%);
-  box-shadow: 0 10px 26px rgba(234, 88, 12, 0.34);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-bilibili {
-  background: linear-gradient(145deg, #fb7299 0%, #e84c88 100%);
-  box-shadow: 0 10px 26px rgba(251, 114, 153, 0.34);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-wechat-channels {
-  background: linear-gradient(145deg, #ffb347 0%, #fa9d3b 100%);
-  box-shadow: 0 10px 26px rgba(250, 157, 59, 0.34);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-wechat-mp {
-  background: linear-gradient(145deg, #2aae67 0%, #07c160 100%);
-  box-shadow: 0 10px 26px rgba(7, 193, 96, 0.32);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-devto {
-  background: linear-gradient(145deg, #262626 0%, #0a0a0a 100%);
-  box-shadow: 0 10px 26px rgba(10, 10, 10, 0.34);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-juejin {
-  background: linear-gradient(145deg, #3b96ff 0%, #1e80ff 100%);
-  box-shadow: 0 10px 26px rgba(30, 128, 255, 0.34);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-zhihu {
-  background: linear-gradient(145deg, #257cff 0%, #005ce6 100%);
-  box-shadow: 0 10px 26px rgba(0, 102, 255, 0.34);
-  color: #ffffff;
-}
-
-.card-logo-tile.platform-tiktok {
-  background: linear-gradient(145deg, #111827 0%, #020617 100%);
-  box-shadow: 0 10px 26px rgba(254, 44, 85, 0.30);
-  color: #ffffff;
-}
-
-[data-theme="dark"] .card-logo-tile.platform-xhs {
-  box-shadow: 0 12px 30px rgba(225, 29, 72, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-csdn {
-  box-shadow: 0 12px 30px rgba(252, 85, 49, 0.40), 0 4px 12px rgba(0, 0, 0, 0.55);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-douyin {
-  box-shadow: 0 12px 30px rgba(37, 244, 238, 0.22), 0 4px 12px rgba(0, 0, 0, 0.65);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-youtube {
-  box-shadow: 0 12px 30px rgba(220, 38, 38, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-kuaishou {
-  box-shadow: 0 12px 30px rgba(234, 88, 12, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-bilibili {
-  box-shadow: 0 12px 30px rgba(251, 114, 153, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-wechat-channels {
-  box-shadow: 0 12px 30px rgba(250, 157, 59, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-wechat-mp {
-  box-shadow: 0 12px 30px rgba(7, 193, 96, 0.40), 0 4px 12px rgba(0, 0, 0, 0.55);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-devto {
-  box-shadow: 0 12px 30px rgba(255, 255, 255, 0.14), 0 4px 12px rgba(0, 0, 0, 0.65);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-juejin {
-  box-shadow: 0 12px 30px rgba(30, 128, 255, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-zhihu {
-  box-shadow: 0 12px 30px rgba(0, 102, 255, 0.42), 0 4px 12px rgba(0, 0, 0, 0.55);
-}
-
-[data-theme="dark"] .card-logo-tile.platform-tiktok {
-  box-shadow: 0 12px 30px rgba(37, 244, 238, 0.28), 0 4px 12px rgba(254, 44, 85, 0.36);
-}
-
 .card-board-surface {
   position: relative;
   width: 100%;
@@ -2146,22 +1983,6 @@ details.disclosure[open] > summary {
   background: var(--bg-surface);
   opacity: 0.92;
   pointer-events: none;
-}
-
-.card-corner-hint {
-  position: absolute;
-  left: 8px;
-  top: 8px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 160ms ease;
-}
-
-.card-board.is-selected .card-corner-hint {
-  opacity: 0.6;
 }
 
 .marquee-selection-box {
@@ -2635,99 +2456,32 @@ details.disclosure[open] > summary {
   word-break: break-all;
 }
 
-/* Placed Canvas Sticky Note (Blank Canvas Drop Proof) */
+/* Canvas material positioning and interaction box. Appearance lives in workspace-surfaces.css. */
 .canvas-sticky-note {
   position: absolute;
   z-index: 38;
   box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 11px;
-  border: 1.5px solid #f59e0b;
-  background: rgba(255, 251, 235, 0.96);
-  color: #1e293b;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
   cursor: grab;
 }
-
-.canvas-sticky-note.is-selected {
-  outline: 2px solid #3b82f6;
-  outline-offset: 2px;
-}
-
-.canvas-sticky-note.accent-sky {
-  border-color: #0ea5e9;
-  background: rgba(240, 249, 255, 0.96);
-}
-
-.canvas-sticky-note.accent-rose {
-  border-color: #f43f5e;
-  background: rgba(255, 241, 242, 0.96);
-}
-
-.canvas-sticky-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 13px;
-}
-
-.canvas-sticky-head strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.canvas-sticky-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 5px;
-}
-
 .canvas-sticky-close {
-  border: none;
+  border: 0;
   background: transparent;
   color: inherit;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
   padding: 0 3px;
 }
-
 .canvas-sticky-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  border-radius: 6px;
 }
-
-.canvas-sticky-body img {
-  display: block;
-  max-width: none;
-  margin-inline: auto;
-  object-fit: contain;
-}
-
 .canvas-sticky-excerpt {
   margin: 0;
-  line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.canvas-sticky-bindings {
-  font-size: 11px;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .card-board.is-drop-hit {
@@ -2842,20 +2596,6 @@ details.disclosure[open] > summary {
   background: rgba(76, 29, 149, 0.28);
   border-color: rgba(167, 139, 250, 0.4);
 }
-
-.canvas-sticky-note.accent-violet {
-  border-color: #8b5cf6;
-  background: rgba(245, 243, 255, 0.96);
-}
-
-[data-theme="dark"] .canvas-sticky-note {
-  background: #362c20;
-  color: #f1eadd;
-}
-
-[data-theme="dark"] .canvas-sticky-note.accent-sky { background: #202f3c; }
-[data-theme="dark"] .canvas-sticky-note.accent-rose { background: #392630; }
-[data-theme="dark"] .canvas-sticky-note.accent-violet { background: #30263e; }
 
 .note-add-form {
   display: flex;
@@ -3015,128 +2755,7 @@ details.disclosure[open] > summary {
   }
 }
 
-/* ==================== Three-platform Video Workspace Bar & YouTube Card ==================== */
-
-.workspace-platform-bar {
-  position: absolute;
-  top: 10px;
-  right: 16px;
-  z-index: 420;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  max-width: calc(100% - 32px);
-  padding: 4px;
-  border-radius: 999px;
-  border: 1px solid var(--dock-pill-border);
-  background: var(--dock-pill-bg);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
-  box-shadow: inset 0 1px 0 var(--dock-panel-highlight), var(--dock-pill-shadow);
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-}
-
-.ws-platform-chip {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  height: 28px;
-  padding-right: 4px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-.ws-platform-chip-main {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 100%;
-  padding: 0 8px 0 10px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.ws-platform-chip:hover {
-  background: var(--gc-pill-bg-hover);
-  border-color: var(--gc-card-border);
-  color: var(--text-primary);
-}
-
-.ws-platform-chip.is-open {
-  border-color: var(--gc-card-border-strong);
-  background: var(--gc-card-bg);
-  box-shadow: inset 0 1px 0 var(--gc-card-highlight);
-  color: var(--text-primary);
-}
-
-.ws-platform-chip.is-active {
-  border-color: var(--gc-accent-border);
-  background: var(--gc-accent-soft);
-  color: var(--gc-accent);
-}
-
-.ws-platform-chip-main:focus-visible,
-.ws-platform-chip-close:focus-visible {
-  outline: 2px solid var(--gc-accent);
-  outline-offset: -2px;
-}
-
-.ws-platform-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.ws-platform-dot.platform-xhs { background: var(--accent-xhs); }
-.ws-platform-dot.platform-csdn { background: var(--accent-csdn); }
-.ws-platform-dot.platform-douyin { background: var(--accent-douyin); }
-.ws-platform-dot.platform-youtube { background: var(--accent-youtube); }
-.ws-platform-dot.platform-kuaishou { background: var(--accent-kuaishou); }
-.ws-platform-dot.platform-bilibili { background: var(--accent-bilibili); }
-.ws-platform-dot.platform-wechat-channels { background: var(--accent-wechat-channels); }
-.ws-platform-dot.platform-wechat-mp { background: var(--accent-wechat-mp); }
-.ws-platform-dot.platform-devto { background: var(--accent-devto); }
-.ws-platform-dot.platform-juejin { background: var(--accent-juejin); }
-.ws-platform-dot.platform-zhihu { background: var(--accent-zhihu); }
-.ws-platform-dot.platform-tiktok { background: var(--accent-tiktok); }
-
-.ws-platform-chip-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
-  margin-left: 2px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  font-size: 13px;
-  line-height: 1;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.ws-platform-chip-close:hover {
-  background: var(--gc-pill-bg-hover);
-  color: var(--text-primary);
-}
+/* ==================== Native Platform Cards (YouTube / WeChat MP / DEV / TikTok) ==================== */
 
 .yt-card {
   display: flex;

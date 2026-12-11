@@ -167,6 +167,11 @@ function extractConstraints(content: string): string[] {
   return dedupeAndLimit(candidates, 12);
 }
 
+/** Bundled tutorial material is not an implicit requirement for a user task. */
+export function isBundledDemoRelease(sourcePath?: string | null): boolean {
+  return typeof sourcePath === 'string' && /(?:^|[\\/])demo-assets[\\/]sample-release-note\.md$/i.test(sourcePath);
+}
+
 export function extractMaterialFacts(content: string): ExtractedMaterialFacts {
   if (!content || !content.trim()) {
     return { versions: [], commands: [], constraints: [] };

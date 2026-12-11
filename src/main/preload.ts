@@ -6,7 +6,8 @@ import type {
   CreatorRunSubmitInput,
   CreatorRuntimeState,
   MaterialNote,
-  NoteCanvasPosition
+  NoteCanvasPosition,
+  WorkspaceLayoutState
 } from '../shared/creator-contract';
 import type {
   CreatorPanelStatePayload,
@@ -63,10 +64,14 @@ const api: GaoChuangApi = {
   restoreRevisionForPlatform: (revisionId: string, target: PlatformId | 'both' | 'all') =>
     ipcRenderer.invoke('project:restore-revision', { revisionId, target }),
   upsertNote: (note: MaterialNote) => ipcRenderer.invoke('notes:upsert', { note }),
+  setNotePaperTone: (noteId, tone) => ipcRenderer.invoke('notes:set-paper-tone', { noteId, tone }),
   deleteNote: (noteId: string) => ipcRenderer.invoke('notes:delete', { noteId }),
   updateNotePlacement: (noteId: string, position: NoteCanvasPosition | null) =>
     ipcRenderer.invoke('notes:update-placement', { noteId, position }),
   updateCanvasNotes: (updates) => ipcRenderer.invoke('notes:update-canvas-layouts', updates),
+  stageCanvasNotes: (updates) => ipcRenderer.send('notes:stage-canvas-layouts', updates),
+  saveWorkspaceLayout: (layout: WorkspaceLayoutState) => ipcRenderer.invoke('workspace:save-layout', layout),
+  stageWorkspaceLayout: (layout: WorkspaceLayoutState) => ipcRenderer.send('workspace:stage-layout', layout),
   bindNotePlatform: (noteId: string, platformId: PlatformId) =>
     ipcRenderer.invoke('notes:bind-platform', { noteId, platformId }),
   unbindNotePlatform: (noteId: string, platformId: PlatformId) =>
@@ -104,6 +109,8 @@ const api: GaoChuangApi = {
     ipcRenderer.send('workspace:sync-geometry', snapshot),
   setDockState: (state: DockState) => ipcRenderer.send('dock:set-state', state),
   getCreatorPanelState: () => ipcRenderer.invoke('creator:get-state'),
+  getCreatorComposerDraft: () => ipcRenderer.invoke('creator:get-composer-draft'),
+  saveCreatorComposerDraft: (input) => ipcRenderer.send('creator:save-composer-draft', input),
   setCreatorPanelOpen: (open: boolean, source?: string) =>
     ipcRenderer.send('creator:set-open', { open, source }),
   startNoteDrag: (payload: NoteDragStartPayload) => ipcRenderer.send('note-drag:start', payload),

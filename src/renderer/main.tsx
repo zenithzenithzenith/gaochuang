@@ -4,6 +4,8 @@ import { App } from './App';
 import { CreatorPanelApp } from './CreatorPanelApp';
 import { DockApp } from './DockApp';
 import './styles.css';
+import './workspace-surfaces.css';
+import './auxiliary-panels.css';
 
 const viewMode = new URLSearchParams(window.location.search).get('view');
 

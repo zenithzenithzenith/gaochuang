@@ -24,7 +24,7 @@ interface XhsDomSnapshot {
   titleValue: string;
   bodyText: string;
   tags: string[];
-  previewImages: Array<{ src: string; width: number; height: number }>;
+  previewImages: Array<{ src: string; width: number; height: number; insideUploadPreview?: boolean }>;
 }
 
 interface XhsIndexedDbRow {
@@ -145,7 +145,8 @@ export async function snapshotXhsDom(wc: WebContents): Promise<XhsDomSnapshot> {
           const r = img.getBoundingClientRect();
           return r.width >= 40 && r.height >= 40;
         })
-        .map((img) => ({ src: img.currentSrc || img.src, width: img.naturalWidth, height: img.naturalHeight }));
+        .map((img) => ({ src: img.currentSrc || img.src, width: img.naturalWidth, height: img.naturalHeight,
+          insideUploadPreview: Boolean(img.closest('.content-center-image-container, .format-img, .img-preview, .upload-preview, [data-testid="image-preview"]')) }));
 
       const dedupImgs = [];
       const seen = new Set();
@@ -293,16 +294,6 @@ export async function fillXhsDraft(
     .map((id) => allImages.find((img) => img.id === id))
     .filter((img): img is ImageAsset => Boolean(img && fs.existsSync(img.path)));
 
-  if (boundImages.length === 0) {
-    return {
-      ok: false,
-      platform: 'xhs',
-      status: 'awaiting_images',
-      message: '小红书「上传图文」流程至少需要 1 张本地截图，请先在「素材导入」选择截图并勾选绑定。',
-      manualSteps: ['切到「素材导入」标签导入 2 张截图（或加载内置示例）', '在小红书稿件中确认已勾选配图，再点击「填入小红书编辑页」']
-    };
-  }
-
   let snap = await snapshotXhsDom(wc);
   if (snap.state === 'login_required') {
     return {
@@ -314,7 +305,34 @@ export async function fillXhsDraft(
     };
   }
 
-  if (!snap.url.includes('/publish/publish') || !snap.url.includes('target=image')) {
+  const isPhotoEditor = (page: XhsDomSnapshot) => {
+    try {
+      const url = new URL(page.url);
+      return url.origin === 'https://creator.xiaohongshu.com' && url.pathname === '/publish/publish' &&
+        (!url.searchParams.has('target') || url.searchParams.get('target') === 'image');
+    } catch {
+      return false;
+    }
+  };
+  const openedPhotoFields = isPhotoEditor(snap) && snap.hasTitleInput && snap.hasBodyEditor;
+  const useAlreadyUploaded = boundImages.length === 0 && openedPhotoFields &&
+    snap.previewImages.some((img) => img.insideUploadPreview);
+  const expectedImages = Math.max(1, boundImages.length);
+  if (!boundImages.length && !useAlreadyUploaded) {
+    return {
+      ok: false, platform: 'xhs', status: 'awaiting_images',
+      message: '还没填入：小红书图文需要至少一张图。可在稿窗选择配图，或在右侧上传图片后再点「填入编辑页」。'
+    };
+  }
+
+  // Never navigate away from an open editor containing a different draft.
+  if (!openedPhotoFields && (snap.titleValue.trim() || normalizeText(snap.bodyText))) {
+    return {
+      ok: false, platform: 'xhs', status: 'existing_content',
+      message: '右侧编辑页还有内容。请先保存或打开新的图文页，稿窗没有覆盖原稿。'
+    };
+  }
+  if (!isPhotoEditor(snap)) {
     await wc.loadURL(XHS_IMAGE_URL);
     const deadline = Date.now() + 14000;
     while (Date.now() < deadline) {
@@ -352,7 +370,7 @@ export async function fillXhsDraft(
   }
 
   // Step 1: Upload images if title/body editor is not yet open or no preview images exist
-  if (snap.previewImages.length === 0) {
+  if (!useAlreadyUploaded && snap.previewImages.length === 0) {
     const uploadRes = await cdpSetFileInputFiles(
       wc,
       'input[type="file"][accept*="image"], input[type="file"][accept*=".png"], input[type="file"]',
@@ -562,7 +580,9 @@ export async function fillXhsDraft(
   const after = await snapshotXhsDom(wc);
   const titleVerified = after.titleValue.trim() === title;
   const bodyVerified = normalizeText(after.bodyText) === body;
-  const imagesReady = after.previewImages.length >= boundImages.length;
+  const imagesReady = useAlreadyUploaded
+    ? after.previewImages.some((img) => img.insideUploadPreview)
+    : after.previewImages.length >= expectedImages;
 
   return {
     ok: titleVerified && bodyVerified && imagesReady,
@@ -571,12 +591,12 @@ export async function fillXhsDraft(
     message:
       titleVerified && bodyVerified && imagesReady
         ? `小红书编辑页已填入并回读核对通过（图片 ${after.previewImages.length} 张，话题已选 ${resolvedTopics.length}/${cleanTopics.length}）。下一步请点击「存为小红书草稿并核对」（绝不点发布）。`
-        : `小红书已执行填入，但回读存在差异（标题:${titleVerified ? '一致' : '待核'} / 正文:${bodyVerified ? '一致' : '待核'} / 预览图:${after.previewImages.length}/${boundImages.length}），请在右侧人工复核。`,
+        : `小红书已执行填入，但回读存在差异（标题:${titleVerified ? '一致' : '待核'} / 正文:${bodyVerified ? '一致' : '待核'} / 预览图:${after.previewImages.length}/${expectedImages}），请在右侧人工复核。`,
     details: {
       titleVerified,
       bodyVerified,
       imageCountActual: after.previewImages.length,
-      imageCountExpected: boundImages.length,
+      imageCountExpected: expectedImages,
       resolvedTopics,
       unresolvedTopics,
       bannerObserved: after.bannerObserved,

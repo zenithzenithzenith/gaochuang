@@ -745,11 +745,11 @@ async function runWindows() {
     result.started = true;
     const cdp = await connectCdp(ui.webSocketDebuggerUrl);
     try {
-      // 1. Initial boot with v5 8-platform archive -> verify 12 platform chips & 8 open cards
+      // 1. Initial boot with v5 8-platform archive -> verify top platform chip bar is removed & 8 open cards render
       await poll(async () => {
         const p = await cdp.evaluate(UI_PROBE);
-        return p?.wxFound && p?.chipCount === 12 && p?.cardCount === 8 ? p : null;
-      }, 30000, 'initial 8 legacy cards + 12 platform chips');
+        return p?.wxFound && p?.chipCount === 0 && p?.cardCount === 8 ? p : null;
+      }, 30000, 'initial 8 legacy cards with top platform bar removed');
       result.uiFirstFrame = true;
 
       // 2. Open all 4 new cards (devto, juejin, zhihu, tiktok) -> triggers first v5->v6 save + .v5.bak
@@ -759,7 +759,7 @@ async function runWindows() {
       }
       const probe12 = await poll(async () => {
         const p = await cdp.evaluate(UI_PROBE);
-        return p?.wxFound && p?.devtoFound && p?.tiktokFound && p?.chipCount === 12 && p?.cardCount === 12 ? p : null;
+        return p?.wxFound && p?.devtoFound && p?.tiktokFound && p?.chipCount === 0 && p?.cardCount === 12 ? p : null;
       }, 25000, 'all 12 platform cards open');
 
       const v5BakPath = path.join(seeded.workspaceDir, 'project-workspace.v5.bak');

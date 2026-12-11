@@ -8,6 +8,7 @@ import {
   type WorkspacePlatformCard
 } from '../shared/creator-contract';
 import { syncReleaseMaterialToNotes } from '../shared/project-migration';
+import { summarizeComposerRun } from '../shared/composer-progress';
 import type { CreatorPanelStatePayload } from '../shared/creator-prototype';
 import type { AppMenuCommand, ImageAsset, PlatformId, ProjectDocument } from '../shared/types';
 import { CreatorBottomDock } from './creator/production';
@@ -29,9 +30,25 @@ export const CreatorPanelApp: React.FC = () => {
   const [selectedNoteIds, setSelectedNoteIds] = useState<string[]>([]);
   const [promptText, setPromptText] = useState('');
   const [activeRun, setActiveRun] = useState<CreatorRunSnapshot | null>(null);
+  const activeRunRef = useRef<CreatorRunSnapshot | null>(null);
+  const submitLock = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const observeRun = useCallback((run: CreatorRunSnapshot | null) => {
+    activeRunRef.current = run;
+    setActiveRun(run);
+  }, []);
+  const observeSubmitReply = useCallback((run: CreatorRunSnapshot | undefined) => {
+    if (!run) return;
+    const observed = activeRunRef.current;
+    // A fast local run can finish before the invoke reply. Never replace its result with the initial "running" snapshot.
+    if (observed?.requestId === run.requestId || (observed && observed.createdAt > run.createdAt)) return;
+    observeRun(run);
+  }, [observeRun]);
   const [readOnlyFutureVersion, setReadOnlyFutureVersion] = useState(false);
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
   const userTouchedPlatformSelectionRef = useRef(false);
+  const [hydrated, setHydrated] = useState(false);
 
   const focusPromptInput = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -56,19 +73,27 @@ export const CreatorPanelApp: React.FC = () => {
     let active = true;
 
     async function init() {
-      const [info, initialPanel, loadedProject, runtime] = await Promise.all([
+      const [info, initialPanel, loadedProject, runtime, draft] = await Promise.all([
         window.gaoChuangApi.getBootstrapInfo(),
         window.gaoChuangApi.getCreatorPanelState(),
         window.gaoChuangApi.loadProject(),
-        window.gaoChuangApi.getCreatorRuntimeState()
+        window.gaoChuangApi.getCreatorRuntimeState(),
+        window.gaoChuangApi.getCreatorComposerDraft()
       ]);
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
       setPanelState(initialPanel);
-      syncOpenPlatformSelection(initialPanel.openPlatforms);
+      const savedSelection = draft?.platformIds;
+      const available = initialPanel.openPlatforms.map((card) => card.platform);
+      userTouchedPlatformSelectionRef.current = savedSelection != null;
+      setSelectedPlatforms(savedSelection == null ? available : savedSelection.filter((id) => available.includes(id)));
+      const availableNotes = new Set((loadedProject.notes || []).map((note) => note.id));
+      setSelectedNoteIds((draft?.materialIds ?? []).filter((id) => availableNotes.has(id)));
+      setPromptText(draft?.instruction ?? '');
+      setHydrated(true);
       setNotes(loadedProject.notes || []);
       setImages(loadedProject.material.images);
-      setActiveRun(runtime.activeRun);
+      if (!activeRunRef.current) observeRun(runtime.activeRun);
       setReadOnlyFutureVersion(runtime.readOnlyFutureVersion);
     }
 
@@ -92,7 +117,7 @@ export const CreatorPanelApp: React.FC = () => {
     });
 
     const offRuntime = window.gaoChuangApi.onCreatorRuntimeStateChanged((state: CreatorRuntimeState) => {
-      setActiveRun(state.activeRun);
+      observeRun(state.activeRun);
       setReadOnlyFutureVersion(state.readOnlyFutureVersion);
     });
 
@@ -112,11 +137,18 @@ export const CreatorPanelApp: React.FC = () => {
       offRuntime();
       offMenu();
     };
-  }, [focusPromptInput, syncOpenPlatformSelection]);
+  }, [focusPromptInput, observeRun, syncOpenPlatformSelection]);
+
+  useEffect(() => {
+    if (hydrated) window.gaoChuangApi.saveCreatorComposerDraft({
+      instruction: promptText, materialIds: selectedNoteIds,
+      platformIds: userTouchedPlatformSelectionRef.current ? selectedPlatforms : null
+    });
+  }, [hydrated, promptText, selectedNoteIds, selectedPlatforms]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && panelState.open) {
+      if (!e.defaultPrevented && e.key === 'Escape' && panelState.open) {
         if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
         window.gaoChuangApi.setCreatorPanelOpen(false, 'escape');
@@ -158,33 +190,42 @@ export const CreatorPanelApp: React.FC = () => {
     );
   }, []);
 
+  const replacePlatformSelection = useCallback((selection: PlatformId[]) => {
+    userTouchedPlatformSelectionRef.current = true;
+    setSelectedPlatforms(selection);
+  }, []);
+
   const handleSubmitRun = useCallback(async () => {
+    if (readOnlyFutureVersion || submitLock.current || (summarizeComposerRun(activeRunRef.current)?.running ?? 0) > 0) return;
     if (selectedPlatforms.length === 0) {
       setSubmitMessage('请至少选择一个工作区已打开平台。');
       return;
     }
     const text = promptText.trim();
-    if (!text && selectedNoteIds.length === 0 && notes.length === 0) {
+    if (!text && selectedNoteIds.length === 0) {
       setSubmitMessage('请输入创作指令，或先在左栏导入/新建素材便签。');
       return;
     }
 
+    submitLock.current = true;
+    setSubmitting(true);
     setSubmitMessage(null);
-    const res = await window.gaoChuangApi.runCreator({
-      instruction: text,
-      materialIds: selectedNoteIds,
-      platformIds: selectedPlatforms
-    });
-    if (!res.accepted) {
-      setSubmitMessage(res.message || `提交被拒绝（${res.rejectedReason || 'INVALID_REQUEST'}）`);
-      return;
+    try {
+      const res = await window.gaoChuangApi.runCreator({
+        instruction: text, materialIds: selectedNoteIds, platformIds: selectedPlatforms
+      });
+      if (!res.accepted) {
+        setSubmitMessage(res.message || '未能开始创作，请检查指令和所选平台。');
+      } else {
+        observeSubmitReply(res.snapshot);
+      }
+    } catch {
+      setSubmitMessage('未能提交。指令和选择已保留，请重试。');
+    } finally {
+      submitLock.current = false;
+      setSubmitting(false);
     }
-    if (res.snapshot) {
-      setActiveRun(res.snapshot);
-    }
-    const targetNames = selectedPlatforms.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、');
-    setSubmitMessage(`已向 ${targetNames} 派发生成任务（${res.requestId}），未选平台与官方网页均不受影响。`);
-  }, [notes.length, promptText, selectedNoteIds, selectedPlatforms]);
+  }, [observeSubmitReply, promptText, readOnlyFutureVersion, selectedNoteIds, selectedPlatforms]);
 
   const handleCancelRun = useCallback(async (platformId?: PlatformId) => {
     await window.gaoChuangApi.cancelCreatorRun({
@@ -194,17 +235,27 @@ export const CreatorPanelApp: React.FC = () => {
   }, [activeRun?.requestId]);
 
   const handleRetryPlatform = useCallback(async (platformId: PlatformId) => {
-    const res = await window.gaoChuangApi.retryCreatorPlatform({
-      platformId,
-      ...(activeRun?.requestId ? { requestId: activeRun.requestId } : {})
-    });
-    if (!res.accepted) {
-      setSubmitMessage(res.message || `重试 ${PLATFORM_DISPLAY_NAMES[platformId]} 失败。`);
-    } else if (res.snapshot) {
-      setActiveRun(res.snapshot);
-      setSubmitMessage(`已单独重试 ${PLATFORM_DISPLAY_NAMES[platformId]}（${res.requestId}）。`);
+    if (readOnlyFutureVersion || submitLock.current || (summarizeComposerRun(activeRunRef.current)?.running ?? 0) > 0) return;
+    submitLock.current = true;
+    setSubmitting(true);
+    setSubmitMessage(null);
+    try {
+      const res = await window.gaoChuangApi.retryCreatorPlatform({
+        platformId,
+        ...(activeRun?.requestId ? { requestId: activeRun.requestId } : {})
+      });
+      if (!res.accepted) {
+        setSubmitMessage(res.message || `重试 ${PLATFORM_DISPLAY_NAMES[platformId]} 失败。`);
+      } else {
+        observeSubmitReply(res.snapshot);
+      }
+    } catch {
+      setSubmitMessage('重试请求未提交，请稍后重试。');
+    } finally {
+      submitLock.current = false;
+      setSubmitting(false);
     }
-  }, [activeRun?.requestId]);
+  }, [activeRun?.requestId, observeSubmitReply, readOnlyFutureVersion]);
 
   const importAttachments = async () => {
     const imported = await window.gaoChuangApi.importImageFiles();
@@ -228,7 +279,7 @@ export const CreatorPanelApp: React.FC = () => {
     ])]);
   };
 
-  if (!panelState.open) {
+  if (!panelState.open || !hydrated) {
     return null;
   }
 
@@ -256,6 +307,11 @@ export const CreatorPanelApp: React.FC = () => {
           id: note.id, name: note.title, kind: note.kind === 'text' ? 'note' : note.kind
         }))}
         activeRun={activeRun}
+        submitting={submitting}
+        readOnly={readOnlyFutureVersion}
+        onSelectAllPlatforms={() => replacePlatformSelection(panelState.openPlatforms.map((card) => card.platform))}
+        onClearPlatforms={() => replacePlatformSelection([])}
+        onReviewDraft={(platformId) => window.gaoChuangApi.openDockForPlatformReview(platformId)}
         onToggleOpen={(open) => window.gaoChuangApi.setCreatorPanelOpen(open, 'pill-click')}
         onChangeInstruction={setPromptText}
         onTogglePlatform={handleTogglePlatform}

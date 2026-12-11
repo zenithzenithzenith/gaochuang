@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { CreatorIcon } from '../Icon';
+import { PlatformBrandIcon } from '../../components/PlatformBrandIcon';
+import type { PlatformId } from '../../../shared/types';
 import type {
   MaterialsModuleProps,
   NoteDragStartEvent,
@@ -113,6 +115,7 @@ export const MaterialsModule = ({
   const [formError, setFormError] = useState('');
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [openAddressId, setOpenAddressId] = useState<string | null>(null);
+  const [openBindingId, setOpenBindingId] = useState<string | null>(null);
   const [copiedAddressId, setCopiedAddressId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const pointerDrag = useRef<{ id: number; x: number; y: number; started: boolean } | null>(null);
@@ -228,31 +231,18 @@ export const MaterialsModule = ({
         </button>
       </div>
 
-      <div className="ct-material-target" role="group" aria-label="键盘绑定目标平台">
-        <span className="ct-composer-label">键盘绑定到</span>
-        <button
-          type="button"
-          className={selectedPlatformId === null ? 'is-active' : ''}
-          aria-pressed={selectedPlatformId === null}
-          onClick={() => onSelectTargetPlatform(null)}
+      <label className="ct-material-target-field">
+        <span>快捷绑定目标</span>
+        <select
+          value={selectedPlatformId ?? ''}
+          onChange={(event) => onSelectTargetPlatform((event.target.value || null) as PlatformId | null)}
         >
-          不指定
-        </button>
-        {platforms.map((platform) => (
-          <button
-            key={platform.platform}
-            type="button"
-            className={selectedPlatformId === platform.platform ? 'is-active' : ''}
-            aria-pressed={selectedPlatformId === platform.platform}
-            onClick={() => onSelectTargetPlatform(platform.platform)}
-          >
-            <span className={`ct-dot platform-${platform.platform}`} />
-            {platform.displayName}
-            {platform.collapsed ? ' · 已折叠' : ''}
-          </button>
-        ))}
-        {platforms.length === 0 && <span className="ct-inline-muted">工作区尚未打开平台。</span>}
-      </div>
+          <option value="">不指定</option>
+          {platforms.map(({ platform, displayName }) => (
+            <option key={platform} value={platform}>{displayName}</option>
+          ))}
+        </select>
+      </label>
 
       <div className="ct-material-toolbar">
         <div className="ct-material-filters" role="group" aria-label="素材类型筛选">
@@ -392,6 +382,8 @@ export const MaterialsModule = ({
             const imageAddress = note.kind === 'image' ? resolveImageAddress(note) : '';
             const showBody = shouldShowNoteBody(note, imageAddress);
             const addressOpen = openAddressId === note.id;
+            const bindingOpen = openBindingId === note.id;
+            const compactBindings = note.boundPlatformIds.slice(0, 4);
             return (
               <article
                 key={note.id}
@@ -500,25 +492,43 @@ export const MaterialsModule = ({
 
                 <span className="ct-material-placement">{placementLabel(note)}</span>
 
-                <div className="ct-material-bind">
-                  {platforms.map((platform) => {
-                    const active = note.boundPlatformIds.includes(platform.platform);
-                    return (
-                      <button
-                        key={platform.platform}
-                        type="button"
-                        className={active ? 'is-bound' : ''}
-                        aria-pressed={active}
-                        onClick={() => onToggleBinding(note.id, platform.platform)}
-                      >
-                        <span className={`ct-dot platform-${platform.platform}`} />
-                        {platform.displayName}
-                        <CreatorIcon name={active ? 'check' : 'plus'} size={11} />
-                      </button>
-                    );
-                  })}
-                  {platforms.length === 0 && <span className="ct-inline-muted">暂无平台可绑定</span>}
+                <div className="ct-material-binding-row">
+                  <button
+                    type="button"
+                    className="ct-material-binding-toggle"
+                    aria-expanded={bindingOpen}
+                    aria-controls={bindingOpen ? `material-bind-${note.id}` : undefined}
+                    aria-label={`${note.title}：绑定平台（已绑定 ${note.boundPlatformIds.length} 个）`}
+                    disabled={platforms.length === 0}
+                    onClick={() => setOpenBindingId((current) => current === note.id ? null : note.id)}
+                  >
+                    <CreatorIcon name="link" size={13} />
+                    <span>绑定平台</span>
+                    {compactBindings.map((id) => <PlatformBrandIcon key={id} platform={id} />)}
+                    {note.boundPlatformIds.length > compactBindings.length && <small>+{note.boundPlatformIds.length - compactBindings.length}</small>}
+                  </button>
                 </div>
+                {bindingOpen && platforms.length > 0 && (
+                  <div className="ct-material-bind ct-material-binding-grid" id={`material-bind-${note.id}`} role="group" aria-label="选择绑定平台">
+                    {platforms.map(({ platform, displayName }) => {
+                      const active = note.boundPlatformIds.includes(platform);
+                      return (
+                        <button
+                          key={platform}
+                          type="button"
+                          className={active ? 'is-bound' : ''}
+                          title={displayName}
+                          aria-label={displayName}
+                          aria-pressed={active}
+                          onClick={() => onToggleBinding(note.id, platform)}
+                        >
+                          <PlatformBrandIcon platform={platform} />
+                          {active && <CreatorIcon name="check" size={10} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {note.kind === 'image' && addressOpen && imageAddress && (
                   <div className="ct-material-address-panel" role="region" aria-label="图片完整地址">

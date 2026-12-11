@@ -2,6 +2,7 @@ import path from 'node:path';
 import { isPlatformId, type PlatformDraft, type PlatformId } from '../../shared/types';
 import type {
   ConnectionInput,
+  ConnectionTarget,
   ConnectionTestSummary,
   ConnectionView,
   CreatorImageInput,
@@ -12,9 +13,11 @@ import type {
   ModelMode,
   ModelSettingsView
 } from '../../shared/model-types';
-import { createSafeStorageCipher, ModelSettingsStore, type SafeStorageLike, type SaveConnectionResult } from './model-store';
+import { createSafeStorageCipher, ModelSettingsStore, type SafeStorageLike, type SaveConnectionResult, type SecretCipher } from './model-store';
 import { generateForPlatform } from './creator-model';
 import type { FetchLike } from './http';
+import { discoverModels, isOfficialGlmReasoningConnection, testConnection } from './model-client';
+import { createModelRequestLimiter } from './model-request-limiter';
 
 export const SETTINGS_FILE_NAME = 'agent-settings.json';
 export const SECRETS_FILE_NAME = 'model-secrets.json';
@@ -43,6 +46,7 @@ export interface ModelHostDeps {
   settingsDir: string;
   /** 系统安全存储包装；为 null 时不写入任何密钥明文。 */
   safeStorage: SafeStorageLike | null;
+  wrapCipher?: (cipher: SecretCipher) => SecretCipher;
   /** 隔离 fetch；生产环境应为独立、非持久、无 Cookie 的会话。 */
   fetchImpl?: FetchLike;
   /** 主进程回调：解析草稿页的可用与选中图片。未提供时不发送图片。 */
@@ -69,6 +73,7 @@ export interface HostPlatformRequest {
   currentDraft?: PlatformDraft | null;
   counterpartDraft?: PlatformDraft | null;
   rewriteScope?: { paragraphIndex: number | null } | null;
+  sharedArticle?: boolean;
   signal?: AbortSignal;
 }
 
@@ -80,8 +85,8 @@ export interface ModelHost {
   saveConnection(connectionId: string | null, input: ConnectionInput): Promise<SaveConnectionResult>;
   deleteConnection(connectionId: string): Promise<HostActionResult>;
   setModel(connectionId: string, model: string): Promise<HostActionResult>;
-  discoverModels(connectionId: string): Promise<ModelDiscoveryResult>;
-  testConnection(connectionId: string): Promise<ConnectionTestSummary>;
+  discoverModels(target: string | ConnectionTarget): Promise<ModelDiscoveryResult>;
+  testConnection(target: string | ConnectionTarget): Promise<ConnectionTestSummary>;
   /** 可直接传给 CreatorOrchestrator.setExecutor；每次调用只发起一次生成。 */
   executePlatform(request: HostPlatformRequest, selectionResolver?: ModelHostDeps['resolveSelection']): Promise<CreatorModelPlatformOutput>;
 }
@@ -91,13 +96,16 @@ export interface ModelHost {
  * 宿主必须停止旧设置 IPC 对 agent-settings.json 的读写，否则会覆盖迁移结果。
  */
 export async function createModelHost(deps: ModelHostDeps): Promise<ModelHost> {
-  const cipher = deps.safeStorage ? createSafeStorageCipher(deps.safeStorage) : null;
+  const legacyCipher = deps.safeStorage ? createSafeStorageCipher(deps.safeStorage) : null;
+  const cipher = legacyCipher && deps.wrapCipher ? deps.wrapCipher(legacyCipher) : legacyCipher;
   const store = await ModelSettingsStore.open({
     settingsFilePath: path.join(deps.settingsDir, SETTINGS_FILE_NAME),
     secretsFilePath: path.join(deps.settingsDir, SECRETS_FILE_NAME),
     cipher,
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {})
   });
+
+  const runOfficialGlm = createModelRequestLimiter(2);
 
   async function action(run: () => ModelSettingsView | Promise<ModelSettingsView>): Promise<HostActionResult> {
     try {
@@ -137,11 +145,22 @@ export async function createModelHost(deps: ModelHostDeps): Promise<ModelHost> {
         selectedImageIds: selection.selectedImageIds,
         images: selection.images,
         rewriteScope: request.rewriteScope ?? null,
+        sharedArticle: request.sharedArticle,
         settings,
         ...(request.signal ? { signal: request.signal } : {})
       };
-      return await generateForPlatform(input, deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {});
+      const generate = () => generateForPlatform(input, deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {});
+      return settings.runtime && isOfficialGlmReasoningConnection(settings.runtime)
+        ? await runOfficialGlm(generate, request.signal)
+        : await generate();
     } catch {
+      if (request.signal?.aborted) {
+        return {
+          ok: false, requestId, platformId, modeUsed: 'llm', modelLabel: '',
+          error: { code: 'ABORTED', message: '请求已取消', retryable: true },
+          latencyMs: Date.now() - startedAt
+        };
+      }
       return {
         ok: false,
         requestId,
@@ -172,17 +191,22 @@ export async function createModelHost(deps: ModelHostDeps): Promise<ModelHost> {
     },
     deleteConnection: (connectionId) => action(() => store.deleteConnection(connectionId)),
     setModel: (connectionId, model) => action(() => store.setModel(connectionId, model)),
-    async discoverModels(connectionId): Promise<ModelDiscoveryResult> {
+    async discoverModels(target): Promise<ModelDiscoveryResult> {
       try {
-        return await store.discover(connectionId);
+        if (typeof target === 'string') return await store.discover(target);
+        if (target.kind === 'saved') return await store.discover(target.id);
+        const runtime = await store.buildDraftRuntime(target.input, target.baseId);
+        return await discoverModels(runtime, { fetchImpl: deps.fetchImpl });
       } catch {
         return { ok: false, models: [], error: { kind: 'invalid_response', message: GENERIC_FAILURE, retryable: false } };
       }
     },
-    async testConnection(connectionId): Promise<ConnectionTestSummary> {
+    async testConnection(target): Promise<ConnectionTestSummary> {
       try {
         // 只返回摘要：sample（测试样例）不透传给界面
-        const result = await store.test(connectionId);
+        const result = typeof target === 'string' ? await store.test(target)
+          : target.kind === 'saved' ? await store.test(target.id)
+          : await testConnection(await store.buildDraftRuntime(target.input, target.baseId), { fetchImpl: deps.fetchImpl });
         return {
           ok: result.ok,
           model: result.model,

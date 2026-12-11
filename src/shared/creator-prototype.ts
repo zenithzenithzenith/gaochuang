@@ -4,6 +4,7 @@ import type {
   WorkspacePlatformCard
 } from './creator-contract';
 import type { PlatformId, PlatformPageStatus } from './types';
+import { clampNoteToBoard, computeWorkflowBoardBounds } from './workspace-layout';
 
 export const TITLEBAR_HEIGHT = 36;
 export const CREATOR_BOTTOM_MARGIN = 12;
@@ -332,13 +333,18 @@ export function resolveNoteDropTarget(
   const zoom = snapshot.camera.zoom > 0 ? snapshot.camera.zoom : 1;
   const localX = contentX - snapshot.canvasRect.x;
   const localY = contentY - snapshot.canvasRect.y;
-  const canvasX = Math.round((localX - snapshot.camera.panX) / zoom);
-  const canvasY = Math.round((localY - snapshot.camera.panY) / zoom);
+  const rawCanvasX = Math.round((localX - snapshot.camera.panX) / zoom);
+  const rawCanvasY = Math.round((localY - snapshot.camera.panY) / zoom);
+  const board = computeWorkflowBoardBounds(
+    snapshot.canvasRect.width || winW,
+    snapshot.canvasRect.height || winH
+  );
+  const clampedNote = clampNoteToBoard({ canvasX: rawCanvasX, canvasY: rawCanvasY }, board);
 
   return {
     kind: 'canvas-blank',
-    canvasX,
-    canvasY,
+    canvasX: clampedNote.canvasX,
+    canvasY: clampedNote.canvasY,
     contentX: Math.round(contentX),
     contentY: Math.round(contentY)
   };

@@ -1,3 +1,4 @@
+import { resolveXhsImageIds } from '../../../shared/xhs-image-bindings';
 import { useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { isVideoPlatformId } from '../../../shared/creator-contract';
@@ -96,6 +97,7 @@ interface PlatformEditCardProps {
   reopenRequest: DraftReopenRequest | null;
   open: boolean;
   onToggleOpen: () => void;
+  single?: boolean;
   onEditDraft: (next: PlatformDraft) => void;
   onToggleNoteBinding: (noteId: string) => void;
   onAcceptCandidate: () => void;
@@ -112,6 +114,7 @@ interface PlatformEditCardProps {
   onImportImages?: () => void;
   actions?: EditorPlatformActions;
   notice?: string | null;
+  noticeOk?: boolean;
   materialContent?: string;
 }
 
@@ -128,6 +131,7 @@ const PlatformEditCard = ({
   reopenRequest,
   open,
   onToggleOpen,
+  single = false,
   onEditDraft,
   onToggleNoteBinding,
   onAcceptCandidate,
@@ -144,6 +148,7 @@ const PlatformEditCard = ({
   onImportImages,
   actions,
   notice,
+  noticeOk,
   materialContent
 }: PlatformEditCardProps) => {
   const [topicInput, setTopicInput] = useState('');
@@ -213,7 +218,10 @@ const PlatformEditCard = ({
     .replace(/\r\n/g, '\n')
     .split(/\n\s*\n/)
     .filter((paragraph) => paragraph.trim().length > 0);
-  const boundNotes = notes.filter((note) => note.boundPlatformIds.includes(platform.platform));
+  const xhsImageIds = platform.platform === 'xhs' ? resolveXhsImageIds(draft, notes, images) : [];
+  const isSelectedNote = (note: WorkbenchNote) => note.boundPlatformIds.includes(platform.platform) ||
+    (platform.platform === 'xhs' && note.kind === 'image' && !!note.imageAssetId && xhsImageIds.includes(note.imageAssetId));
+  const boundNotes = notes.filter(isSelectedNote);
   const running = result?.status === 'running' || result?.status === 'pending';
   const failed = result?.status === 'failed' || result?.status === 'aborted';
   const unchanged = result?.status === 'unchanged' || result?.noChange === true;
@@ -224,8 +232,8 @@ const PlatformEditCard = ({
     const fromRun =
       result?.factCheck && (!result.factCheck.platformId || result.factCheck.platformId === platform.platform)
         ? result.factCheck.extractedCommands
-        : [];
-    if (fromRun.length > 0) return fromRun;
+        : undefined;
+    if (fromRun !== undefined) return fromRun;
     const textSources = [
       ...boundNotes.filter((n) => n.kind !== 'image' && n.kind !== 'video').map((n) => n.content),
       ...(materialContent ? [materialContent] : [])
@@ -354,7 +362,7 @@ const PlatformEditCard = ({
 
   return (
     <section
-      className={`ct-edit-card ${open ? 'is-open' : ''}`}
+      className={`ct-edit-card ${open ? 'is-open' : ''}${single ? ' is-single' : ''}`}
       style={
         {
           '--platform-accent': `var(--accent-${platform.platform})`,
@@ -362,6 +370,16 @@ const PlatformEditCard = ({
         } as CSSProperties
       }
     >
+      {single ? (
+        <header className="ct-single-edit-heading">
+          <h2>{platform.displayName}</h2>
+          <span className={`ct-single-edit-status${editorReady ? ' is-ready' : ''}`}>
+            <span className="ct-state-dot" aria-hidden="true" />
+            {isYouTube ? (actions?.youtubeAuthorized ? '已授权' : '桌面私密卡') : PAGE_STATE_LABEL[platform.pageState]}
+          </span>
+          {actions?.deliveryStageLabel && <span className="ct-single-edit-status">{actions.deliveryStageLabel}</span>}
+        </header>
+      ) : (
       <header className="ct-edit-head">
         <button
           type="button"
@@ -406,17 +424,23 @@ const PlatformEditCard = ({
           </span>
         </button>
       </header>
+      )}
 
       {open && (
-        <div id={`production-edit-panel-${platform.platform}`} className="ct-edit-body">
+        <div
+          id={`production-edit-panel-${platform.platform}`}
+          className="ct-edit-body"
+          role={single ? 'tabpanel' : undefined}
+          aria-labelledby={single ? `dock-platform-tab-${platform.platform}` : undefined}
+        >
           <div className="ct-editor-source-line">
             <span className="ct-run-source">{sourceLabel(draft)}</span>
             <span className="ct-run-page">{formatUpdatedAt(draft.updatedAt)}</span>
           </div>
 
           {notice && (
-            <div className="ct-dock-notice" role="status">
-              <CreatorIcon name="check" size={12} />
+            <div className={`ct-dock-notice ${noticeOk === false ? 'ct-fill-warning' : ''}`} role="status">
+              <CreatorIcon name={noticeOk === false ? 'close' : 'check'} size={12} />
               <span>{notice}</span>
             </div>
           )}
@@ -729,7 +753,7 @@ const PlatformEditCard = ({
                   <MaterialPreviewCard
                     key={note.id}
                     note={note}
-                    selected={note.boundPlatformIds.includes(platform.platform)}
+                    selected={isSelectedNote(note)}
                     onToggle={() => onToggleNoteBinding(note.id)}
                   />
                 ))}
@@ -1057,6 +1081,13 @@ const PlatformEditCard = ({
                 </button>
               ) : (
                 <>
+                  {platform.platform === 'xhs' && xhsImageIds.length === 0 && (
+                    <>
+                      <span className="ct-fill-hint ct-fill-warning-text">请先配图，或使用右侧已上传的图片</span>
+                      {onImportImages && <button type="button" className="ct-btn ct-btn-soft ct-btn-sm"
+                        disabled={Boolean(busy.fill)} onClick={onImportImages}>选小红书配图</button>}
+                    </>
+                  )}
                   {!editorReady && (
                     <span className="ct-fill-hint">{PAGE_STATE_LABEL[platform.pageState]}</span>
                   )}
@@ -1098,6 +1129,7 @@ const PlatformEditCard = ({
 
 export const EditorModule = ({
   platforms,
+  singlePlatformId,
   drafts,
   notes,
   videoNotes,
@@ -1123,8 +1155,10 @@ export const EditorModule = ({
   onOpenMaterials,
   onImportVideo,
   onImportImages,
+  onImportXhsImages,
   platformActions = {},
   notice,
+  noticeOk,
   noticePlatform
 }: EditorModuleProps) => {
   const resolvedVideoNotes = videoNotes ?? notes.filter((n) => n.kind === 'video');
@@ -1144,10 +1178,11 @@ export const EditorModule = ({
   const candidateCount = platforms.filter((platform) => pendingCandidates[platform.platform]).length;
   const reopenCount = platforms.filter((platform) => reopenRequests[platform.platform]).length;
 
-  const hasTopBar = runningCount > 0 || candidateCount > 0 || reopenCount > 0;
+  const hasTopBar = !singlePlatformId && (runningCount > 0 || candidateCount > 0 || reopenCount > 0);
+  const shownPlatforms = singlePlatformId ? platforms.filter(({ platform }) => platform === singlePlatformId) : platforms;
 
   return (
-    <div className="ct-editor">
+    <div className={`ct-editor${singlePlatformId ? ' ct-single-editor' : ''}`}>
       {hasTopBar && (
         <div className="ct-editor-topbar">
           {(runningCount > 0 || candidateCount > 0 || reopenCount > 0) && (
@@ -1169,7 +1204,7 @@ export const EditorModule = ({
         </div>
       )}
 
-      {platforms.length === 0 ? (
+      {shownPlatforms.length === 0 ? (
         <div className="ct-empty-panel">
           <span className="ct-empty-icon">
             <CreatorIcon name="editor" size={24} />
@@ -1179,7 +1214,7 @@ export const EditorModule = ({
         </div>
       ) : (
         <div className="ct-edit-list">
-          {platforms.map((platform) => (
+          {shownPlatforms.map((platform) => (
             <PlatformEditCard
               key={platform.platform}
               platform={platform}
@@ -1192,7 +1227,8 @@ export const EditorModule = ({
               reviewedAt={reviewedAt[platform.platform] ?? null}
               busy={busyByPlatform[platform.platform] ?? {}}
               reopenRequest={reopenRequests[platform.platform] ?? null}
-              open={isOpen(platform.platform)}
+              single={Boolean(singlePlatformId)}
+              open={Boolean(singlePlatformId) || isOpen(platform.platform)}
               onToggleOpen={() =>
                 setExpansion({
                   runId,
@@ -1218,9 +1254,10 @@ export const EditorModule = ({
               onCancelPlatform={onCancelPlatform ? () => onCancelPlatform(platform.platform) : undefined}
               onOpenMaterials={onOpenMaterials}
               onImportVideo={onImportVideo}
-              onImportImages={onImportImages}
+              onImportImages={platform.platform === 'xhs' ? onImportXhsImages ?? onImportImages : onImportImages}
               actions={platformActions[platform.platform]}
               notice={noticePlatform === platform.platform ? notice : null}
+              noticeOk={noticeOk}
               materialContent={materialContent}
             />
           ))}

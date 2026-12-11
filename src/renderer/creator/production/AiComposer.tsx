@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { PLATFORM_DISPLAY_NAMES } from '../../../shared/creator-contract';
+import { summarizeComposerRun } from '../../../shared/composer-progress';
 import { CreatorIcon } from '../Icon';
 import { MaterialPreviewCard } from './MaterialPreviewCard';
 import type {
@@ -59,6 +60,11 @@ export const CreatorComposer = ({
   instruction,
   attachments,
   activeRun,
+  submitting = false,
+  readOnly = false,
+  onSelectAllPlatforms,
+  onClearPlatforms,
+  onReviewDraft,
   onToggleOpen,
   onChangeInstruction,
   onTogglePlatform,
@@ -73,6 +79,7 @@ export const CreatorComposer = ({
   onClose
 }: CreatorComposerProps) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const detailsRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -83,18 +90,18 @@ export const CreatorComposer = ({
   const selectedPlatforms = openPlatforms.filter((platform) =>
     selectedPlatformIds.includes(platform.platform)
   );
-  const canSubmit =
-    selectedPlatforms.length > 0 &&
-    (instruction.trim().length > 0 || selectedMaterialIds.length > 0);
+  const summary = summarizeComposerRun(activeRun);
+  const hasRunning = (summary?.running ?? 0) > 0;
+  const blockedReason = readOnly ? '当前项目为只读' : submitting ? '正在提交…' :
+    hasRunning ? '当前任务完成或取消后，可再次创作' :
+    selectedPlatforms.length === 0 ? '请先选择目标平台' :
+    !instruction.trim() && selectedMaterialIds.length === 0 ? '请填写指令或选择素材' : '';
+  const canSubmit = !blockedReason;
   const runningResults = activeRun
     ? activeRun.platformIds
         .map((platformId) => activeRun.results[platformId])
         .filter((result): result is CreatorPlatformResult => Boolean(result))
     : [];
-  const hasRunning = runningResults.some(
-    (result) => result.status === 'running' || result.status === 'pending'
-  );
-
   if (!open) {
     return (
       <div className="ct-composer-dock is-collapsed">
@@ -206,7 +213,7 @@ export const CreatorComposer = ({
                   if (event.key !== 'Enter' || event.shiftKey) return;
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   event.preventDefault();
-                  if (canSubmit) onSubmitRun();
+                  if (!event.repeat && canSubmit) onSubmitRun();
                 }}
               />
             </div>
@@ -214,7 +221,20 @@ export const CreatorComposer = ({
             <div className="ct-composer-section">
               <div className="ct-composer-section-head">
                 <span className="ct-composer-label">生成到</span>
+                {(onSelectAllPlatforms || onClearPlatforms) && (
+                  <div className="ct-composer-quick-select">
+                    {onSelectAllPlatforms && <button type="button" className="ct-text-btn"
+                      disabled={openPlatforms.length === 0 || selectedPlatforms.length === openPlatforms.length}
+                      onClick={onSelectAllPlatforms}>全选已打开</button>}
+                    {onClearPlatforms && <button type="button" className="ct-text-btn"
+                      disabled={selectedPlatforms.length === 0}
+                      onClick={onClearPlatforms}>清空选择</button>}
+                  </div>
+                )}
               </div>
+              {selectedPlatforms.length > 1 && <p className="ct-inline-muted ct-composer-copy-hint">
+                只生成一篇，再复制到 {selectedPlatforms.length} 份本地草稿。不会自动发布。
+              </p>}
               <div className="ct-platform-picker" role="group" aria-label="选择生成平台">
                 {openPlatforms.length === 0 && (
                   <span className="ct-inline-muted">工作区没有打开的平台。</span>
@@ -277,10 +297,10 @@ export const CreatorComposer = ({
             </div>
 
             {activeRun && runningResults.length > 0 && (
-              <div className="ct-run-board" aria-live="polite">
+              <div className="ct-run-board" ref={detailsRef} tabIndex={-1} aria-label="本次创作详情">
                 <div className="ct-composer-section-head">
                   <span className="ct-composer-label">
-                    本次运行 {activeRun.finishedAt ? '· 已结束' : '· 进行中'}
+                    创作详情 {activeRun.finishedAt ? '· 已结束' : '· 进行中'}
                   </span>
                   {hasRunning && (
                     <button type="button" className="ct-text-btn" onClick={() => onCancelRun()}>
@@ -297,7 +317,7 @@ export const CreatorComposer = ({
                     return (
                       <div key={result.platformId} className="ct-run-board-row">
                         <span className={`ct-dot platform-${result.platformId}`} />
-                        <strong>{platform?.displayName ?? result.platformId}</strong>
+                        <strong>{platform?.displayName ?? PLATFORM_DISPLAY_NAMES[result.platformId]}</strong>
                         <span className={`ct-status-pill ${runTone(result)}`}>
                           <span
                             className={`ct-status-dot ${
@@ -322,11 +342,15 @@ export const CreatorComposer = ({
                               取消
                             </button>
                           )}
+                          {result.status === 'succeeded' && onReviewDraft && (
+                            <button type="button" className="ct-btn ct-btn-ghost ct-btn-xs"
+                              onClick={() => onReviewDraft(result.platformId)}>审阅</button>
+                          )}
                           {(result.status === 'failed' || result.status === 'aborted') && (
                             <button
                               type="button"
                               className="ct-btn ct-btn-soft ct-btn-xs"
-                              disabled={!retryable}
+                              disabled={!retryable || hasRunning || submitting || readOnly}
                               title={retryable ? '只重试这个平台' : '该错误不可重试'}
                               onClick={() => onRetryPlatform(result.platformId)}
                             >
@@ -342,10 +366,28 @@ export const CreatorComposer = ({
             )}
           </div>
 
+          {summary && (
+            <div className="ct-composer-run-summary">
+              <span role="status" className="ct-composer-run-summary-label">{summary.label}</span>
+              <div className="ct-composer-run-summary-actions">
+                {hasRunning && <button type="button" className="ct-text-btn" onClick={() => onCancelRun()}>取消任务</button>}
+                {!hasRunning && summary.platformForReview && onReviewDraft && (
+                  <button type="button" className="ct-text-btn"
+                    onClick={() => onReviewDraft(summary.platformForReview!)}>审阅草稿</button>
+                )}
+                <button type="button" className="ct-text-btn" onClick={() => {
+                  detailsRef.current?.scrollIntoView({ block: 'nearest' });
+                  detailsRef.current?.focus({ preventScroll: true });
+                }}>创作详情</button>
+              </div>
+            </div>
+          )}
           <footer className="ct-composer-foot">
-            <span className="ct-composer-hint" aria-hidden="true">
-              <kbd className="ct-kbd">↵</kbd> 发送 · <kbd className="ct-kbd">⇧</kbd><kbd className="ct-kbd">↵</kbd> 换行
-            </span>
+            {blockedReason
+              ? <span className="ct-inline-muted ct-composer-blocked-reason" id="ct-composer-blocked-reason">{blockedReason}</span>
+              : <span className="ct-composer-hint" aria-hidden="true">
+                  <kbd className="ct-kbd">↵</kbd> 发送 · <kbd className="ct-kbd">⇧</kbd><kbd className="ct-kbd">↵</kbd> 换行
+                </span>}
             <span className="ct-sr-only">
               Enter 发送，Shift 加 Enter 换行；中文输入法组合期间不触发提交
             </span>
@@ -357,10 +399,11 @@ export const CreatorComposer = ({
                 type="button"
                 className="ct-btn ct-btn-primary ct-send-btn"
                 disabled={!canSubmit}
+                aria-describedby={blockedReason ? 'ct-composer-blocked-reason' : undefined}
                 onClick={onSubmitRun}
               >
                 <CreatorIcon name="sparkle" size={16} />
-                {hasRunning ? '再次提交' : '开始创作'}
+                {submitting ? '提交中…' : hasRunning ? '创作中…' : '开始创作'}
               </button>
             </div>
           </footer>

@@ -109,6 +109,97 @@ function request(overrides = {}) {
   };
 }
 
+test('unsaved DSH-style OpenAI form discovers and tests the full path without persisting the key', async () => {
+  const local = await startServer((req, res, body) => {
+    if (req.headers.authorization !== 'Bearer fixture-model-key') {
+      return sendJson(res, 401, { error: { message: 'invalid' } });
+    }
+    if (req.url === '/fixture-route/v1/models' && req.method === 'GET') {
+      return sendJson(res, 200, { data: [{ id: 'relay-fixture-model' }] });
+    }
+    if (req.url === '/fixture-route/v1/chat/completions' && req.method === 'POST' &&
+        JSON.parse(body).model === 'relay-fixture-model') {
+      return sendJson(res, 200, chatOk('OK'));
+    }
+    sendJson(res, 404, {});
+  });
+  const dir = tempDir();
+  const host = await createModelHost({ settingsDir: dir, safeStorage: fakeSafeStorage() });
+  const input = connectionInput(local.baseUrl.replace('/v1', '/fixture-route/v1'), {
+    model: 'relay-fixture-model', apiKey: { action: 'set', value: 'fixture-model-key' }
+  });
+  const target = { kind: 'draft', input };
+  const initial = await host.getSettings();
+  assert.deepEqual(await host.discoverModels(target), { ok: true, models: ['relay-fixture-model'] });
+  const testResult = await host.testConnection(target);
+  assert.equal(testResult.ok, true);
+  assert.equal(testResult.sample, undefined);
+  assert.deepEqual(await host.getSettings(), initial);
+  assert.equal(fs.existsSync(path.join(dir, SECRETS_FILE_NAME)), false);
+
+  const created = await host.saveConnection(null, input);
+  assert.equal(created.ok, true);
+  const reopened = await createModelHost({ settingsDir: dir, safeStorage: fakeSafeStorage() });
+  const saved = (await reopened.listConnections())[0];
+  assert.equal(saved.hasApiKey, true);
+  assert.equal(JSON.stringify(saved).includes('fixture-model-key'), false);
+  assert.equal((await reopened.testConnection({ kind: 'saved', id: saved.id })).ok, true);
+
+  const changeEndpoint = { ...input, baseUrl: local.baseUrl, apiKey: { action: 'keep' } };
+  const edit = await reopened.testConnection({ kind: 'draft', baseId: saved.id, input: changeEndpoint });
+  assert.equal(edit.ok, false);
+  assert.equal(edit.error.kind, 'auth');
+  assert.equal(local.hits.at(-1).headers.authorization, undefined);
+  assert.equal((await reopened.listConnections())[0].baseUrl, input.baseUrl);
+
+  const sameEndpoint = { ...input, baseUrl: input.baseUrl + '/', apiKey: { action: 'keep' } };
+  assert.equal((await reopened.testConnection({ kind: 'draft', baseId: saved.id, input: sameEndpoint })).ok, true);
+  assert.equal(local.hits.at(-1).headers.authorization, 'Bearer fixture-model-key');
+});
+
+test('unreadable saved key is not reported as usable and does not send an anonymous loopback request', async () => {
+  const local = await startServer((_req, res) => sendJson(res, 200, chatOk('OK')));
+  const settingsDir = tempDir();
+  const first = await createModelHost({ settingsDir, safeStorage: fakeSafeStorage() });
+  const result = await first.saveConnection(null, connectionInput(local.baseUrl));
+  assert.equal(result.ok, true);
+  const reopened = await createModelHost({ settingsDir, safeStorage: {
+    ...fakeSafeStorage(),
+    decryptStringAsync: async () => { throw Error('cipher unavailable in new process'); }
+  } });
+  const [conn] = await reopened.listConnections();
+  assert.equal(conn.hasApiKey, false);
+  assert.equal(conn.keyNeedsReentry, true);
+  assert.equal((await reopened.testConnection(conn.id)).error.kind, 'key_missing');
+  assert.equal((await reopened.discoverModels(conn.id)).error.kind, 'key_missing');
+  assert.equal(local.hits.length, 0);
+});
+
+test('Windows model cipher can read its ciphertext from a separate Node process', { skip: process.platform !== 'win32' }, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const adapter = fileURLToPath(new URL('../dist-electron/main/services/windows-model-cipher.js', import.meta.url));
+  const script = `
+    const {createWindowsModelCipher} = require(process.argv[1]);
+    const cipher = createWindowsModelCipher({decrypt: async()=>{throw Error('wrong ciphertext format')}});
+    const fixture = 'isolated-test-value';
+    if (process.argv[2] === 'write') {
+      cipher.encrypt(fixture).then((b)=>process.stdout.write(b.toString('base64'))).catch(()=>process.exitCode=1);
+    } else {
+      const fs=require('node:fs');
+      cipher.decrypt(Buffer.from(fs.readFileSync(0,'ascii'),'base64'))
+        .then((str)=>{process.exitCode = str === fixture ? 0 : 1}).catch(()=>process.exitCode=1);
+    }
+  `;
+  const written = spawnSync(process.execPath, ['-e', script, adapter, 'write'], { windowsHide: true, timeout: 10000 });
+  assert.equal(written.status, 0);
+  assert.ok(written.stdout.length > 0);
+  const reopened = spawnSync(process.execPath, ['-e', script, adapter, 'read'], {
+    input: written.stdout, windowsHide: true, timeout: 10000
+  });
+  assert.equal(reopened.status, 0);
+});
+
 // ---------- Gemini 离线请求与错误 ----------
 
 test('Gemini：请求地址固定、Key 走 Header、无 Cookie，并内联选中图片', async () => {

@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { PLATFORM_DISPLAY_NAMES } from '../../../shared/creator-contract';
 import { extractMaterialFacts, hasExactCommandInText, hasExactVersionInText } from '../../../shared/fact-check';
 import { CreatorIcon } from '../Icon';
+import { EditorPlatformStrip } from '../../components/EditorPlatformStrip';
 import { diffTextLines, summarizeDiff } from './diff';
 import type { ReviewModuleProps, WorkspacePlatformCard } from './types';
 import type { DraftRevision, PlatformDraft, PlatformId } from '../../../shared/types';
@@ -66,6 +67,7 @@ export const ReviewModule = ({
   const activePlatform =
     platforms.find((platform) => platform.platform === selectedPlatformId) ?? platforms[0] ?? null;
   const platformId = activePlatform?.platform ?? null;
+  const reviewPlatformIds = useMemo(() => platforms.map(({ platform }) => platform), [platforms]);
   const currentDraft = platformId ? drafts[platformId] ?? null : null;
 
   const history = useMemo(
@@ -113,11 +115,11 @@ export const ReviewModule = ({
       ? extractMaterialFacts(combinedMaterial)
       : { versions: [], commands: [], constraints: [] };
     const commands =
-      runFactCheck && runFactCheck.extractedCommands.length > 0
+      runFactCheck
         ? runFactCheck.extractedCommands
         : extracted.commands;
     const versions =
-      runFactCheck && runFactCheck.extractedVersions.length > 0
+      runFactCheck
         ? runFactCheck.extractedVersions
         : extracted.versions;
     const draftRaw = `${currentDraft.title ?? ''}\n${currentDraft.body ?? ''}`;
@@ -143,26 +145,23 @@ export const ReviewModule = ({
       ) : (
         <>
           <div className="ct-review-topbar">
-            <div className="ct-review-segment" role="tablist" aria-label="按平台查看历史">
-              {platforms.map((platform) => {
-                const active = platform.platform === platformId;
-                return (
-                  <button
-                    key={platform.platform}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    className={`ct-review-seg${active ? ' is-active' : ''}`}
-                    onClick={() => onSelectPlatform(platform.platform)}
-                  >
-                    <span className={`ct-dot platform-${platform.platform}`} aria-hidden="true" />
-                    <span className="ct-review-seg-name">{platform.displayName}</span>
-                    <small className="ct-review-seg-state">{PAGE_STATE_LABEL[platform.pageState]}</small>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="ct-review-actions">
+            {activePlatform && (
+              <EditorPlatformStrip
+                scope="review"
+                label="按平台查看历史"
+                platformIds={reviewPlatformIds}
+                selected={activePlatform.platform}
+                onSelect={onSelectPlatform}
+              />
+            )}
+            <div className="ct-review-action-line">
+              {activePlatform && (
+                <div className="ct-review-current-platform">
+                  <strong>{activePlatform.displayName}</strong>
+                  <span>{PAGE_STATE_LABEL[activePlatform.pageState]}</span>
+                </div>
+              )}
+              <div className="ct-review-actions">
               <span className="ct-review-count">{history.length} 个快照</span>
               {onOpenEditor && platformId && (
                 <button
@@ -174,6 +173,7 @@ export const ReviewModule = ({
                   回到编辑
                 </button>
               )}
+              </div>
             </div>
           </div>
 

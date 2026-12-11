@@ -1,4 +1,6 @@
 import type {
+  ModelDiscoveryResult,
+  ConnectionTarget,
   ApiKeyInput,
   ConnectionInput,
   ConnectionTestSummary,
@@ -195,6 +197,8 @@ export interface EditorPlatformActions {
 
 export interface EditorModuleProps {
   platforms: WorkspacePlatformCard[];
+  /** Dock: render only this platform, without an accordion. */
+  singlePlatformId?: PlatformId;
   drafts: Partial<Record<PlatformId, PlatformDraft>>;
   notes: WorkbenchNote[];
   videoNotes?: WorkbenchNote[];
@@ -229,11 +233,13 @@ export interface EditorModuleProps {
   onOpenMaterials?: () => void;
   onImportVideo?: () => void;
   onImportImages?: () => void;
+  onImportXhsImages?: () => void;
   /** 平台卡片内的草稿/核对/改写操作，按平台提供。 */
   platformActions?: Partial<Record<PlatformId, EditorPlatformActions>>;
   /** 宿主的通用反馈，只显示在当前关注的平台卡片内。 */
   notice?: string | null;
   noticePlatform?: PlatformId | null;
+  noticeOk?: boolean;
 }
 
 /* ======================= 素材 ======================= */
@@ -276,9 +282,8 @@ export interface ReviewModuleProps {
 /* ======================= 模型配置 ======================= */
 
 /** 已保存连接的 id，或尚未保存的表单草稿。 */
-export type ConnectionTarget =
-  | { kind: 'saved'; id: string }
-  | { kind: 'draft'; baseId?: string; input: ConnectionInput };
+export type { ConnectionTarget } from '../../../shared/model-types';
+export type ModelFormSaveResult = { ok: true; notice?: string } | { ok: false; message: string };
 
 export interface ModelPendingAction {
   kind: 'test' | 'discover';
@@ -290,13 +295,13 @@ export interface ModelsModuleProps {
   pendingAction: ModelPendingAction | null;
   onSetMode: (mode: ModelMode) => void;
   onSelectConnection: (connectionId: string | null) => void;
-  onCreateConnection: (input: ConnectionInput) => void;
-  onUpdateConnection: (connectionId: string, input: ConnectionInput) => void;
+  onCreateConnection: (input: ConnectionInput) => void | Promise<ModelFormSaveResult>;
+  onUpdateConnection: (connectionId: string, input: ConnectionInput) => void | Promise<ModelFormSaveResult>;
   onDeleteConnection: (connectionId: string) => void;
   /** 只发发现请求；真实网络调用由宿主 / 主进程执行。 */
-  onDiscoverModels: (target: ConnectionTarget) => void;
+  onDiscoverModels: (target: ConnectionTarget) => void | Promise<ModelDiscoveryResult>;
   /** 只发测试请求；真实网络调用由宿主 / 主进程执行。 */
-  onTestConnection: (target: ConnectionTarget) => void;
+  onTestConnection: (target: ConnectionTarget) => void | Promise<ConnectionTestSummary>;
 }
 
 /* ======================= 底部创作输入器 ======================= */
@@ -322,6 +327,11 @@ export interface CreatorComposerProps {
   instruction: string;
   attachments: ComposerAttachment[];
   activeRun: CreatorRunSnapshot | null;
+  submitting?: boolean;
+  readOnly?: boolean;
+  onSelectAllPlatforms?: () => void;
+  onClearPlatforms?: () => void;
+  onReviewDraft?: (platformId: PlatformId) => void;
   onToggleOpen: (open: boolean) => void;
   onChangeInstruction: (value: string) => void;
   onTogglePlatform: (platformId: PlatformId) => void;
