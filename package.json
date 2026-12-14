@@ -11,12 +11,14 @@
     "dev:renderer": "vite",
     "build:main": "tsc -p tsconfig.main.json",
     "build:renderer": "tsc -p tsconfig.json --noEmit && vite build",
+    "prebuild": "node tools/webview-card/build-if-needed.cjs",
     "build": "npm run build:main && npm run build:renderer",
     "start": "npm run build && electron .",
     "start:built": "electron .",
     "test": "node --test tests/*.test.mjs",
-    "pack:dir": "npm run build && electron-builder --win dir --config electron-builder.json5",
-    "pack:portable": "npm run build && electron-builder --win portable --config electron-builder.json5"
+    "build:cards": "dotnet build tools/webview-card/CardHost.csproj -c Release",
+    "pack:dir": "npm run build:cards && npm run build && electron-builder --win dir --config electron-builder.json5",
+    "pack:portable": "npm run build:cards && npm run build && electron-builder --win portable --config electron-builder.json5"
   },
   "dependencies": {
     "@simple-post/sdk": "1.5.0",

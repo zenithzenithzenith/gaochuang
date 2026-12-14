@@ -1,0 +1,112 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import type { AdapterWebContentsLike } from './adapters/video-adapter-contract';
+
+type Packet = { kind?: string; id?: number; value?: unknown; ok?: boolean; url?: string };
+type Job = { resolve: (value: unknown) => void; reject: (error: Error) => void; timeout: NodeJS.Timeout };
+type Layout = { visible: false } | { visible: true; x: number; y: number; width: number; height: number; exclude: number[][] };
+
+/** Private child process pipes only. The renderer cannot issue script or protocol commands. */
+export class WebViewCard implements AdapterWebContentsLike {
+  private readonly child;
+  private readonly jobs = new Map<number, Job>();
+  private seq = 0;
+  private destroyed = false;
+  private loading = true;
+  private url = '';
+  private lastLayout = '';
+  private stamp = 0;
+  private zoom = 1;
+
+  constructor(exe: string, platform: 'douyin' | 'wechat-channels', parent: Buffer, folder: string,
+    private changed: (kind: 'navigation' | 'ready' | 'error' | 'zoom') => void) {
+    const hwnd = parent.length === 8 ? parent.readBigUInt64LE().toString() : String(parent.readUInt32LE());
+    this.child = spawn(exe, [platform, hwnd, String(process.pid), folder], {
+      windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
+    });
+    this.child.on('error', () => this.stop(true));
+    this.child.on('exit', () => this.stop(true));
+    this.child.stdin.on('error', () => this.stop(true));
+    const lines = createInterface({ input: this.child.stdout });
+    lines.on('line', line => {
+      if (this.destroyed) return;
+      try { this.receive(JSON.parse(line)); } catch { this.stop(true); }
+    });
+  }
+
+  private receive(msg: Packet) {
+    if (msg.id) {
+      const job = this.jobs.get(msg.id);
+      if (!job) return;
+      clearTimeout(job.timeout);
+      this.jobs.delete(msg.id);
+      if (msg.ok) job.resolve(msg.value);
+      else job.reject(new Error('WebView2 操作未完成'));
+    } else if (msg.kind === 'zoom' && typeof msg.value === 'number') {
+      this.zoom = msg.value;
+      this.changed('zoom');
+    } else if (msg.kind === 'starting' || msg.kind === 'source' || msg.kind === 'loaded') {
+      this.url = msg.url || '';
+      this.stamp++;
+      this.loading = msg.kind === 'starting';
+      this.changed(this.loading ? 'navigation' : 'ready');
+    }
+  }
+
+  private write(op: string, data: object = {}, id = 0) {
+    if (!this.destroyed) this.child.stdin.write(JSON.stringify({ op, id, ...data }) + '\n');
+  }
+
+  private request(op: string, data: object): Promise<unknown> {
+    if (this.destroyed) return Promise.reject(new Error('WebView2 已关闭'));
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.jobs.delete(id);
+        reject(new Error('WebView2 等待超时'));
+      }, 15000);
+      this.jobs.set(id, { resolve, reject, timeout });
+      this.write(op, data, id);
+    });
+  }
+
+  private stop(unexpected: boolean) {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.child.stdin.end();
+    for (const job of this.jobs.values()) {
+      clearTimeout(job.timeout);
+      job.reject(new Error('WebView2 已关闭'));
+    }
+    this.jobs.clear();
+    if (unexpected) this.changed('error');
+  }
+
+  readonly debugger = {
+    isAttached: () => true, attach: () => {}, detach: () => {},
+    sendCommand: (method: string, args = {}) => this.request('adapter', { method, args })
+  };
+  getURL() { return this.url; }
+  isDestroyed() { return this.destroyed; }
+  isLoadingMainFrame() { return this.loading; }
+  getZoomFactor() { return this.zoom; }
+  setZoomFactor(value: number) { this.zoom = value; this.write('zoom', { value }); }
+  async loadURL(url: string) { await this.request('navigate', { url }); }
+  async executeJavaScript<T = unknown>(code: string, _userGesture?: boolean): Promise<T> {
+    const document = this.stamp;
+    const result = await this.request('script', { code });
+    if (document !== this.stamp) throw new Error('编辑页面已经改变');
+    return result as T;
+  }
+  layout(data: Layout) {
+    const key = JSON.stringify(data);
+    if (this.lastLayout === key) return;
+    this.lastLayout = key;
+    this.write('layout', data);
+  }
+  moved() { this.write('move'); }
+  focus() { this.write('focus'); }
+  back() { this.write('back'); }
+  reload() { this.write('reload'); }
+  close() { this.stop(false); }
+}

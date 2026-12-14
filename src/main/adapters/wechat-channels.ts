@@ -67,8 +67,7 @@ export interface WechatChannelsDraftReceipt {
 }
 
 const WECHAT_CHANNELS_VIDEO_INPUT_SELECTORS = [
-  'input[type="file"][accept*="video"]',
-  'input[type="file"]'
+  'input[type="file"][accept*="video"]'
 ] as const;
 
 const WECHAT_CHANNELS_COVER_INPUT_SELECTORS = [
@@ -258,7 +257,7 @@ async function attachWechatChannelsFile(
               ${COLLECT_ROOTS_HELPER}
               const roots = collectRoots();
               const inputs = roots.flatMap((r) => [...r.querySelectorAll('input[type="file"]')]);
-              return inputs.find((el) => /video/i.test(el.accept || '')) || inputs[0] || null;
+              return inputs.find((el) => /video/i.test(el.accept || '') && !el.disabled && el.getAttribute('aria-disabled') !== 'true') || null;
             })()`
           : `(() => {
               ${COLLECT_ROOTS_HELPER}
@@ -492,9 +491,10 @@ export async function snapshotWechatChannelsDom(
 
         const initToast = /页面初始化中/.test(text);
 
+        const usable = el => !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true';
         const videoInputs = roots
           .flatMap((r) => [...r.querySelectorAll('input[type="file"]')])
-          .filter((el) => /video/i.test(el.accept || ''));
+          .filter((el) => /video/i.test(el.accept || '') && usable(el));
         const videoInput = videoInputs[0] || null;
 
         const descEditors = roots
@@ -506,7 +506,7 @@ export async function snapshotWechatChannelsDom(
             if (/chatInput/i.test(cls)) return false;
             return /input-editor|视频描述|editor/i.test(cls) || /描述|添加描述|视频描述/.test(placeholder) || el.classList?.contains?.('input-editor');
           });
-        const descEl = descEditors[0] || null;
+        const descEl = descEditors.find(el => usable(el) && (el.tagName === 'TEXTAREA' || el.isContentEditable || el.getAttribute('contenteditable') === 'true')) || null;
 
         const shortInput = roots
           .flatMap((r) => [...r.querySelectorAll('input')])
@@ -607,9 +607,10 @@ export async function snapshotWechatChannelsDom(
           : null;
 
         let state = 'unknown';
-        if (loginHit) state = 'login_required';
+        if (manualVerificationRequired) state = 'unknown';
+        else if (loginHit) state = 'login_required';
         else if (/\\/platform\\/post\\/list/i.test(href) && !descEl) state = 'draftbox';
-        else if (videoInput || descEl || shortInput || hasCoverCards) state = 'editor_ready';
+        else if (!initToast && (videoInput || descEl)) state = 'editor_ready';
 
         return {
           url: href,
@@ -651,6 +652,13 @@ export async function snapshotWechatChannelsDom(
     )) as WechatChannelsDomSnapshot;
 
     const finalUrl = snap.url || url;
+    const page = new URL(finalUrl);
+    if (page.origin !== 'https://channels.weixin.qq.com' ||
+        !/^\/platform\/post\/(?:create|edit|draft)(?:\/|$)/.test(page.pathname)) {
+      if (snap.state === 'editor_ready' || (snap.state === 'draftbox' &&
+          (page.origin !== 'https://channels.weixin.qq.com' || page.pathname !== '/platform/post/list'))) snap.state = 'unknown';
+      snap.hasVideoInput = snap.hasDescriptionEditor = snap.hasCoverCards = snap.hasDraftButton = false;
+    }
     return {
       ...snap,
       draftId: snap.draftId || extractDraftIdFromUrl(finalUrl),
@@ -674,7 +682,7 @@ export async function inspectWechatChannelsPage(
   return {
     ok: snap.state === 'editor_ready' || snap.state === 'draftbox',
     platform: 'wechat-channels',
-    status: snap.state,
+    status: snap.manualVerificationRequired ? 'manual_verification_required' : snap.state,
     message:
       snap.state === 'login_required'
         ? qrNote
@@ -1271,6 +1279,13 @@ export async function fillWechatChannelsDraft(
     .catch(() => null);
 
   const finalSnap = await snapshotWechatChannelsDom(wc);
+  if (finalSnap.state !== 'editor_ready') {
+    return {
+      ok: false, platform: 'wechat-channels',
+      status: finalSnap.manualVerificationRequired ? 'manual_verification_required' : finalSnap.state,
+      message: '视频号编辑页状态已变化，请在卡片中核对。'
+    };
+  }
   return {
     ok: true,
     platform: 'wechat-channels',

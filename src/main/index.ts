@@ -1,7 +1,9 @@
+import { loginDiagnosticHome, makeLoginNavigationTrace, observeLoginNavigation, observeLoginSession } from './login-navigation-trace';
 import { nativeVideoDeliveryKey, nativeVideoReceiptMatches, youtubeVideoTargetKey } from '../shared/native-video-delivery';
 import { hashNativeDeliveryFile } from './native-video-delivery-file';
 import { assertRevisionRelinkTarget, relinkRevisionMedia } from './relink-revision-media';
 import { observeEditorOperations, trackEditorDocument } from './editor-document';
+import { WebViewCard } from './webview-card';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -9,6 +11,7 @@ import { Readable } from 'node:stream';
 import {
   app,
   BaseWindow,
+  BrowserWindow,
   clipboard,
   desktopCapturer,
   dialog,
@@ -245,6 +248,8 @@ interface LaunchOptions {
   recordingsDir: string;
   launchEpochMs: number;
   devServerUrl: string | null;
+  loginDiagnostics: boolean;
+  loginHomeFirst: boolean;
 }
 
 function parseLaunchOptions(argv: string[]): LaunchOptions {
@@ -286,7 +291,9 @@ function parseLaunchOptions(argv: string[]): LaunchOptions {
     workspaceStoreDir,
     recordingsDir,
     launchEpochMs,
-    devServerUrl
+    devServerUrl,
+    loginDiagnostics: Boolean(dataDirOverride && argv.includes('--login-diagnostics') && path.resolve(dataDirOverride).toLowerCase() !== path.resolve(localAppData, 'GaoChuang', 'userdata').toLowerCase()),
+    loginHomeFirst: argv.includes('--login-home-first')
   };
 }
 
@@ -295,6 +302,11 @@ fs.mkdirSync(options.userDataDir, { recursive: true });
 fs.mkdirSync(options.workspaceStoreDir, { recursive: true });
 fs.mkdirSync(options.recordingsDir, { recursive: true });
 app.setPath('userData', options.userDataDir);
+const loginTrace = options.loginDiagnostics ? makeLoginNavigationTrace(line => {
+  try {
+    fs.appendFileSync(path.join(options.userDataDir, 'login-navigation.jsonl'), line, 'utf8');
+  } catch { /* Diagnostics must not interrupt app behavior. */ }
+}) : undefined;
 const ownsWorkspaceInstance = app.requestSingleInstanceLock();
 
 type WebViewPlatformId =
@@ -655,6 +667,8 @@ function getCurrentWindowDpiScale(): number {
 
 interface PlatformRuntime {
   view: WebContentsView;
+  native?: WebViewCard;
+  nativeVisible?: boolean;
   editorDocument: ReturnType<typeof trackEditorDocument>;
   requestedZoom?: number;
   domVisibleReported: boolean;
@@ -669,6 +683,44 @@ interface PlatformRuntime {
 }
 
 const platforms = new Map<PlatformId, PlatformRuntime>();
+
+const cardHost = path.join(app.isPackaged ? path.join(process.resourcesPath, 'webview-card')
+  : path.resolve(__dirname, '../../tools/webview-card/bin/Release/net10.0-windows'), 'GaoChuang.CardHost.exe');
+const normalData = path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'GaoChuang');
+function useNativeCard(platform: PlatformId): boolean {
+  return (platform === 'douyin' || platform === 'wechat-channels') && process.platform === 'win32' &&
+    !options.loginDiagnostics && !process.argv.includes('--electron-cards') && fs.existsSync(cardHost) &&
+    (options.userDataDir === path.join(normalData, 'userdata') || process.argv.includes('--webview2-cards'));
+}
+
+// Native child windows sit above the Chromium compositor. Exclude overlying
+// cards, title bar, floating panels and input shields in physical pixels.
+function layoutNativeCards() {
+  if (!mainWindow || mainWindow.isDestroyed() || ![...platforms.values()].some(rt => rt.native)) return;
+  const scale = getCurrentWindowDpiScale();
+  const px = (x: number) => Math.round(x * scale);
+  const viewport = mainWindow.getContentBounds();
+  const overlays = [creatorPanelView, shieldView, dragOverlayView]
+    .filter(v => v?.getVisible()).map(v => v!.getBounds());
+  if (dockView?.getVisible()) overlays.push(getDockBackdropGeometry(currentDockState));
+  overlays.push({ x: 0, y: 0, width: viewport.width, height: TITLEBAR_HEIGHT });
+  for (const [id, rt] of platforms) {
+    if (!rt.native) continue;
+    const bounds = rt.view.getBounds();
+    const y = bounds.y + TITLEBAR_HEIGHT;
+    if (!canRefreshPlatformCard(id, rt) || !bounds.width || !bounds.height || mainWindow.isMinimized() ||
+        bounds.x >= viewport.width || y >= viewport.height || bounds.x + bounds.width <= 0 || y + bounds.height <= TITLEBAR_HEIGHT) {
+      rt.native.layout({ visible: false });
+      continue;
+    }
+    const z = workspaceGeometry.cards.find(c => c.platform === id)?.zOrder ?? 0;
+    const cover = workspaceGeometry.cards.filter(c => (c.visible || c.collapsed) && c.zOrder > z)
+      .map(c => c.collapsed || !isWebViewPlatform(c.platform) ? c : { ...c, y: c.y - 24, height: c.height + 24 });
+    const exclude = [...overlays, ...cover].filter(b => b.width > 0 && b.height > 0)
+      .map(b => [px(b.x), px(b.y), px(b.x+b.width), px(b.y+b.height)]);
+    rt.native.layout({ visible: true, x: px(bounds.x), y: px(y), width: px(bounds.width), height: px(bounds.height), exclude });
+  }
+}
 
 function emitPerfEvent(event: PerfMetricEvent): void {
   if (options.perfLogPath) {
@@ -730,7 +782,7 @@ function applyZoom(
   const runtime = platforms.get(platform);
   const clamped = clampZoom(nextFactor);
   if (!runtime || runtime.view.webContents.isDestroyed()) return clamped;
-  const wc = runtime.view.webContents;
+  const wc = runtime.native ?? runtime.view.webContents;
   const oldZoom = wc.getZoomFactor() || 1;
   wc.setZoomFactor(clamped);
   runtime.requestedZoom = clamped;
@@ -802,6 +854,7 @@ function solveCubicBezier(x1: number, y1: number, x2: number, y2: number, x: num
 
 function raiseTopmostViews(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  layoutNativeCards();
   const anyShield = manualShieldActive || selectionShieldActive || ctrlCameraActive || shiftZoomActive;
   const shieldAboveDock = manualShieldActive || ctrlCameraActive || shiftZoomActive;
 
@@ -871,7 +924,7 @@ function getOpenPlatformCards(): WorkspacePlatformCard[] {
       platform,
       displayName: PLATFORM_DISPLAY_NAMES[platform],
       collapsed: false,
-      visible: rt.view.getVisible(),
+      visible: rt.nativeVisible ?? rt.view.getVisible(),
       zOrder: platform === 'xhs' ? 11 : 12,
       bounds: { x: b.x, y: b.y + TITLEBAR_HEIGHT, width: b.width, height: b.height },
       pageState: rt.lastStatus.state
@@ -965,7 +1018,7 @@ function restoreFocusAfterCreatorClose(): FocusRestoreTarget {
     const cardMeta = workspaceGeometry.cards.find((c) => c.platform === platform);
     const cardVisible = cardMeta ? !cardMeta.collapsed && cardMeta.visible : true;
     if (rt && !rt.view.webContents.isDestroyed() && cardVisible) {
-      rt.view.webContents.focus();
+      (rt.native ?? rt.view.webContents).focus();
       return true;
     }
     return false;
@@ -1657,6 +1710,7 @@ function updateModifierShield(overrideCursor?: string): void {
   } else if (!manualShieldActive && shieldView && !shieldView.webContents.isDestroyed()) {
     shieldView.setVisible(false);
     shieldView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    layoutNativeCards();
   }
 }
 
@@ -1666,6 +1720,7 @@ function setSelectionShield(active: boolean, cursor?: string): void {
     if (shieldView && !shieldView.webContents.isDestroyed()) {
       shieldView.setVisible(false);
       shieldView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+      layoutNativeCards();
     }
     return;
   }
@@ -1823,6 +1878,7 @@ function setShieldState(
     if (!ctrlCameraActive && !shiftZoomActive && !selectionShieldActive) {
       sv.setVisible(false);
       sv.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+      layoutNativeCards();
     } else if (selectionShieldActive || ctrlCameraActive || shiftZoomActive) {
       updateModifierShield();
     }
@@ -1852,7 +1908,8 @@ function setShieldState(
 
 /** A folded or off-canvas card keeps its document (including any login state), but is never refreshed. */
 function canRefreshPlatformCard(platform: PlatformId, runtime = platforms.get(platform)): runtime is PlatformRuntime {
-  if (!runtime || platforms.get(platform) !== runtime || runtime.view.webContents.isDestroyed() || !runtime.view.getVisible()) {
+  if (!runtime || platforms.get(platform) !== runtime || runtime.view.webContents.isDestroyed() ||
+      !(runtime.nativeVisible ?? runtime.view.getVisible())) {
     return false;
   }
   if (!workspaceGeometryReceived) return false;
@@ -1872,21 +1929,22 @@ function startDomVisibilityPolling(platform: PlatformId, runtime: PlatformRuntim
   const timer = setInterval(() => void poll(), 350);
   const poll = async () => {
     if (runtime.pollTimer !== timer) return;
-    const waitingForWechat = platform === 'wechat-channels' && runtime.lastStatus.state === 'login_required' &&
-      !runtime.verificationActive;
+    const waitingForLogin = (platform === 'wechat-channels' || platform === 'douyin') &&
+      (runtime.lastStatus.state === 'login_required' || runtime.verificationActive);
     const now = Date.now();
-    if (!canRefreshPlatformCard(platform, runtime) || now - startedAt > (waitingForWechat ? 180000 : 25000)) {
+    if (!canRefreshPlatformCard(platform, runtime) || now - startedAt > (waitingForLogin ? 180000 : 25000)) {
       stopDomVisibilityPolling(runtime);
       return;
     }
     // The QR panel may update in place. Read it at low frequency while visible, without navigation.
-    if (waitingForWechat && now - lastProbeAt < 1200) return;
+    if (waitingForLogin && now - lastProbeAt < 1200) return;
     lastProbeAt = now;
     try {
       if (!await refreshPlatformStatusOnce(platform) || runtime.pollTimer !== timer) return;
       const { state, url } = runtime.lastStatus;
       if (state === 'editor_ready' || state === 'login_required' || state === 'draftbox' || runtime.verificationActive) {
-        if (platform !== 'wechat-channels' || state !== 'login_required' || runtime.verificationActive) {
+        if ((platform !== 'wechat-channels' && platform !== 'douyin') ||
+            (state !== 'login_required' && !runtime.verificationActive)) {
           stopDomVisibilityPolling(runtime);
         }
         if (!runtime.domVisibleReported && (state === 'editor_ready' || state === 'login_required')) {
@@ -1914,14 +1972,15 @@ async function refreshPlatformStatusOnce(platform: PlatformId): Promise<boolean>
   const runtime = platforms.get(platform);
   if (!canRefreshPlatformCard(platform, runtime) || runtime.pollInFlight) return false;
   const wc = runtime.view.webContents;
-  if (wc.isLoadingMainFrame()) return false;
+  const source = runtime.native ?? wc;
+  if (source.isDestroyed() || source.isLoadingMainFrame()) return false;
   const documentKey = runtime.editorDocument.key();
   if (!documentKey) return false;
   runtime.pollInFlight = true;
   try {
     const receipt = lastPageFills.get(platform);
     if (receipt && receipt.pageKey !== runtime.editorDocument.key()) invalidatePageFill(platform);
-    const url = wc.getURL();
+    const url = source.getURL();
     let status: Omit<PlatformPageStatus, 'zoomFactor'>;
     let verificationActive = false;
     if (platform === 'xhs') {
@@ -1943,14 +2002,16 @@ async function refreshPlatformStatusOnce(platform: PlatformId): Promise<boolean>
     } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili' || platform === 'wechat-channels') {
       const snap =
         platform === 'douyin'
-          ? await snapshotDouyinDom(wc)
+          ? await snapshotDouyinDom(source)
           : platform === 'kuaishou'
             ? await snapshotKuaishouDom(wc)
             : platform === 'bilibili'
               ? await snapshotBilibiliDom(wc)
-              : await snapshotWechatChannelsDom(wc);
-      verificationActive = snap.manualVerificationRequired;
-      const loginPhase = platform === 'wechat-channels' && snap.state === 'login_required' && 'qrScanned' in snap
+              : await snapshotWechatChannelsDom(source);
+      verificationActive = snap.manualVerificationRequired || !!snap.accessLimited;
+      const loginPhase = snap.accessLimited ? 'access-limited'
+        : (platform === 'douyin' || platform === 'wechat-channels') && snap.manualVerificationRequired ? 'verification'
+        : platform === 'wechat-channels' && snap.state === 'login_required' && 'qrScanned' in snap
         ? ('qrExpired' in snap && snap.qrExpired ? 'expired' : snap.qrScanned ? 'phone-confirmation' : 'scan')
         : undefined;
       status = {
@@ -1972,12 +2033,15 @@ async function refreshPlatformStatusOnce(platform: PlatformId): Promise<boolean>
     } else {
       return false;
     }
-    if (!canRefreshPlatformCard(platform, runtime) || runtime.editorDocument.key() !== documentKey || wc.getURL() !== url) {
+    if (!canRefreshPlatformCard(platform, runtime) || runtime.editorDocument.key() !== documentKey || source.getURL() !== url) {
       return false;
     }
-    runtime.verificationActive = verificationActive;
     const previous = runtime.lastStatus;
-    runtime.lastStatus = { ...status, zoomFactor: wc.getZoomFactor() };
+    if (previous.state !== status.state || previous.loginPhase !== status.loginPhase || runtime.verificationActive !== verificationActive) {
+      loginTrace?.(platform, wc.id, 'page-status', status.url, status.state, status.loginPhase, verificationActive);
+    }
+    runtime.verificationActive = verificationActive;
+    runtime.lastStatus = { ...status, url: source.getURL(), zoomFactor: source.getZoomFactor(), webView2: !!runtime.native };
     if (JSON.stringify(previous) !== JSON.stringify(runtime.lastStatus)) sendCardStatus(runtime.lastStatus);
     return true;
   } finally {
@@ -2076,16 +2140,52 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
   platforms.set(platform, runtime);
 
   const wc = view.webContents;
+  if ((platform === 'douyin' || platform === 'wechat-channels') && useNativeCard(platform)) {
+    // The empty Electron view supplies canvas geometry and lifetime only.
+    // The remote page runs exclusively in its dedicated WebView2 profile.
+    view.setVisible(false);
+    runtime.nativeVisible = false;
+    const profile = path.join(normalData, 'LoginProbe', platform, 'profile');
+    // A blank geometry placeholder has no editor frame. Track navigation on
+    // the WebView2 document itself, including same-page route changes.
+    let revision = 0;
+    runtime.editorDocument = {
+      key: () => runtime.native?.isDestroyed() ? null : 'wv2:' + wc.id + ':' + revision,
+      invalidate: () => { revision++; invalidatePageFill(platform); }
+    };
+    runtime.native = new WebViewCard(cardHost, platform, mainWindow!.getNativeWindowHandle(), profile, kind => {
+      const native = runtime.native;
+      if (!native || platforms.get(platform) !== runtime) return;
+      if (kind !== 'zoom') runtime.editorDocument.invalidate();
+      if (kind === 'error') stopDomVisibilityPolling(runtime);
+      runtime.lastStatus = kind === 'zoom' ? { ...runtime.lastStatus, zoomFactor: native.getZoomFactor() } : {
+        platform, webView2: true, hostFailed: kind === 'error', url: native.getURL(),
+        state: kind === 'error' ? 'unknown' : 'loading', zoomFactor: native.getZoomFactor()
+      };
+      sendCardStatus(runtime.lastStatus);
+      if (kind === 'ready') startDomVisibilityPolling(platform, runtime);
+    });
+    void runtime.native.loadURL(PLATFORM_INITIAL_URLS[platform]).catch(() => {});
+    return view;
+  }
+  const initialUrl = loginTrace && options.loginHomeFirst ? loginDiagnosticHome(platform) ?? PLATFORM_INITIAL_URLS[platform] : PLATFORM_INITIAL_URLS[platform];
+  if (loginTrace) {
+    observeLoginNavigation(loginTrace, platform, wc);
+    observeLoginSession(loginTrace, platform, wc);
+    loginTrace(platform, wc.id, 'app-view-create', initialUrl);
+  }
 
   // Smart window-open routing: same-site creator links stay in-card;
   // OAuth / QR login popups open a parented child window sharing THIS platform's independent partition.
   wc.setWindowOpenHandler((details) => {
     const route = classifyWindowOpen(platform, details.url, details.features || '');
     if (route === 'in-card') {
+      loginTrace?.(platform, wc.id, 'app-open', details.url);
       wc.loadURL(details.url).catch(() => null);
       return { action: 'deny' };
     }
     if (route === 'external') {
+      loginTrace?.(platform, wc.id, 'app-external', details.url);
       shell.openExternal(details.url).catch(() => null);
       return { action: 'deny' };
     }
@@ -2109,6 +2209,10 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
   // Protect the opener when OAuth/QR has moved to a child sharing the card's session.
   wc.on('did-create-window', (child) => {
     runtime.authPopups.add(child.webContents);
+    if (loginTrace) {
+      observeLoginNavigation(loginTrace, platform, child.webContents);
+      loginTrace(platform, child.webContents.id, 'app-popup', child.webContents.getURL());
+    }
     child.once('closed', () => runtime.authPopups.delete(child.webContents));
   });
 
@@ -2175,6 +2279,11 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
     }
   });
 
+  wc.on('did-start-navigation', (_event, url, _inPlace, mainFrame) => {
+    if (!mainFrame || (platform !== 'douyin' && platform !== 'wechat-channels')) return;
+    runtime.lastStatus = { platform, url, state: 'loading', zoomFactor: wc.getZoomFactor() };
+    sendCardStatus(runtime.lastStatus);
+  });
   wc.on('did-navigate', (_e, url) => {
     runtime.lastStatus = { ...runtime.lastStatus, url };
     sendCardStatus(runtime.lastStatus);
@@ -2199,7 +2308,8 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
   if (waitForLayout) view.setVisible(false);
   (canvasClipView || mainWindow!.contentView).addChildView(view);
   view.setBounds({ x: 380, y: 24, width: 480, height: 620 });
-  wc.loadURL(PLATFORM_INITIAL_URLS[platform]).catch(() => null);
+  loginTrace?.(platform, wc.id, 'app-open', initialUrl);
+  wc.loadURL(initialUrl).catch(() => null);
   raiseTopmostViews();
   return view;
 }
@@ -2216,16 +2326,16 @@ async function allowDiscardingCardPage(platform: PlatformId, action: '刷新' | 
   }
   const wc = runtime.view.webContents;
   let protectLogin = action === '刷新' && (runtime.lastStatus.state === 'login_required' ||
-    runtime.verificationActive || runtime.authPopups.size > 0 || wc.isLoadingMainFrame());
+    runtime.verificationActive || runtime.authPopups.size > 0 || (runtime.native ?? wc).isLoadingMainFrame());
   const observedPage = runtime.editorDocument.key();
   if (action === '刷新' && platform === 'wechat-channels' && !protectLogin) {
     // Cover clicks immediately after the QR screen appears, before the scheduled probe arrives.
-    const snap = await snapshotWechatChannelsDom(wc);
+    const snap = await snapshotWechatChannelsDom(runtime.native ?? wc);
     protectLogin = snap.state === 'login_required' || snap.manualVerificationRequired;
   }
   let hasEditorContent = lastPageFills.has(platform);
   if (!hasEditorContent) {
-    const sources = [wc, ...(platform === 'bilibili'
+    const sources = [runtime.native ?? wc, ...(platform === 'bilibili'
       ? wc.mainFrame.framesInSubtree.filter(f => !f.detached && /^https:\/\/member\.bilibili\.com\/york\/read-editor(?:[/?#]|$)/.test(f.url)) : [])];
     const observed = await Promise.all(sources.map(source => source.executeJavaScript(
       `(() => [...document.querySelectorAll('input[placeholder*="标题"],textarea,[contenteditable="true"],.CodeMirror,.cm-content,video,[class*="upload-preview"] img')].some(el => {
@@ -2261,10 +2371,11 @@ function destroyPlatformView(platform: PlatformId): void {
   }
   invalidatePageFill(platform);
   platforms.delete(platform);
+  runtime.native?.close();
   try {
     runtime.view.setVisible(false);
     runtime.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-    (canvasClipView || mainWindow?.contentView)?.removeChildView(runtime.view);
+    if (!runtime.native) (canvasClipView || mainWindow?.contentView)?.removeChildView(runtime.view);
     if (!runtime.view.webContents.isDestroyed()) {
       runtime.view.webContents.close();
     }
@@ -2840,7 +2951,7 @@ function registerIpcHandlers(
       const runtime = platforms.get(item.platform);
       if (!runtime || runtime.view.webContents.isDestroyed()) continue;
 
-      if (zChanged) {
+      if (zChanged && !runtime.native) {
         hostView.addChildView(runtime.view);
       }
       runtime.view.setBounds({
@@ -2849,8 +2960,10 @@ function registerIpcHandlers(
         width: Math.max(0, Math.round(item.width || 0)),
         height: Math.max(0, Math.round(item.height || 0))
       });
-      runtime.view.setVisible(Boolean(item.visible));
+      if (runtime.native) runtime.nativeVisible = Boolean(item.visible);
+      else runtime.view.setVisible(Boolean(item.visible));
     }
+    layoutNativeCards();
 
     if (zChanged) {
       raiseTopmostViews();
@@ -2861,6 +2974,7 @@ function registerIpcHandlers(
     if (!snapshot || !Array.isArray(snapshot.cards)) return;
     workspaceGeometry = snapshot;
     workspaceGeometryReceived = true;
+    layoutNativeCards();
     for (const [platform, runtime] of platforms) {
       const visible = canRefreshPlatformCard(platform, runtime);
       if (visible === runtime.statusVisible) continue;
@@ -3213,6 +3327,81 @@ function registerIpcHandlers(
     }
   );
 
+  ipcMain.handle('cards:open-platform-login', async (event, platform: unknown): Promise<boolean> => {
+    if (event.sender !== uiView?.webContents || event.senderFrame !== event.sender.mainFrame ||
+        (platform !== 'douyin' && platform !== 'wechat-channels')) return false;
+    const runtime = platforms.get(platform);
+    if (!canRefreshPlatformCard(platform, runtime) || runtime.native || runtime.lastStatus.state !== 'login_required' ||
+        workflowWriting || activePageWrites.has(platform)) return false;
+    const existing = [...runtime.authPopups].map(contents => BrowserWindow.fromWebContents(contents))
+      .find(popup => popup && !popup.isDestroyed());
+    if (existing) {
+      existing.focus();
+      return false;
+    }
+
+    const home = loginDiagnosticHome(platform);
+    if (!home) return false;
+    const display = platform === 'douyin' ? '抖音' : '视频号';
+    const child = new BrowserWindow({
+      width: 1024, height: 758, show: false, autoHideMenuBar: true,
+      title: `稿窗 · ${display}独立登录`,
+      webPreferences: {
+        session: runtime.view.webContents.session,
+        contextIsolation: true, sandbox: true, nodeIntegration: false,
+      }
+    });
+    child.removeMenu();
+    const allowed = (raw: string) => {
+      try {
+        const u = new URL(raw);
+        return u.protocol === 'https:' && !u.username && !u.password && !u.port &&
+          (platform === 'douyin' ? /(^|\.)(douyin\.com|bytedance\.com)$/i.test(u.hostname)
+            : /(^|\.)weixin\.qq\.com$/i.test(u.hostname) || u.hostname === 'graph.qq.com');
+      } catch { return false; }
+    };
+    const protect = (wc: Electron.WebContents) => {
+      wc.on('will-navigate', (nav, url) => { if (!allowed(url)) nav.preventDefault(); });
+      wc.on('will-redirect', (nav, url) => { if (!allowed(url)) nav.preventDefault(); });
+      wc.setWindowOpenHandler(details => allowed(details.url)
+        ? { action: 'allow', overrideBrowserWindowOptions: {
+          autoHideMenuBar: true, parent: child, webPreferences: {
+            session: child.webContents.session, contextIsolation: true, sandbox: true, nodeIntegration: false
+          }
+        } }
+        : { action: 'deny' });
+      wc.on('did-create-window', secondary => {
+        secondary.removeMenu();
+        protect(secondary.webContents);
+      });
+    };
+    protect(child.webContents);
+    const authContents = child.webContents;
+    runtime.authPopups.add(authContents);
+    if (loginTrace) {
+      observeLoginNavigation(loginTrace, platform, authContents);
+      loginTrace(platform, authContents.id, 'app-popup', home);
+    }
+    const owner = mainWindow;
+    const closeOrphan = () => { if (!child.isDestroyed()) child.close(); };
+    owner?.once('closed', closeOrphan);
+    return new Promise<boolean>(resolve => {
+      let failed = false;
+      child.once('closed', () => {
+        runtime.authPopups.delete(authContents);
+        owner?.removeListener('closed', closeOrphan);
+        resolve(!failed);
+      });
+      child.show();
+      loginTrace?.(platform, authContents.id, 'app-open', home);
+      void child.loadURL(home).catch(() => {
+        if (child.isDestroyed()) return;
+        failed = true;
+        child.close();
+      });
+    });
+  });
+
   ipcMain.on('cards:navigate', (event, payload: unknown) => {
     if (!payload || typeof payload !== 'object') return;
 
@@ -3233,18 +3422,25 @@ function registerIpcHandlers(
 
     const runtime = platforms.get(platform);
     if (runtime && !runtime.view.webContents.isDestroyed()) {
-      runtime.view.webContents.loadURL(request.url).catch(() => null);
+      loginTrace?.(platform, runtime.view.webContents.id, 'app-open', request.url);
+      (runtime.native ?? runtime.view.webContents).loadURL(request.url).catch(() => null);
     }
   });
 
-  ipcMain.handle('cards:undo-edit', (event, platform: unknown): boolean => {
+  ipcMain.handle('cards:undo-edit', async (event, platform: unknown): Promise<boolean> => {
     if (event.sender !== uiView?.webContents || event.senderFrame !== event.sender.mainFrame ||
       !isPlatformId(platform) || workflowWriting || activePageWrites.has(platform) ||
       !workspaceGeometry.cards.some(card => card.platform === platform && !card.collapsed && card.visible)) return false;
     const view = platforms.get(platform)?.view;
-    if (!view?.getVisible() || view.webContents.isDestroyed()) return false;
+    if (!view || !(platforms.get(platform)?.nativeVisible ?? view.getVisible()) || view.webContents.isDestroyed()) return false;
     // Use the actual shortcut so custom web editors can run their own undo history.
     const wc = view.webContents;
+    const native = platforms.get(platform)?.native;
+    if (native) {
+      native.focus();
+      invalidatePageFill(platform);
+      return native.executeJavaScript<boolean>("document.execCommand('undo')").catch(() => false);
+    }
     wc.focus();
     const modifiers: NonNullable<Electron.KeyboardInputEvent['modifiers']> = [process.platform === 'darwin' ? 'meta' : 'control'];
     wc.sendInputEvent({ type: 'rawKeyDown', keyCode: 'Z', modifiers });
@@ -3257,14 +3453,17 @@ function registerIpcHandlers(
     const runtime = platforms.get(platform);
     if (!runtime || runtime.view.webContents.isDestroyed()) return;
     const wc = runtime.view.webContents;
+    if (runtime.native) { runtime.native.back(); return; }
     const nav = wc.navigationHistory;
     const entries = nav.getAllEntries().map((entry) => entry.url);
     const activeIdx = nav.getActiveIndex();
     const decision = resolveCardBackAction(platform, wc.getURL(), entries, activeIdx);
 
     if (decision.action === 'go-to-index') {
+      loginTrace?.(platform, wc.id, 'app-back', decision.url);
       nav.goToIndex(decision.index);
     } else if (decision.action === 'navigate-home') {
+      loginTrace?.(platform, wc.id, 'app-back', decision.url);
       wc.loadURL(decision.url).catch(() => null);
     }
   });
@@ -3276,7 +3475,8 @@ function registerIpcHandlers(
     try {
       if (await allowDiscardingCardPage(platform, '刷新') && canRefreshPlatformCard(platform, runtime)) {
         invalidatePageFill(platform);
-        runtime.view.webContents.reload();
+        loginTrace?.(platform, runtime.view.webContents.id, 'app-reload', runtime.view.webContents.getURL());
+        (runtime.native ?? runtime.view.webContents).reload();
       }
     } finally {
       runtime.reloadPending = false;
@@ -3296,7 +3496,7 @@ function registerIpcHandlers(
   ipcMain.on('cards:focus-webcontents', (_event, platform: PlatformId) => {
     const runtime = platforms.get(platform);
     if (runtime && !runtime.view.webContents.isDestroyed()) {
-      runtime.view.webContents.focus();
+      (runtime.native ?? runtime.view.webContents).focus();
     }
   });
 
@@ -3338,7 +3538,7 @@ function registerIpcHandlers(
         : payload.platform === 'csdn'
           ? await inspectCsdnPage(runtime.view.webContents)
           : payload.platform === 'douyin'
-            ? await inspectDouyinPage(runtime.view.webContents)
+            ? await inspectDouyinPage(runtime.native ?? runtime.view.webContents)
             : payload.platform === 'kuaishou'
               ? await inspectKuaishouPage(runtime.view.webContents)
               : payload.platform === 'bilibili'
@@ -3347,7 +3547,7 @@ function registerIpcHandlers(
                   ? await inspectJuejinPage(runtime.view.webContents)
                   : payload.platform === 'zhihu'
                     ? await inspectZhihuPage(runtime.view.webContents)
-                    : await inspectWechatChannelsPage(runtime.view.webContents);
+                    : await inspectWechatChannelsPage(runtime.native ?? runtime.view.webContents);
     await refreshPlatformStatusOnce(payload.platform);
     return res;
   });
@@ -3374,11 +3574,12 @@ function registerIpcHandlers(
         return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
       }
       const observer = observeEditorOperations(runtime.view.webContents, runtime.editorDocument.key);
+      const nativeObserver = runtime.native && observeEditorOperations(runtime.native, runtime.editorDocument.key);
       const editor = observer.wc;
       const finalize = async (result: AdapterResult): Promise<AdapterResult & { editorKey?: string }> => {
         await refreshPlatformStatusOnce(payload.platform).catch(() => false);
         if (!result.ok) return result;
-        const editorKey = observer.verifiedKey();
+        const editorKey = (nativeObserver ?? observer).verifiedKey();
         return editorKey ? { ...result, editorKey } : { ok:false, platform:payload.platform, status:'editor_changed',
           message:'写入期间网页已变化，不能确认当前页已写入；请核对右侧，再重试。' };
       };
@@ -3400,7 +3601,7 @@ function registerIpcHandlers(
           : payload.platform === 'csdn'
             ? await fillCsdnDraft(editor, payload.draft, payload.images)
             : payload.platform === 'douyin'
-              ? await fillDouyinDraft(editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              ? await fillDouyinDraft(nativeObserver?.wc ?? editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
               : payload.platform === 'kuaishou'
                 ? await fillKuaishouDraft(editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'
@@ -3409,7 +3610,7 @@ function registerIpcHandlers(
                     ? await fillJuejinDraft(editor, payload.draft, curProj.material.images)
                     : payload.platform === 'zhihu'
                       ? await fillZhihuDraft(editor, payload.draft, payload.images)
-                      : await fillWechatChannelsDraft(editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+                      : await fillWechatChannelsDraft(nativeObserver?.wc ?? editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       if (res.ok && !runtime.inputEchoReported) {
         runtime.inputEchoReported = true;
         emitPerfEvent({
@@ -3448,7 +3649,8 @@ function registerIpcHandlers(
   });
 
   const workflowPageAlreadyHasDraft = async (platform: PlatformId): Promise<boolean> => {
-    const wc = platforms.get(platform)?.view.webContents;
+    const runtime = platforms.get(platform);
+    const wc = runtime?.view.webContents;
     if (!wc || wc.isDestroyed()) return false;
     if (platform === 'juejin') {
       const page = await snapshotJuejinDom(wc);
@@ -3458,10 +3660,10 @@ function registerIpcHandlers(
       const page = await snapshotZhihuDom(wc);
       return Boolean(page.titleValue.trim() || page.bodyText.trim() || page.imageCount);
     }
-    const page = platform === 'douyin' ? await snapshotDouyinDom(wc) :
+    const page = platform === 'douyin' ? await snapshotDouyinDom(runtime?.native ?? wc) :
       platform === 'kuaishou' ? await snapshotKuaishouDom(wc) :
       platform === 'bilibili' ? await snapshotBilibiliDom(wc) :
-      platform === 'wechat-channels' ? await snapshotWechatChannelsDom(wc) : null;
+      platform === 'wechat-channels' ? await snapshotWechatChannelsDom(runtime?.native ?? wc) : null;
     // CSDN and XHS already guard manual drafts inside their own fill adapters.
     return Boolean(page && (page.titleValue.trim() || page.descriptionText.trim() ||
       page.tags.length || page.hasMediaPreview || page.uploadState === 'uploading' || page.uploadState === 'completed'));
@@ -3564,7 +3766,7 @@ function registerIpcHandlers(
           : payload.platform === 'csdn'
             ? await saveCsdnDraft(runtime.view.webContents, payload.draft)
             : payload.platform === 'douyin'
-              ? await saveDouyinDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              ? await saveDouyinDraft(runtime.native ?? runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
               : payload.platform === 'kuaishou'
                 ? await saveKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'
@@ -3573,7 +3775,7 @@ function registerIpcHandlers(
                     ? await saveJuejinDraft(runtime.view.webContents, payload.draft)
                     : payload.platform === 'zhihu'
                       ? await saveZhihuDraft(runtime.view.webContents, payload.draft)
-                      : await saveWechatChannelsDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+                      : await saveWechatChannelsDraft(runtime.native ?? runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       if ((payload.platform === 'juejin' || payload.platform === 'zhihu') && res.ok) {
         const latest = ensureProjectLoaded();
         const prev = latest.status[payload.platform] ?? createDefaultWebArticleStatus();
@@ -3682,7 +3884,7 @@ function registerIpcHandlers(
                 imageSources: curProj.status.csdnSavedImageSources
               })
             : payload.platform === 'douyin'
-              ? await verifyDouyinReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              ? await verifyDouyinReopenedDraft(runtime.native ?? runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
               : payload.platform === 'kuaishou'
                 ? await verifyKuaishouReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'
@@ -3700,7 +3902,7 @@ function registerIpcHandlers(
                           saveToken: articleSaveTokens.get('zhihu') ?? null
                         })
                       : await verifyWechatChannelsReopenedDraft(
-                          runtime.view.webContents,
+                          runtime.native ?? runtime.view.webContents,
                           payload.draft,
                           resolveVideoDraftMedia(curProj, payload.draft),
                           curProj.status['wechat-channels']
@@ -3776,12 +3978,12 @@ function registerIpcHandlers(
     }
     if (payload.platform === 'xhs') return probeXhsInputEcho(runtime.view.webContents);
     if (payload.platform === 'csdn') return probeCsdnInputEcho(runtime.view.webContents);
-    if (payload.platform === 'douyin') return inspectDouyinPage(runtime.view.webContents);
+    if (payload.platform === 'douyin') return inspectDouyinPage(runtime.native ?? runtime.view.webContents);
     if (payload.platform === 'kuaishou') return inspectKuaishouPage(runtime.view.webContents);
     if (payload.platform === 'bilibili') return inspectBilibiliPage(runtime.view.webContents);
     if (payload.platform === 'juejin') return inspectJuejinPage(runtime.view.webContents);
     if (payload.platform === 'zhihu') return inspectZhihuPage(runtime.view.webContents);
-    return inspectWechatChannelsPage(runtime.view.webContents);
+    return inspectWechatChannelsPage(runtime.native ?? runtime.view.webContents);
   });
 
   ipcMain.handle('article:export-bundle', async (_event, payload: { platform: WebArticlePlatformId }) => {
@@ -5006,6 +5208,7 @@ function createMainWindow(): void {
   });
 
   mainWindow.on('moved', () => {
+    for (const rt of platforms.values()) rt.native?.moved();
     syncCreatorPanelGeometry(true);
     if (mainWindow && !mainWindow.isDestroyed()) {
       captureWindowBounds(mainWindow);
@@ -5037,11 +5240,13 @@ function createMainWindow(): void {
   });
 
   mainWindow.on('minimize', () => {
+    layoutNativeCards();
     if (activeNoteDrag) {
       cancelNoteDragSession('window-blur');
     }
   });
 
+  mainWindow.on('restore', () => layoutNativeCards());
   mainWindow.on('hide', () => {
     if (activeNoteDrag) {
       cancelNoteDragSession('window-blur');
@@ -5049,6 +5254,7 @@ function createMainWindow(): void {
   });
 
   mainWindow.on('show', () => {
+    layoutNativeCards();
     if (showRequestedLogged) return;
     showRequestedLogged = true;
     emitPerfEvent({
@@ -5098,6 +5304,8 @@ function createMainWindow(): void {
     creatorPanelOpen = false;
     creatorPreview = false;
     for (const rt of platforms.values()) {
+      rt.native?.close();
+      if (rt.native && !rt.view.webContents.isDestroyed()) rt.view.webContents.close();
       if (rt.pollTimer) clearInterval(rt.pollTimer);
     }
     platforms.clear();

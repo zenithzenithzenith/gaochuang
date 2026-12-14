@@ -21,6 +21,15 @@
   npm run pack:dir
   ```
 
+## 抖音和微信视频号登录
+
+Windows 源码版使用微软 WebView2 承载这两张卡片，其他平台沿用原来的实现。首次构建需要 .NET 10 SDK 和 NuGet 开发包 Microsoft.Web.WebView2。运行需要 .NET 10 Desktop Runtime 和 WebView2 Runtime。可用 `npm run build:cards` 单独构建。免安装版需要重新打包才包含新组件。
+
+- 在对应卡片完成平台要求的认证。如果停在后台首页，点「进入投稿页」。只有官方投稿地址和可用编辑控件同时出现，才会显示就绪。最终发布由作者手动操作。
+- 会话保存在 `%LOCALAPPDATA%\GaoChuang\LoginProbe\douyin\profile` 和 `%LOCALAPPDATA%\GaoChuang\LoginProbe\wechat-channels\profile`。这两个目录是实际登录档案，不能当作测试缓存清理、提交或分享。系统浏览器登录不会同步。
+- `--electron-cards` 可切回独立的 Electron 会话。未构建组件和普通的隔离 `--data-dir` 启动也走 Electron。`--webview2-cards` 会明确复用本机稿窗的两份真实档案，仅在需要检查真实会话时使用。旧的 Electron 诊断模式不读取 WebView2 档案。
+- [登录测试说明](tools/login-probe/README.md)列出人工认证和只读复验方法。
+
 ## 已实现的核心演示流程与桌面能力
 
 1. **素材导入**：导入本地 `.md`/`.txt` 发布说明与 1–9 张产品截图（或点击「加载示例素材」载入内置 `demo-assets/` 的 1 份发布说明 + 2 张截图），自动提取版本号、命令行与限制条件锚点。

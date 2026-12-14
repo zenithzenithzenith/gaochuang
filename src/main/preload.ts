@@ -128,6 +128,7 @@ const api: GaoChuangApi = {
     ipcRenderer.send('cards:set-selection-shield', { active, cursor }),
   navigateCard: (platform: PlatformId, url: string) => ipcRenderer.send('cards:navigate', { platform, url }),
   goBackCard: (platform: PlatformId) => ipcRenderer.send('cards:go-back', platform),
+  openPlatformLoginWindow: (platform: PlatformId) => ipcRenderer.invoke('cards:open-platform-login', platform),
   undoCardEdit: (platform: PlatformId) => ipcRenderer.invoke('cards:undo-edit', platform),
   reloadCard: (platform: PlatformId) => ipcRenderer.send('cards:reload', platform),
   setCardZoom: (platform: PlatformId, zoomFactor: number, anchor?: { localX: number; localY: number }) =>

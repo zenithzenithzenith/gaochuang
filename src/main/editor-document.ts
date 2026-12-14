@@ -1,4 +1,5 @@
 import type { WebContents, WebFrameMain } from 'electron';
+import type { AdapterWebContentsLike } from './adapters/video-adapter-contract';
 
 const comparableUrl = (value: string) => value.split('#')[0];
 const isBiliEditor = (value: string) => {
@@ -45,10 +46,10 @@ export function trackEditorDocument(wc: WebContents, watchBiliFrame: boolean, on
  * a late adapter return can never attach success to a newly loaded document.
  * Do not inject eval wrappers into third-party pages.
  */
-export function observeEditorOperations(wc: WebContents, key: () => string | null) {
+export function observeEditorOperations<W extends WebContents | AdapterWebContentsLike>(wc: W, key: () => string | null) {
   let lastKey: string | null = null;
   const nested = new WeakMap<object, object>();
-  function observe<T extends WebContents | WebFrameMain>(target: T): T {
+  function observe<T extends WebContents | WebFrameMain | AdapterWebContentsLike>(target: T): T {
     const cached = nested.get(target);
     if (cached) return cached as T;
     const wrapped = new Proxy(target, {

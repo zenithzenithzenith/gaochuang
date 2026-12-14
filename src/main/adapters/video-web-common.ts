@@ -361,6 +361,9 @@ export async function waitForUploadReadiness(
 
   while (Date.now() <= deadline) {
     lastSnap = await snapshotFn(wc);
+    if (lastSnap.accessLimited) {
+      return { ok: false, snapshot: lastSnap, status: 'access_limited', error: '平台提示访问或操作频繁，已暂停。' };
+    }
     if (lastSnap.state === 'login_required') {
       return {
         ok: false,
@@ -411,6 +414,7 @@ export async function saveWebVideoPlatformDraft(
 ): Promise<AdapterResult> {
   const name = PLATFORM_DISPLAY_NAMES[platform];
   const snap = await snapshotFn(wc);
+  if (snap.accessLimited) return { ok: false, platform, status: 'access_limited', message: '平台提示访问或操作频繁，未请求存稿。' };
   if (snap.state === 'login_required') {
     return {
       ok: false,
@@ -474,6 +478,7 @@ export async function verifyReopenedWebVideoDraft(
 ): Promise<AdapterResult> {
   const name = PLATFORM_DISPLAY_NAMES[platform];
   const snap = await snapshotFn(wc);
+  if (snap.accessLimited) return { ok: false, platform, status: 'access_limited', message: '平台提示访问或操作频繁，无法核对。' };
   if (snap.state === 'login_required') {
     return {
       ok: false,

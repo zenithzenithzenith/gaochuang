@@ -8,3 +8,7 @@ recordings/
 .env.*
 !.env.example
 *.log
+tools/login-probe/bin/
+tools/login-probe/obj/
+tools/webview-card/bin/
+tools/webview-card/obj/

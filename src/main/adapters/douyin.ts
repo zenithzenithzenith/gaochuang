@@ -29,10 +29,8 @@ import {
 export { DOUYIN_DRAFTBOX_URL, DOUYIN_UPLOAD_URL };
 
 const DOUYIN_VIDEO_INPUT_SELECTORS = [
-  'input.upload-btn-input',
   'input[type="file"][accept*="video"]',
-  "div[class^='container'] input[accept]",
-  'input[type="file"]'
+  'input[type="file"][accept*=".mp4"]'
 ] as const;
 
 const DOUYIN_TITLE_SELECTORS = [
@@ -75,7 +73,7 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
   }
 
   try {
-    return (await wc.executeJavaScript(
+    const snap = (await wc.executeJavaScript(
       `(() => {
         const href = location.href || '';
         const rawText = (document.body && document.body.innerText) ? document.body.innerText : '';
@@ -84,6 +82,7 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
         const loginHit = /passport\\.|\\/login(?:[/?#]|$)|sso\\.douyin\\.com/i.test(href) ||
           loginMarkers.some((m) => rawText.includes(m));
         const manualVerificationRequired = manualMarkers.some((m) => rawText.includes(m));
+        const accessLimited = /访问(?:过于|太)?频繁|操作(?:过于|太)?频繁/.test(rawText);
 
         const isVisible = (el) => {
           if (!el || !el.isConnected) return false;
@@ -93,9 +92,8 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
           return r.width > 0 && r.height > 0;
         };
 
-        const videoInput = document.querySelector(
-          'input.upload-btn-input, input[type="file"][accept*="video"], div[class^="container"] input[accept], input[type="file"]'
-        );
+        const usable = el => !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true';
+        const videoInput = document.querySelector('input[type="file"][accept*="video"], input[type="file"][accept*=".mp4"]');
         const uploadBtn = [...document.querySelectorAll('button, [role="button"]')].find((b) => {
           if (!isVisible(b)) return false;
           const t = (b.innerText || b.textContent || '').trim();
@@ -104,11 +102,11 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
 
         const titleEl = [...document.querySelectorAll(
           'input[placeholder*="填写作品标题"], input[placeholder*="作品标题"], input[placeholder*="标题"], .title-input input'
-        )].find(isVisible) || null;
+        )].find(el => isVisible(el) && usable(el)) || null;
 
         const descEl = [...document.querySelectorAll(
           '.editor-kit-editor-container [contenteditable="true"], div.zone-container[contenteditable="true"], div[data-placeholder*="简介"], div[contenteditable="true"], textarea[placeholder*="简介"]'
-        )].find(isVisible) || null;
+        )].find(el => isVisible(el) && usable(el) && (el.tagName === 'TEXTAREA' || el.getAttribute('contenteditable') === 'true')) || null;
 
         const coverCtrl = [...document.querySelectorAll('button, [role="button"], span, div')].find((el) => {
           if (!isVisible(el)) return false;
@@ -150,14 +148,16 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
         const tags = [...descText.matchAll(/#([^#\\s]+)/g)].map((m) => m[1]).filter(Boolean);
 
         let state = 'unknown';
-        if (loginHit) state = 'login_required';
+        if (accessLimited || manualVerificationRequired) state = 'unknown';
+        else if (loginHit) state = 'login_required';
         else if (href.includes('/content/manage')) state = 'draftbox';
-        else if (videoInput || uploadBtn || titleEl || descEl) state = 'editor_ready';
+        else if ((videoInput && usable(videoInput)) || descEl) state = 'editor_ready';
 
         return {
           url: href,
           state,
-          hasVideoInput: Boolean(videoInput),
+          hasVideoInput: Boolean(videoInput && usable(videoInput)),
+          accessLimited,
           hasUploadButton: Boolean(uploadBtn),
           hasTitleInput: Boolean(titleEl),
           hasDescriptionEditor: Boolean(descEl),
@@ -176,6 +176,14 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
       })()`,
       true
     )) as WebVideoDomSnapshot;
+    const page = new URL(snap.url);
+    if (page.origin !== 'https://creator.douyin.com' ||
+        !/^\/creator-micro\/content\/(?:upload|publish|edit)(?:\/|$)/.test(page.pathname)) {
+      if (snap.state === 'editor_ready' || (snap.state === 'draftbox' &&
+          (page.origin !== 'https://creator.douyin.com' || page.pathname !== '/creator-micro/content/manage'))) snap.state = 'unknown';
+      snap.hasVideoInput = snap.hasDescriptionEditor = snap.hasTitleInput = snap.hasDraftButton = false;
+    }
+    return snap;
   } catch {
     return {
       url,
@@ -201,10 +209,11 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
 
 export async function inspectDouyinPage(wc: AdapterWebContentsLike): Promise<AdapterResult> {
   const snap = await snapshotDouyinDom(wc);
+  if (snap.accessLimited) return douyinLimited(snap);
   return {
     ok: snap.state === 'editor_ready' || snap.state === 'draftbox',
     platform: 'douyin',
-    status: snap.state,
+    status: snap.manualVerificationRequired ? 'manual_verification_required' : snap.state,
     message:
       snap.state === 'login_required'
         ? '抖音创作者中心当前需要登录，请在右侧抖音卡片自行扫码/验证登录（独立会话）。'
@@ -340,6 +349,7 @@ export async function fillDouyinDraft(
   }
 
   let snap = await snapshotDouyinDom(wc);
+  if (snap.accessLimited) return douyinLimited(snap);
   if (snap.state === 'login_required') {
     return {
       ok: false,
@@ -365,12 +375,13 @@ export async function fillDouyinDraft(
     for (let i = 0; i < 20; i += 1) {
       await pause(waitStep);
       snap = await snapshotDouyinDom(wc);
-      if (snap.state === 'login_required' || snap.manualVerificationRequired || snap.hasVideoInput || snap.hasDescriptionEditor) {
+      if (snap.accessLimited || snap.state === 'login_required' || snap.manualVerificationRequired || snap.hasVideoInput || snap.hasDescriptionEditor) {
         break;
       }
     }
   }
 
+  if (snap.accessLimited) return douyinLimited(snap);
   if (snap.state === 'login_required') {
     return {
       ok: false,
@@ -420,7 +431,8 @@ export async function fillDouyinDraft(
   const editorWaitStep = Math.min(options?.pollIntervalMs ?? 400, 400);
   for (let i = 0; i < 25; i += 1) {
     snap = await snapshotDouyinDom(wc);
-    if (snap.hasDescriptionEditor || snap.hasTitleInput || snap.state === 'login_required' || snap.uploadState === 'failed') {
+    if (snap.accessLimited) return douyinLimited(snap);
+    if (snap.manualVerificationRequired || snap.hasDescriptionEditor || snap.hasTitleInput || snap.state === 'login_required' || snap.uploadState === 'failed') {
       break;
     }
     await pause(editorWaitStep);
@@ -505,6 +517,14 @@ export async function fillDouyinDraft(
   }
 
   const finalSnap = await snapshotDouyinDom(wc);
+  if (finalSnap.accessLimited) return douyinLimited(finalSnap);
+  if (finalSnap.state !== 'editor_ready') {
+    return {
+      ok: false, platform: 'douyin',
+      status: finalSnap.manualVerificationRequired ? 'manual_verification_required' : finalSnap.state,
+      message: '抖音编辑页状态已变化，请在卡片中核对。'
+    };
+  }
   return {
     ok: true,
     platform: 'douyin',
@@ -522,6 +542,10 @@ export async function fillDouyinDraft(
       ...(coverWarning ? { coverWarning } : {})
     }
   };
+}
+
+function douyinLimited(snap: WebVideoDomSnapshot): AdapterResult {
+  return { ok: false, platform: 'douyin', status: 'access_limited', message: '抖音提示访问或操作频繁，已暂停操作。请按页面提示处理。', details: { ...snap } };
 }
 
 export async function saveDouyinDraft(

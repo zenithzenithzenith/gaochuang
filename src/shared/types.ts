@@ -324,13 +324,15 @@ export interface CardBoundsPayload {
 }
 
 export interface PlatformPageStatus {
+  webView2?: boolean;
+  hostFailed?: boolean;
   platform: PlatformId;
   url: string;
   state: 'loading' | 'login_required' | 'editor_ready' | 'draftbox' | 'unknown';
   zoomFactor: number;
   bannerObserved?: boolean;
   bannerText?: string;
-  loginPhase?: 'scan' | 'phone-confirmation' | 'expired';
+  loginPhase?: 'scan' | 'phone-confirmation' | 'expired' | 'access-limited' | 'verification';
   draftSupported?: boolean;
   uploadState?: 'idle' | 'uploading' | 'completed' | 'failed';
 }
@@ -495,6 +497,7 @@ export interface GaoChuangApi {
   setSelectionShield: (active: boolean, cursor?: string) => void;
   navigateCard: (platform: PlatformId, url: string) => void;
   goBackCard: (platform: PlatformId) => void;
+  openPlatformLoginWindow: (platform: PlatformId) => Promise<boolean>;
   undoCardEdit: (platform: PlatformId) => Promise<boolean>;
   reloadCard: (platform: PlatformId) => void;
   setCardZoom: (

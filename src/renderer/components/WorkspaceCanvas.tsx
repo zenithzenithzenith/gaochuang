@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { DOUYIN_UPLOAD_URL, WECHAT_CHANNELS_UPLOAD_URL } from '../../shared/video-adapters';
 import {
   KNOWN_PLATFORM_IDS,
   NOTE_CANVAS_LIMITS,
@@ -259,6 +260,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   cardsRef.current = cards;
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
+  const [loginWindowStage, setLoginWindowStage] = useState<Partial<Record<PlatformId, 'open' | 'returned'>>>({});
   const pageStatusesRef = useRef(pageStatuses);
   pageStatusesRef.current = pageStatuses;
   const ctrlModeRef = useRef(ctrlMode);
@@ -1613,10 +1615,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           const isSelected = selectedPlatforms.includes(card.platform);
           const isBouncing = qBouncing[card.platform];
           const isDropHit = dropHitPlatform === card.platform;
-          const loginPhase = card.platform === 'wechat-channels' ? pageStatuses[card.platform]?.loginPhase : undefined;
-          const loginHint = loginPhase === 'phone-confirmation' ? '已扫码，请在手机确认登录'
+          const pageStatus = pageStatuses[card.platform];
+          const browserLoginUrl = !pageStatus?.webView2 && pageStatus?.state === 'login_required'
+            ? card.platform === 'wechat-channels' ? 'https://channels.weixin.qq.com/'
+              : card.platform === 'douyin' ? 'https://creator.douyin.com/' : null
+            : null;
+          const loginPhase = pageStatus?.loginPhase;
+          const loginHint = pageStatus?.hostFailed ? 'WebView2 未启动，请重新打开卡片'
+            : loginPhase === 'access-limited' ? '访问或操作频繁，已暂停'
+            : loginPhase === 'verification' ? '请完成身份验证'
+            : loginPhase === 'phone-confirmation' ? '已扫码，请在手机确认登录'
             : loginPhase === 'expired' ? '二维码已过期'
-            : loginPhase === 'scan' ? '等待微信扫码' : null;
+            : loginPhase === 'scan' ? '等待微信扫码' : browserLoginUrl || (pageStatus?.webView2 && pageStatus.state === 'login_required') ? '需要登录' : null;
           const previous = !card.collapsed ? workflowWrites[card.platform] : undefined;
           const stale = previous?.state === 'written' && project &&
             previous.draftKey !== workflowWriteDraftKey(project, card.platform);
@@ -1692,7 +1702,63 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                           {card.displayName} · {stale ? '待重新写入' : write.state === 'queued' ? '等待' : write.state === 'writing' ? '写入中' : write.state === 'written' ? '已写入' : '待处理'}
                         </div>
                       ) : <span className="workspace-card-toolbar-label">{card.displayName}</span>}
-                      {!isNativeCardPlatform(card.platform) && (
+                      {pageStatus?.webView2 && pageStatus.state === 'unknown' && !loginHint && (
+                        <button type="button" className="workspace-card-undo"
+                          onMouseDown={event => event.stopPropagation()}
+                          onClick={event => {
+                            event.stopPropagation();
+                            window.gaoChuangApi.navigateCard(card.platform, card.platform === 'douyin' ? DOUYIN_UPLOAD_URL : WECHAT_CHANNELS_UPLOAD_URL);
+                          }}>进入投稿页</button>
+                      )}
+                      {browserLoginUrl && (
+                        <button
+                          type="button"
+                          className="workspace-card-undo"
+                          aria-label={`${card.displayName}${loginWindowStage[card.platform] === 'returned' ? '检查登录' : '独立登录'}`}
+                          title={loginWindowStage[card.platform] === 'returned'
+                            ? '在卡片中打开官方投稿页，检查编辑器是否可用'
+                            : '在稿窗的独立窗口完成官方验证，然后关闭该窗口'}
+                          disabled={loginWindowStage[card.platform] === 'open'}
+                          onMouseDown={event => event.stopPropagation()}
+                          onClick={event => {
+                            event.stopPropagation();
+                            const platform = card.platform;
+                            if (loginWindowStage[platform] === 'returned') {
+                              setLoginWindowStage(previous => ({ ...previous, [platform]: undefined }));
+                              window.gaoChuangApi.navigateCard(platform, platform === 'douyin' ? DOUYIN_UPLOAD_URL : WECHAT_CHANNELS_UPLOAD_URL);
+                              return;
+                            }
+                            setLoginWindowStage(previous => ({ ...previous, [platform]: 'open' }));
+                            void window.gaoChuangApi.openPlatformLoginWindow(platform).then(opened => {
+                              setLoginWindowStage(previous => ({ ...previous, [platform]: opened ? 'returned' : undefined }));
+                              if (!opened) onShowToast('暂时无法打开独立登录窗口。');
+                            }).catch(() => {
+                              setLoginWindowStage(previous => ({ ...previous, [platform]: undefined }));
+                              onShowToast('暂时无法打开独立登录窗口。');
+                            });
+                          }}
+                        >
+                          {loginWindowStage[card.platform] === 'returned' ? '检查登录'
+                            : loginWindowStage[card.platform] === 'open' ? '登录中' : '独立登录'}
+                        </button>
+                      )}
+                      {browserLoginUrl ? (
+                        <button
+                          type="button"
+                          className="workspace-card-undo"
+                          aria-label={`在浏览器打开${card.displayName}创作中心`}
+                          title="用系统浏览器继续；浏览器登录不会同步到稿窗"
+                          onMouseDown={(event) => event.stopPropagation()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void window.gaoChuangApi.openExternalUrl(browserLoginUrl).then((ok) => {
+                              if (!ok) onShowToast('无法打开系统浏览器。');
+                            }).catch(() => onShowToast('无法打开系统浏览器。'));
+                          }}
+                        >
+                          <span>浏览器打开</span>
+                        </button>
+                      ) : !isNativeCardPlatform(card.platform) && (
                         <button
                           type="button"
                           className="workspace-card-undo"

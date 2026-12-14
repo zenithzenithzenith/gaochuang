@@ -37,6 +37,7 @@ export interface WebVideoDomSnapshot {
   hasMediaPreview: boolean;
   publishButtonEnabled: boolean;
   manualVerificationRequired: boolean;
+  accessLimited?: boolean;
   titleValue: string;
   descriptionText: string;
   tags: string[];
