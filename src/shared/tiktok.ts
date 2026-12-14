@@ -42,6 +42,8 @@ export interface TikTokChunkPlan {
 }
 
 export interface TikTokDeliveryStatus {
+  draftDeliveryKey?: string | null;
+  videoContentHash?: string | null;
   stage: TikTokStage;
   publishId: string | null;
   uploadStatus: string | null;

@@ -97,3 +97,28 @@ test('unrelated DOM image does not bypass the photo requirement and an existing 
   assert.equal((await fillXhsDraft(protectedPage.wc,draft,[])).status,'existing_content');
   assert.deepEqual(protectedPage.writes,[]);
 });
+
+
+test('explicit new photo is never verified against one old photo already in the composer', async t => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gc-xhs-photo-guard-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const photoB=path.join(dir,'chosen-B.png');
+  fs.writeFileSync(photoB,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2/LsAAAAASUVORK5CYII=','base64'));
+  const f=xhsPage({uploaded:true});
+  const out=await fillXhsDraft(f.wc,{...draft,imageIds:['chosen-B']},[{id:'chosen-B',path:photoB}]);
+  assert.equal(out.status,'existing_images_unverified');
+  assert.equal(out.ok,false);
+  assert.deepEqual(f.uploadedFiles,[]);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('a missing explicit selection stays explicit and cannot fall back to an old web preview', async () => {
+  const f=xhsPage({uploaded:true});
+  const project={material:{images:[]},notes:[]};
+  const outgoing=resolveXhsDeliveryDraft(project,{...draft,imageIds:['missing']});
+  assert.deepEqual(outgoing.imageIds,['missing']);
+  const out=await fillXhsDraft(f.wc,outgoing,[]);
+  assert.equal(out.status,'image_file_missing');
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.uploadedFiles,[]);
+});

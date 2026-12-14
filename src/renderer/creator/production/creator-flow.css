@@ -1,0 +1,100 @@
+.creator-flow {
+  position: absolute;
+  display: grid;
+  justify-items: center;
+  align-items: end;
+  /* Apply shadows outside the scaled sheet so they stay soft at 18px high. */
+  filter: drop-shadow(0 -2px 5px rgb(21 27 37 / 16%)) drop-shadow(0 0 1.5px rgb(21 27 37 / 14%));
+}
+
+[data-theme="dark"] .creator-flow {
+  filter: drop-shadow(0 -2px 5px rgb(0 0 0 / 48%)) drop-shadow(0 0 2px rgb(0 0 0 / 50%));
+}
+
+/* The same material stays behind the editor throughout the entire motion. */
+.creator-sheet {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: var(--motion-radius, 22px 22px 0 0);
+  background: var(--panel-pill-neutral);
+  box-shadow: inset 0 1px var(--panel-neutral-highlight);
+  transform-origin: 50% 100%;
+}
+
+[data-theme="dark"] .creator-sheet {
+  background: var(--dock-pill-bg), var(--panel-pill-neutral);
+}
+
+
+/* Keep the title bar's blue and pearl-white material on the same sheet at every size.
+   Only the gloss changes as the sheet gathers into the small pill. */
+@media (forced-colors: none) {
+  [data-theme="light"] .creator-sheet {
+    isolation: isolate;
+  }
+
+  [data-theme="light"] .creator-sheet::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 45% 116% at 9% -9%, rgb(58 114 198 / 47%) 0%, rgb(116 166 232 / 26%) 43%, transparent 100%),
+      radial-gradient(ellipse 37% 104% at 43% -1%, rgb(249 251 255 / 87%) 0%, rgb(226 236 249 / 47%) 53%, transparent 100%),
+      radial-gradient(ellipse 42% 120% at 79% -10%, rgb(68 126 208 / 40%) 0%, rgb(134 178 236 / 24%) 50%, transparent 100%),
+      radial-gradient(ellipse 29% 91% at 100% 7%, rgb(249 251 255 / 68%) 0%, rgb(228 237 250 / 31%) 51%, transparent 100%),
+      linear-gradient(180deg, #c6daf4 0%, #dce9f9 41%, #edf3fb 76%, #f1f5fb 100%);
+  }
+}
+/* Offset reflections follow the curved rim without tinting the panel. */
+.creator-sheet::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: var(--handle-light, 0);
+  background:
+    radial-gradient(ellipse 27% 115% at 21% 4%, rgb(255 255 255 / 20%), transparent 94%),
+    radial-gradient(ellipse 18% 130% at 81% 90%, rgb(255 255 255 / 10%), transparent),
+    linear-gradient(105deg, transparent, rgb(255 255 255 / 6%) 62%, transparent 88%);
+  box-shadow: inset 0 1px rgb(255 255 255 / 14%);
+}
+
+.creator-flow.is-resting .creator-sheet {
+  --handle-light: 1;
+  top: auto;
+  margin-inline: auto;
+  max-width: 100%;
+}
+
+.creator-flow.is-moving .creator-sheet {
+  pointer-events: none;
+  will-change: transform;
+}
+
+html .creator-flow .creator-root.creator-native-view {
+  height: 100%;
+  opacity: var(--content-opacity, 1);
+}
+
+.creator-flow.is-resting .creator-root.creator-native-view {
+  display: none;
+}
+
+.creator-water-pill {
+  position: relative;
+  max-width: 100%;
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.creator-water-pill:focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: -3px;
+}

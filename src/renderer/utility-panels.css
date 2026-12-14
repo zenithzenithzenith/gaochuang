@@ -1,0 +1,366 @@
+/* Shared direction for the three expanded utility panels only. */
+html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"]) {
+  --utility-hover: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  --utility-selected: color-mix(in srgb, var(--text-primary) 11%, transparent);
+  --utility-panel: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  --utility-hairline: color-mix(in srgb, var(--text-primary) 15%, transparent);
+}
+
+html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"])
+  :is(.ct-btn-primary, .ct-btn-soft, .ct-review-action.is-restore, .ct-import-chip) {
+  background: var(--panel-neutral-well);
+  color: var(--text-primary);
+  box-shadow: none;
+  border: 0;
+  border-radius: 11px;
+}
+
+html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"])
+  :is(.ct-btn-primary, .ct-btn-soft, .ct-review-action, .ct-text-btn, .ct-icon-btn, .ct-quicklink-btn,
+      .ct-material-binding-toggle, .ct-material-address-copy, .ct-material-filters button, .ct-mode-switch button):hover:not(:disabled) {
+  background: var(--utility-hover);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+
+html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"])
+  :is(.ct-material-filters button.is-active, .ct-mode-switch button.is-active, .ct-material-binding-toggle[aria-expanded="true"],
+      .ct-material-binding-grid button.is-bound, .ct-review-action[aria-pressed="true"]) {
+  background: var(--utility-selected);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+
+html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"])
+  :is(.ct-note-form, .ct-model-form, .ct-empty-panel) {
+  padding: 15px;
+  border-radius: 16px;
+}
+html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"]) .ct-empty-icon {
+  background: transparent;
+  color: var(--text-secondary);
+}
+html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"]) .ct-empty-panel {
+  min-height: 150px;
+}
+
+/* A single filter strip and quiet, thumbnail-led library cards. */
+html .creator-native-dock[data-section="materials"] .ct-material-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 7px;
+  padding: 0;
+}
+html .creator-native-dock[data-section="materials"] .ct-material-filters {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 13px;
+  background: var(--utility-panel);
+}
+html .creator-native-dock[data-section="materials"] .ct-material-filters button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 30px;
+  border-radius: 10px;
+  font-size: 11px;
+}
+html .creator-native-dock[data-section="materials"] .ct-material-filters small {
+  font-size: 10px;
+  color: var(--text-muted);
+  background: transparent;
+}
+html .creator-native-dock[data-section="materials"] .ct-material-target-field {
+  justify-content: space-between;
+  padding-inline: 4px;
+  color: var(--text-secondary);
+  font-weight: 530;
+}
+html .creator-native-dock[data-section="materials"] .ct-material-card {
+  padding: 12px;
+  gap: 8px;
+  border-radius: 16px;
+  background: var(--utility-panel);
+  transition: background-color 210ms ease, box-shadow 210ms ease;
+}
+html .creator-native-dock[data-section="materials"] .ct-material-card:hover,
+html .creator-native-dock[data-section="materials"] .ct-material-card:focus-within {
+  background: var(--panel-neutral-well);
+  transform: none;
+  box-shadow: none;
+}
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-note-head { padding: 0; }
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-note-kind,
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-material-drag {
+  background: transparent;
+  padding: 0;
+}
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-note-kind {
+  color: var(--text-secondary);
+}
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-note-kind > svg { color: var(--note-accent); }
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-note-title {
+  font-size: 14px;
+  line-height: 1.35;
+}
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-note-body > span {
+  font-size: 12px;
+  line-height: 1.55;
+}
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-note-media,
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-note-media.is-video {
+  border-radius: 11px;
+  background: var(--panel-neutral-well);
+}
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-note-media-glow { display: none; }
+html .creator-native-dock[data-section="materials"] .ct-material-card .ct-material-placement { background: transparent; }
+
+/* History is an index; the comparison itself is the main reading surface. */
+html .creator-native-dock[data-section="review"] :is(.ct-review-source, .ct-review-history) {
+  padding: 4px 2px;
+  background: transparent;
+}
+html .creator-native-dock[data-section="review"] .ct-review-timeline {
+  max-height: 250px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  padding: 2px 6px 2px 2px;
+}
+html .creator-native-dock[data-section="review"] .ct-review-rev { padding-left: 15px; }
+html .creator-native-dock[data-section="review"] .ct-review-rev::before {
+  background: var(--utility-hairline);
+  left: 3px;
+}
+html .creator-native-dock[data-section="review"] .ct-review-rev-dot {
+  left: 0;
+  width: 7px;
+  height: 7px;
+  border: 0;
+  background: var(--utility-hairline);
+  box-shadow: none;
+}
+html .creator-native-dock[data-section="review"] .ct-review-rev:is(.is-selected, .is-current) .ct-review-rev-dot {
+  background: var(--text-secondary);
+}
+html .creator-native-dock[data-section="review"] .ct-review-rev.is-selected .ct-review-rev-body {
+  border: 0;
+  background: var(--utility-selected);
+}
+html .creator-native-dock[data-section="review"] .ct-review-diff {
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--utility-panel);
+  scroll-margin-block-start: 10px;
+}
+html .creator-native-dock[data-section="review"] .ct-review-stat,
+html .creator-native-dock[data-section="review"] .ct-review-title {
+  background: var(--utility-panel);
+}
+
+/* Quiet controls; status still uses semantic warning/error/success colors. */
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-models-topbar {
+  padding-right: 0;
+  flex-wrap: wrap;
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-mode-switch {
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--utility-panel);
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-mode-switch button {
+  min-height: 30px;
+  border-radius: 9px;
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models :is(.ct-model-row, .ct-model-row.is-active) {
+  padding: 13px 14px;
+  border-radius: 15px;
+  background: var(--utility-panel);
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-model-row.is-active {
+  background: var(--panel-neutral-well);
+  box-shadow: inset 2px 0 var(--utility-hairline);
+}
+.ct-model-list-title {
+  margin: 2px 0 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-model-form {
+  scroll-margin-block-start: 12px;
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-model-radio input:checked + .ct-model-dot {
+  background: var(--utility-selected);
+  border-color: var(--utility-hairline);
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-model-radio input:checked + .ct-model-dot::after {
+  background: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html .creator-native-dock[data-section="materials"] .ct-material-card { transition: none; }
+}
+
+html .dock-vessel.is-expanded[data-tool="images"] .ct-import-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+
+/* Keep the shared blue accent from bleeding into the utility-panel selection surfaces. */
+html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"]) {
+  --gc-accent-soft: var(--utility-selected);
+}
+
+html .creator-root.creator-native-dock[data-section="materials"] .ct-native-import-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin: 0 13px 12px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+html .creator-root.creator-native-dock[data-section="materials"] .ct-native-import-bar > .ct-import-chip {
+  width: 100%;
+  min-width: 0;
+}
+html .creator-root.creator-native-dock[data-section="materials"] .ct-material-footer .ct-text-btn {
+  background: var(--panel-neutral-well);
+  color: var(--text-secondary);
+  border-radius: 10px;
+}
+html .creator-root.creator-native-dock[data-section="review"] :is(.ct-review-source, .ct-review-history) {
+  background: transparent;
+}
+html .creator-root.creator-native-dock[data-section="review"] .ct-review-timeline {
+  max-height: min(250px, 34vh);
+}
+html .creator-root.creator-native-dock[data-section="review"] .ct-review-rev.is-selected .ct-review-rev-body {
+  background: var(--utility-selected);
+}
+
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-model-row {
+  align-items: stretch;
+  text-align: left;
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-model-row-foot {
+  border: 0;
+  padding-top: 3px;
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-model-id {
+  border: 0;
+  background: var(--utility-panel);
+  border-radius: 7px;
+}
+html .creator-root.creator-native-dock[data-section="models"] .ct-models .ct-model-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* Small physical feedback without moving the scroll container or hit areas. */
+@media (prefers-reduced-motion: no-preference) {
+  html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"])
+    :is(button, select, .ct-model-radio):active:not(:disabled):not([aria-disabled="true"]) {
+    scale: .965;
+  }
+
+  html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"])
+    :is(.ct-materials, .ct-review, .ct-models) {
+    animation: utility-panel-arrive 300ms both;
+  }
+
+  html .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"])
+    :is(.ct-note-form, .ct-material-binding-grid, .ct-material-address-panel, .ct-model-form,
+        .ct-model-discover, .ct-delete-confirm, .ct-review-restore-confirm) {
+    transform-origin: 50% 0;
+    animation: utility-detail-arrive 315ms both;
+  }
+
+  html .creator-root.creator-native-dock[data-section="review"] .ct-review-rev.is-selected .ct-review-rev-body {
+    animation: utility-selection-settle 285ms both;
+  }
+  html .creator-root.creator-native-dock[data-section="models"] .ct-model-row.is-active {
+    animation: utility-selection-settle 285ms both;
+  }
+
+  @keyframes utility-panel-arrive {
+    0% { opacity: .7; translate: 0 8px; animation-timing-function: cubic-bezier(.16,.78,.26,1); }
+    64% { opacity: 1; translate: 0 -2px; animation-timing-function: ease-out; }
+    100% { opacity: 1; translate: none; }
+  }
+
+  @keyframes utility-detail-arrive {
+    0% { opacity: .6; translate: 0 -4px; scale: .985 .965; animation-timing-function: cubic-bezier(.18,.78,.24,1); }
+    62% { opacity: 1; translate: 0 2px; scale: 1 1.022; animation-timing-function: ease-out; }
+    84% { translate: 0 -1px; scale: 1 .995; }
+    100% { opacity: 1; translate: none; scale: none; }
+  }
+
+  @keyframes utility-selection-settle {
+    0% { scale: .986; animation-timing-function: cubic-bezier(.17,.77,.25,1); }
+    58% { scale: 1.008; animation-timing-function: ease-out; }
+    81% { scale: .998; }
+    100% { scale: none; }
+  }
+}
+
+.utility-selection-indicator { display: none; }
+
+@media (forced-colors: none) {
+  html .creator-root.creator-native-dock [data-utility-selection] {
+    position: relative;
+    isolation: isolate;
+  }
+
+  html .creator-root.creator-native-dock [data-utility-selection] > .utility-selection-indicator {
+    display: block;
+    position: absolute;
+    pointer-events: none;
+    background: var(--utility-selected-surface, var(--utility-selected));
+    border-radius: 10px;
+    transform-origin: top left;
+  }
+
+  html .creator-root.creator-native-dock [data-utility-selection] > button {
+    position: relative;
+    z-index: 1;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  html .creator-root.creator-native-dock :is(.ct-material-filters, .ct-mode-switch)[data-utility-selection] > button.is-active[aria-pressed="true"],
+  html .creator-root.creator-native-dock .dock-platform-strip[data-utility-selection] > button[aria-selected="true"] {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  html .creator-root.creator-native-dock .ct-material-target-field select:is(:hover, :focus-visible) {
+    background-color: var(--utility-selected);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  html .creator-root.creator-native-dock .ct-material-target-field select {
+    transition: background-color 200ms ease, scale 180ms ease-out;
+  }
+}
+
+/* Let the moving selection carry the material, leaving unselected buttons neutral. */
+html[data-theme="light"] .creator-root.creator-native-dock:is([data-section="materials"], [data-section="review"], [data-section="models"]) {
+  --utility-hover: rgb(127 174 225 / 14%);
+  --utility-selected: rgb(126 171 221 / 21%);
+  --utility-selected-surface:
+    radial-gradient(ellipse 83% 153% at 9% 125%, rgb(120 168 223 / 30%), transparent),
+    radial-gradient(ellipse 76% 133% at 85% -50%, rgb(255 255 255 / 84%), transparent),
+    rgb(224 236 250 / 65%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme="light"] .creator-root.creator-native-dock [data-utility-selection] > button {
+    transition: none;
+  }
+}

@@ -6,6 +6,8 @@ import { DockApp } from './DockApp';
 import './styles.css';
 import './workspace-surfaces.css';
 import './auxiliary-panels.css';
+import './utility-panels.css';
+import './creator/production/composer-realism-submit.css';
 
 const viewMode = new URLSearchParams(window.location.search).get('view');
 

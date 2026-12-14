@@ -50,6 +50,7 @@ interface PersistedBridgeConfig {
 
 export interface WechatDraftBridgeManager {
   getStatus(): Promise<WechatMpAuthStatusView>;
+  probeStatus(): Promise<WechatMpAuthStatusView>;
   saveConfig(input: WechatMpConfigInput): Promise<WechatMpAuthStatusView>;
   disconnect(): Promise<WechatMpAuthStatusView>;
   saveDraft(input: WechatDraftSaveInput): Promise<WechatDraftSaveResult>;
@@ -98,6 +99,9 @@ export function createWechatDraftBridgeManager(
   let memoryToken: string | null = null;
   let client: WechatDraftClient | null = null;
   let clientKey = '';
+  let connection: WechatMpAuthStatusView['connection'] = 'unchecked';
+  let configEpoch = 0;
+  let probeGeneration = 0;
 
   async function resolveToken(): Promise<string | null> {
     if (memoryToken) return memoryToken;
@@ -113,6 +117,8 @@ export function createWechatDraftBridgeManager(
 
   function writeState(next: PersistedBridgeConfig | null): void {
     state = next;
+    configEpoch++;
+    connection = 'unchecked';
     client = null;
     clientKey = '';
     if (next) atomicWriteJson(filePath, next);
@@ -124,7 +130,8 @@ export function createWechatDraftBridgeManager(
     const configured = Boolean(state?.baseUrl && token);
     const baseStatus: WechatMpAuthStatusView = {
       configured,
-      authorized: configured,
+      authorized: configured && connection === 'authenticated',
+      connection: configured ? connection : 'unconfigured',
       hasBaseUrl: Boolean(state?.baseUrl),
       hasAccessToken: Boolean(token),
       baseUrl: state?.baseUrl,
@@ -228,6 +235,17 @@ export function createWechatDraftBridgeManager(
 
   return {
     getStatus,
+    async probeStatus() {
+      const epoch = configEpoch;
+      const generation = ++probeGeneration;
+      try {
+        const result = await (await ensureClient()).probe();
+        if (epoch === configEpoch && generation === probeGeneration) connection = result;
+      } catch {
+        // Missing configuration is already represented by buildStatus().
+      }
+      return buildStatus();
+    },
     saveConfig,
     disconnect,
     hasClient() {

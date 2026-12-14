@@ -14,7 +14,8 @@ import path from 'node:path';
 
 import {
   createDevtoService,
-  exportDevtoPublishBundle
+  exportDevtoPublishBundle,
+  hashDevtoContent
 } from '../dist-electron/main/services/devto-service.js';
 import {
   normalizeDevtoTags,
@@ -401,4 +402,98 @@ test('DEV publish bundle export writes unpublished front matter and copies local
   const manifest = JSON.parse(fs.readFileSync(exported.manifestFilePath, 'utf8'));
   assert.equal(manifest.published, false);
   assert.equal(manifest.platform, 'devto');
+});
+
+test('DEV verifies Markdown faithfully and reports exact metadata coverage', async (t) => {
+  const dir = makeTempDir(t, 'gaochuang-devto-markdown-');
+  const { baseUrl, state } = await startFakeForemServer(t);
+  const service = createDevtoService({ storageDir: dir, cipher: null, fetchImpl: fetch });
+  await service.saveConfig({ apiKey: state.expectedApiKey, baseUrl });
+  const expected = {
+    title: 'Whitespace  matters',
+    bodyMarkdown: '    code at the very start\r\n\r\nLine one  \r\nLine two\r\n\r\n~~~text\r\n  kept spaces  \r\n~~~\r\n',
+    tags: ['typescript', 'electron'],
+    canonicalUrl: 'https://example.test/article',
+    coverImageUrl: 'https://example.test/cover.png'
+  };
+  const created = await service.saveUnpublishedDraft(expected);
+  assert.equal(created.verified, true);
+  assert.equal(state.lastCreatePayload.body_markdown, expected.bodyMarkdown, 'submission must not trim Markdown');
+
+  const record = state.articles.get(created.articleId);
+  const verify = (draft = expected) => service.verifyUnpublishedDraft({ articleId: created.articleId, ...draft });
+  record.body_markdown = expected.bodyMarkdown.replace(/\r\n/g, '\n');
+  record.tag_list.reverse();
+  assert.equal((await verify()).verified, true, 'line endings and tag order are not a mismatch');
+  assert.equal(hashDevtoContent(expected.title, expected.bodyMarkdown), hashDevtoContent(expected.title, record.body_markdown));
+  for (const bodyMarkdown of [
+    record.body_markdown.replace('Line one  \n', 'Line one\n'),
+    record.body_markdown.replace('    code', 'code'),
+    record.body_markdown.replace('  kept spaces  \n', '  kept spaces\n')
+  ]) {
+    assert.notEqual(hashDevtoContent(expected.title, bodyMarkdown), hashDevtoContent(expected.title, record.body_markdown));
+    const result = await verify({ ...expected, bodyMarkdown });
+    assert.equal(result.verified, false);
+    assert.match(result.message, /Markdown 正文/);
+  }
+  assert.equal((await verify({ ...expected, title: 'Whitespace matters' })).verified, false);
+
+  record.cover_image = 'https://example.test/wrong-cover.png';
+  const coverMismatch = await verify();
+  assert.equal(coverMismatch.verified, false);
+  assert.match(coverMismatch.message, /封面链接.*不一致/);
+  delete record.cover_image;
+  delete record.canonical_url;
+  delete record.tag_list;
+  const textOnly = await verify();
+  assert.equal(textOnly.verified, true);
+  assert.match(textOnly.message, /核对通过：同一 ID、未发布状态、标题和 Markdown 正文。/);
+  assert.match(textOnly.message, /未提供标签、原文链接、封面链接，这些字段未核对/);
+  assert.equal(state.createCalls, 1);
+  assert.equal(state.updateCalls, 0);
+});
+
+test('DEV same-title concurrent exports stay isolated with truthful ordered image manifests and valid links', async (t) => {
+  const dir = makeTempDir(t, 'gaochuang-devto-integrity-');
+  const first = path.join(dir, 'one.png');
+  const second = path.join(dir, 'two.png');
+  fs.writeFileSync(first, 'first image bytes');
+  fs.writeFileSync(second, 'second image bytes');
+  const assets = [
+    { id: 'second', name: '例 图 (1)#.PNG', path: second, sizeBytes: 18 },
+    { id: 'first', name: '例 图 (1)#.png', path: first, sizeBytes: 17 },
+    { id: 'bad-file', name: 'gone.png', path: path.join(dir, 'gone.png'), sizeBytes: 1 }
+  ];
+  const body = '    intentional indentation\n\nHard break  \nNext line';
+  const draft = { title: 'Same title', body, topics: [], imageIds: ['first', 'second', 'bad-file', 'unknown'] };
+  const [partial, complete] = await Promise.all([
+    exportDevtoPublishBundle(draft, assets, dir),
+    exportDevtoPublishBundle({ ...draft, body: 'a different draft', imageIds: [] }, assets, dir)
+  ]);
+  assert.notEqual(partial.bundleDir, complete.bundleDir);
+  assert.equal(partial.status, 'partial');
+  assert.equal(partial.ok, false);
+  assert.equal(complete.status, 'complete');
+  assert.equal(complete.ok, true);
+  assert.deepEqual(partial.missingAssets.map(({ id, reason }) => [id, reason]), [
+    ['bad-file', 'not_found'], ['unknown', 'unlinked']
+  ]);
+  assert.equal(new Set(partial.exportedImages.map(f => f.toLowerCase())).size, 2);
+  assert.deepEqual(partial.exportedImages.map(file => fs.readFileSync(path.join(partial.bundleDir, file), 'utf8')), [
+    'first image bytes', 'second image bytes'
+  ]);
+  const rawManifest = fs.readFileSync(partial.manifestFilePath, 'utf8');
+  const manifest = JSON.parse(rawManifest);
+  assert.equal(manifest.status, 'partial');
+  assert.deepEqual(manifest.missingAssets, partial.missingAssets);
+  assert.deepEqual(manifest.localImages, partial.exportedImages);
+  assert.deepEqual(manifest.imageFiles.map(image => image.id), ['first', 'second']);
+  assert.equal(rawManifest.includes(JSON.stringify(dir).slice(1, -1)), false);
+  const imageIndex = fs.readFileSync(partial.imagesMarkdownFilePath, 'utf8');
+  const indexLinks = Array.from(imageIndex.matchAll(/!\[[^\]]+\]\(([^)]+)\)/g), match => match[1]);
+  assert.equal(indexLinks.length, 2);
+  assert.ok(indexLinks.every(url => !/[ #()]/.test(url)));
+  assert.deepEqual(indexLinks.map(decodeURI).map(url => url.replace(/%23/g, '#')), partial.exportedImages);
+  assert.ok(fs.readFileSync(partial.markdownFilePath, 'utf8').endsWith(body));
+  assert.ok(fs.readFileSync(complete.markdownFilePath, 'utf8').endsWith('a different draft'));
 });

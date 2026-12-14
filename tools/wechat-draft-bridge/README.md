@@ -74,6 +74,10 @@ node tools/wechat-draft-bridge/src/index.mjs
 
 保存成功但回读失败时：`ok: true`、`pendingVerification: true`，`mediaId` 保留，并附 `warning` 文案。
 
+新版保存回执另提供 `expectation`（提交到公众号的标题、正文 SHA-256 和封面素材 ID）。桌面端只用期望回执和同一草稿的读回比较；没有该字段的旧桥接仍可存草稿，但不会标为完整已核对。
+
+`GET /healthz` 使用同一 Bearer 令牌，只验证本桥接的可达性和访问令牌，不请求微信接口，不能证明公众号后台草稿权限。
+
 ### POST /drafts/get
 
 ```json

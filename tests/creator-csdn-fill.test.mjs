@@ -54,3 +54,21 @@ test('CSDN fill reads back the whole article and rejects a partial write', async
   assert.equal(result.status,'filled_partial');
   assert.equal(result.details.bodyVerified,false);
 });
+
+test('CSDN fill reports a missing selected image before writing anything', async () => {
+  const f = fixture();
+  f.draft.imageIds = ['selected-but-missing'];
+  const result = await fillCsdnDraft(f.wc, f.draft, []);
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'image_file_missing');
+  assert.equal(f.writes, 0);
+});
+
+test('CSDN preserves a preexisting draft with different Markdown indentation', async () => {
+  const f = fixture({seed:'example();\n\n解释', seedTitle:'薄荷测试稿'});
+  f.draft.body = '    example();\n\n解释';
+  const result = await fillCsdnDraft(f.wc, f.draft, []);
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'existing_content');
+  assert.equal(f.writes, 0);
+});

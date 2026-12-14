@@ -472,14 +472,19 @@ export async function snapshotWechatChannelsDom(
         const qrVisible = roots.some((r) =>
           qrSelectors.some((sel) => [...r.querySelectorAll(sel)].some(isVisible))
         );
-        const qrScanned = /已扫码|需在手机上进行确认/.test(text);
-        const qrExpired = /二维码已过期|网络不可用，点击刷新/.test(text);
+        const scanConfirmation = /已扫码|已扫描|(?:请|需)(?:在|于)?(?:手机|微信)[^。！？]{0,16}确认(?:登录)?/.test(text);
+        const qrExpired = /二维码(?:已)?(?:过期|失效)|网络不可用，点击刷新/.test(text);
 
         const hasAuthenticatedMarker = /视频管理|发表动态|保存草稿|视频描述|短标题/.test(text);
         const loginUrlHit = /\\/login\\.html|\\/login(?:[/?#]|$)|open\\.weixin\\.qq\\.com\\/connect\\/qrconnect/i.test(href);
         const loginTextHit =
-          /微信扫码登录|扫码登录|请登录|使用微信扫一扫|登录后/.test(text) && !hasAuthenticatedMarker;
-        const loginHit = loginUrlHit || qrVisible || loginTextHit;
+          /登录视频号助手|微信扫码登录|扫码登录|请登录|使用微信扫一扫|登录后/.test(text) && !hasAuthenticatedMarker;
+        const authFrameVisible = roots.some(r => [...r.querySelectorAll(
+          'iframe[src*="login-for-iframe"], iframe[src*="open.weixin.qq.com/connect/qrconnect"]'
+        )].some(isVisible));
+        // An authenticated editor can also show a QR preview; only an auth iframe is conclusive there.
+        const loginHit = loginUrlHit || loginTextHit || authFrameVisible || (qrVisible && !hasAuthenticatedMarker);
+        const qrScanned = loginHit && !qrExpired && scanConfirmation;
 
         const manualVerificationRequired =
           /实名验证|管理员微信扫码|安全验证|身份验证|拖动滑块/.test(text) ||

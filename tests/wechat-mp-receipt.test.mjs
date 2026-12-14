@@ -26,7 +26,8 @@ import { createWechatDraftClient } from '../dist-electron/main/services/wechat-d
 import {
   createWechatMpSessionController,
   mergeRecordedWechatReceipt,
-  normalizeProjectArchivePath
+  normalizeProjectArchivePath,
+  wechatContentHash
 } from '../dist-electron/main/services/wechat-mp-receipt.js';
 
 const CLIENT_TOKEN = 'receipt-test-bridge-token-123456';
@@ -300,8 +301,8 @@ test('写盘失败时在本次会话保留已知 ID 并明确提示，后续保�
       currentProject = next;
     },
     saveProjectToDisk: (next, reason, platform) => {
-      if (failDiskWrites) {
-        throw new Error('EACCES: disk is read-only');
+      if (failDiskWrites && next.status.wechatMp?.stage !== 'save_requested') {
+        throw new Error('EACCES: disk is read-only after remote accepted the draft');
       }
       return seeded.store.saveProject(next, reason, platform);
     },
@@ -458,4 +459,169 @@ test('mergeRecordedWechatReceipt: 不丢已知 mediaId，也不被更旧时间�
     lastVerifiedAt: '2026-12-07T02:00:00.000Z'
   };
   assert.equal(mergeRecordedWechatReceipt(recorded, older).coverMediaId, 'cover_9');
+});
+
+
+// Keep this isolated from real account credentials using a direct dependency-injected bridge.
+function setupReceiptProbe(seed, fake, opts = {}) {
+  let current = opts.current ?? seed.store.loadProject();
+  const controller = createWechatMpSessionController({
+    getStoreArchivePath: () => seed.store.projectFilePath,
+    getCurrentProject: () => current,
+    setCurrentProject: (project) => { current = project; },
+    saveProjectToDisk: (project) => {
+      const failure = opts.failWrite?.(project);
+      if (failure) throw new Error(failure);
+      return seed.store.saveProject(project);
+    },
+    broadcastProjectUpdated: () => {},
+    wechatBridge: fake,
+    buildBridgeInput
+  });
+  return { controller, current: () => current };
+}
+
+const recoveryInput = { title: '固定提交标题', body: '第一段。\n\n代码与最后一段。', coverAssetId: 'img_cover_1', bodyImageIds: [] };
+const exactHtml = '<p>第一段。</p><p>代码与最后一段。</p>';
+const remoteOk = { ok: true, mediaId: 'fixture_187', title: recoveryInput.title, contentHtml: exactHtml, thumbMediaId: 'expected_cover', pendingVerification: false,
+  expectation: { title: recoveryInput.title, contentHash: wechatContentHash(exactHtml), thumbMediaId: 'expected_cover' } };
+
+test('授权读回只核对本项目草稿与同次期望，重复错标题、错封面和错正文不会污染回执', async (t) => {
+  const seed = seedProjectWithCover(makeTempDir(t, 'gaochuang-wxmp-proof-'));
+  let response = { ...remoteOk };
+  let reads = 0;
+  const fixture = setupReceiptProbe(seed, {
+    saveDraft: async () => ({ ...remoteOk }), getDraft: async () => { reads++; return response; }
+  });
+  const { controller } = fixture;
+  assert.equal((await controller.saveDraft(recoveryInput)).stage, 'saved_verified');
+  const proof = fixture.current().status.wechatMp;
+  assert.equal((await controller.getDraft('unrelated_88')).errcode, 'local_readback_mismatch');
+  assert.equal(reads, 0);
+  for (const tampered of [
+    { ...remoteOk, title: '不同标题', thumbMediaId: 'different_cover' },
+    { ...remoteOk, mediaId: 'different_id' },
+    { ...remoteOk, contentHtml: '<p>第一段。</p>' }
+  ]) {
+    response = tampered;
+    for (let i = 0; i < 2; i++) {
+      const result = await controller.getDraft(remoteOk.mediaId);
+      assert.equal(result.stage, 'saved_pending_verify');
+      const unchanged = fixture.current().status.wechatMp;
+      for (const k of ['mediaId', 'titleSnapshot', 'contentHash', 'coverMediaId']) assert.equal(unchanged[k], proof[k]);
+    }
+  }
+  response = { ...remoteOk };
+  assert.equal((await controller.getDraft(remoteOk.mediaId)).stage, 'saved_verified');
+  assert.equal((await controller.getDraft(remoteOk.mediaId)).stage, 'saved_verified');
+});
+
+test('缺少已提交的正文和封面证据不能靠读取同一条记录来自证一致', async (t) => {
+  const seed = seedProjectWithCover(makeTempDir(t, 'gaochuang-wxmp-bare-proof-'));
+  const status = seed.project.status.wechatMp;
+  const legacy = seed.store.saveProject({ ...seed.project, status: { ...seed.project.status, wechatMp: {
+    ...status, mediaId: remoteOk.mediaId, stage: 'saved_pending_verify', contentHash: null, coverMediaId: null
+  } } });
+  assert.equal(legacy.ok, true);
+  const fixture = setupReceiptProbe(seed, { getDraft: async () => ({ ...remoteOk }) });
+  for (let i = 0; i < 2; i++) {
+    const check = await fixture.controller.getDraft(remoteOk.mediaId);
+    assert.equal(check.stage, 'saved_pending_verify');
+    assert.match(check.message, /缺少上次写入证据/);
+  }
+});
+
+test('首次创建响应丢失，重启改稿也不重发；只允许明确核对后绑定现有 ID', async (t) => {
+  const seed = seedProjectWithCover(makeTempDir(t, 'gaochuang-wxmp-timeout-'));
+  let createCalls = 0;
+  let updateCalls = 0;
+  let response = { ...remoteOk };
+  const fake = {
+    saveDraft: async (input) => {
+      if (input.mediaId) {
+        assert.equal(input.mediaId, remoteOk.mediaId);
+        updateCalls++;
+        return { ...remoteOk, title: input.title, expectation: { ...remoteOk.expectation, title: input.title } };
+      }
+      createCalls++;
+      assert.ok(seed.store.loadProject().status.wechatMp.firstCreatePendingAt, 'must be durable before sending');
+      return { ok: false, error: { code: 'TIMEOUT', message: 'lost remote acknowledgement' }, manualCheckRequired: true, autoRetryDisabled: true };
+    },
+    getDraft: async () => response
+  };
+  const first = setupReceiptProbe(seed, fake);
+  assert.equal((await first.controller.saveDraft(recoveryInput)).errcode, 'local_create_uncertain');
+  const restart = setupReceiptProbe(seed, fake);
+  const edited = { ...recoveryInput, title: '重启后的编辑标题' };
+  const stale = restart.current();
+  const updated = restart.controller.prepareOrdinaryProjectSave({
+    ...stale,
+    drafts: { ...stale.drafts, 'wechat-mp': { ...stale.drafts['wechat-mp'], title: edited.title } },
+    status: { ...stale.status, wechatMp: { ...stale.status.wechatMp, firstCreatePendingAt: null } }
+  });
+  assert.equal(seed.store.saveProject(updated).ok, true);
+  const afterEdit = setupReceiptProbe(seed, fake);
+  assert.equal(await afterEdit.controller.saveDraft(edited).then(x => x.errcode), 'local_create_uncertain');
+  assert.equal(createCalls, 1);
+  response = { ...remoteOk, title: '不是上次提交的标题' };
+  assert.equal((await afterEdit.controller.resolveFirstCreate(remoteOk.mediaId)).errcode, 'local_readback_mismatch');
+  assert.ok(afterEdit.current().status.wechatMp.firstCreatePendingAt);
+  response = { ...remoteOk };
+  const adopted = await afterEdit.controller.resolveFirstCreate(remoteOk.mediaId);
+  assert.equal(adopted.mediaId, remoteOk.mediaId);
+  assert.equal(adopted.stage, 'saved_pending_verify');
+  assert.equal(afterEdit.current().status.wechatMp.firstCreatePendingAt, null);
+  assert.equal(afterEdit.current().status.wechatMp.contentHash, null);
+  assert.equal((await afterEdit.controller.getDraft(remoteOk.mediaId)).stage, 'saved_pending_verify');
+  assert.equal((await afterEdit.controller.saveDraft(edited)).stage, 'saved_verified');
+  assert.equal(updateCalls, 1);
+  assert.equal(createCalls, 1);
+});
+
+test('无法记录防重标记不发请求；确定被拒绝可在修复本地条件后正常创建', async (t) => {
+  const seed = seedProjectWithCover(makeTempDir(t, 'gaochuang-wxmp-before-send-'));
+  let calls = 0;
+  let reject = true;
+  let diskError = true;
+  const fake = { saveDraft: async () => {
+    calls++;
+    return reject ? { ok: false, error: { code: 'UNAUTHORIZED', message: 'known rejected request' } } : { ...remoteOk };
+  } };
+  const fixture = setupReceiptProbe(seed, fake, { failWrite: () => diskError && 'read-only' });
+  assert.equal((await fixture.controller.saveDraft(recoveryInput)).errcode, 'local_create_not_journaled');
+  assert.equal(calls, 0);
+  diskError = false;
+  assert.equal((await fixture.controller.saveDraft(recoveryInput)).stage, 'failed');
+  assert.equal(fixture.current().status.wechatMp.firstCreatePendingAt, null);
+  reject = false;
+  assert.equal((await fixture.controller.saveDraft(recoveryInput)).stage, 'saved_verified');
+  assert.equal(calls, 2);
+});
+
+
+test('旧桥接回传已观察到的错图和正文时只保留 ID，重复回读仍不获得已核对', async (t) => {
+  const seed = seedProjectWithCover(makeTempDir(t, 'gaochuang-wxmp-legacy-return-'));
+  const wrong = { ...remoteOk, contentHtml: '<p>观察到的错误正文</p>', thumbMediaId: 'wrong_cover', expectation: undefined };
+  const fixture = setupReceiptProbe(seed, {
+    saveDraft: async () => ({ ...wrong, pendingVerification: false }),
+    getDraft: async () => wrong
+  });
+  const pending = await fixture.controller.saveDraft(recoveryInput);
+  assert.equal(pending.stage, 'saved_pending_verify');
+  assert.equal(pending.mediaId, remoteOk.mediaId);
+  assert.equal(fixture.current().status.wechatMp.contentHash, null);
+  assert.equal(fixture.current().status.wechatMp.coverMediaId, null);
+  for (let i = 0; i < 2; i++) assert.equal((await fixture.controller.getDraft(remoteOk.mediaId)).stage, 'saved_pending_verify');
+});
+
+test('收到桥接独立提交凭据后，可以在修正的同一已保存草稿上通过后续核对', async (t) => {
+  const seed = seedProjectWithCover(makeTempDir(t, 'gaochuang-wxmp-pending-proof-'));
+  let observed = { ...remoteOk, contentHtml: '<p>观察到的错误正文</p>', thumbMediaId: 'wrong_cover', pendingVerification: false };
+  const fixture = setupReceiptProbe(seed, { saveDraft: async () => observed, getDraft: async () => observed });
+  assert.equal((await fixture.controller.saveDraft(recoveryInput)).stage, 'saved_pending_verify');
+  assert.equal((await fixture.controller.getDraft(remoteOk.mediaId)).stage, 'saved_pending_verify');
+  assert.equal(fixture.current().status.wechatMp.contentHash, remoteOk.expectation.contentHash);
+  assert.equal(fixture.current().status.wechatMp.coverMediaId, remoteOk.expectation.thumbMediaId);
+  observed = { ...remoteOk };
+  assert.equal((await fixture.controller.getDraft(remoteOk.mediaId)).stage, 'saved_verified');
 });

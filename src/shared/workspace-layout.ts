@@ -59,6 +59,52 @@ export interface WorkspaceCardLayout {
   userZoom: number;
 }
 
+/** Fit only the current task's cards into the region not covered by the editor dock. */
+export function arrangeWorkflowCards(
+  targets: readonly PlatformId[], existing: readonly WorkspaceCardLayout[],
+  viewportWidth: number, viewportHeight: number, dockWidth: number
+): { cards: WorkspaceCardLayout[]; camera: WorkspaceCameraState } {
+  const board = computeWorkflowBoardBounds(viewportWidth, viewportHeight);
+  const margin = 12;
+  const gap = 8;
+  const lead = Math.min(dockWidth, Math.max(0, viewportWidth - 105)) + margin;
+  const width = Math.max(1, viewportWidth - lead - margin);
+  const top = TITLEBAR_CLIP_Y + margin;
+  const height = Math.max(1, viewportHeight - top - margin);
+  let best = { cols: 1, w: width, h: height, score: 0 };
+  for (let cols = 1; cols <= targets.length; cols++) {
+    const rows = Math.ceil(targets.length / cols);
+    const w = (width - (cols - 1) * gap) / cols;
+    const h = (height - (rows - 1) * gap) / rows;
+    const score = Math.min(w / 430, h / 315);
+    if (score > best.score) best = { cols, w, h, score };
+  }
+  const zoom = Math.max(MIN_CAMERA_ZOOM, Math.min(1, Math.floor(best.score * 1000) / 1000));
+  const camera = clampCameraToBoard({ panX: 0, panY: TITLEBAR_CLIP_Y * (1 - zoom), zoom }, viewportWidth, viewportHeight, board);
+  const unselected = existing.filter(card => !targets.includes(card.platform));
+  const z = existing.reduce((max, card) => Math.max(max, card.zOrder), 20);
+  const cards = targets.map((platform, i): WorkspaceCardLayout => {
+    const row = Math.floor(i / best.cols);
+    const col = i % best.cols;
+    const inRow = Math.min(best.cols, targets.length - row * best.cols);
+    const x = lead + (best.cols - inRow) * (best.w + gap) / 2 + col * (best.w + gap);
+    const y = top + row * (best.h + gap);
+    const width = Math.floor(best.w / zoom);
+    const height = Math.floor(best.h / zoom);
+    return {
+      platform, displayName: PLATFORM_DISPLAY_NAMES[platform],
+      left: (x - camera.panX) / zoom, top: (y - camera.panY) / zoom,
+      width, height, expandedHeight: height, collapsed: false, zOrder: z + i + 1, userZoom: 1
+    };
+  });
+  return { cards: [...unselected, ...cards], camera };
+}
+
+/** Keep desktop web layout breakpoints such as the preview column inside a small work card. */
+export function fitWorkflowWebViewport(width: number, height: number): number {
+  return Math.max(MIN_CAMERA_ZOOM, Math.min(1, Math.floor(Math.min(width / 1360, height / 700) * 100) / 100));
+}
+
 export interface WorldBox {
   left: number;
   top: number;

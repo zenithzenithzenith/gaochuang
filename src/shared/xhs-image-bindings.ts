@@ -16,5 +16,8 @@ export function resolveXhsImageIds(
 }
 
 export function resolveXhsDeliveryDraft(project: ProjectDocument, draft: PlatformDraft): PlatformDraft {
-  return { ...draft, imageIds: resolveXhsImageIds(draft, project.notes, project.material.images) };
+  // Keep explicit IDs even if their asset disappeared so delivery reports missing
+  // selection instead of silently falling back to images already in the editor.
+  const images = resolveXhsImageIds(draft, project.notes, project.material.images);
+  return { ...draft, imageIds: [...new Set([...draft.imageIds, ...images])].slice(0, 9) };
 }

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import type { WebContents } from 'electron';
 import {
   decideFillOnlyClick,
@@ -8,7 +9,7 @@ import {
   type PlatformDraft,
   type PlatformPageStatus
 } from '../../shared/types';
-import { pause } from './cdp';
+import { cdpSetFileInputFiles, pause } from './cdp';
 import { renderMarkdownToRichHtml } from './article-export';
 
 /**
@@ -41,6 +42,7 @@ export interface ZhihuDomSnapshot {
   draftId: string | null;
   draftEditUrl: string | null;
   captchaRequired: boolean;
+  clientUpgradeRequired?: boolean;
   samePageSaveToken: string | null;
 }
 
@@ -213,6 +215,8 @@ export async function snapshotZhihuDom(wc: WebContents): Promise<ZhihuDomSnapsho
         document.querySelector('.Captcha, [class*="Captcha"], #captcha') ||
         /安全验证|请完成验证|人机验证|点击图中/.test(bodyTextAll)
       );
+      const clientUpgradeRequired = location.hostname === 'oia.zhihu.com' ||
+        /升级(?:到|至)?(?:最新版本|最新版|客户端)|当前(?:浏览器|客户端)版本过低|请在知乎[ ]*App[ ]*中打开/.test(bodyTextAll);
       const loginHit =
         /\\/signin(?:[/?#]|$)/i.test(href) ||
         /\\/login(?:[/?#]|$)/i.test(href) ||
@@ -299,7 +303,7 @@ export async function snapshotZhihuDom(wc: WebContents): Promise<ZhihuDomSnapsho
 
       const isDraftbox = (/\\/creator\\/manage\\/creation\\/article/i.test(href) || /\\/drafts(?:[/?#]|$)/i.test(href)) && !editorEl;
       let state = 'unknown';
-      if (loginHit || captchaRequired) state = 'login_required';
+      if (loginHit || captchaRequired || clientUpgradeRequired) state = 'login_required';
       else if (titleEl && editorEl) state = 'editor_ready';
       else if (isDraftbox) state = 'draftbox';
 
@@ -318,6 +322,7 @@ export async function snapshotZhihuDom(wc: WebContents): Promise<ZhihuDomSnapsho
         autosaveText,
         domDraftId,
         captchaRequired,
+        clientUpgradeRequired,
         samePageSaveToken: typeof window.__gaochuangZhihuSaveToken === 'string' ? window.__gaochuangZhihuSaveToken : null
       };
     })()`)) as Omit<ZhihuDomSnapshot, 'draftId' | 'draftEditUrl'> & { domDraftId: string };
@@ -341,6 +346,7 @@ export async function snapshotZhihuDom(wc: WebContents): Promise<ZhihuDomSnapsho
       draftId,
       draftEditUrl,
       captchaRequired: raw.captchaRequired,
+      clientUpgradeRequired: raw.clientUpgradeRequired,
       samePageSaveToken: raw.samePageSaveToken
     };
   } catch {
@@ -372,7 +378,9 @@ export async function inspectZhihuPage(wc: WebContents): Promise<AdapterResult> 
     status: snap.state,
     platform: 'zhihu',
     message:
-      snap.state === 'editor_ready'
+      snap.clientUpgradeRequired && snap.state !== 'editor_ready'
+        ? '知乎停在客户端升级或跳转页，未进入写文章。可在浏览器打开知乎创作中心，或在卡片内完成网页登录。'
+        : snap.state === 'editor_ready'
         ? '知乎专栏「写文章」富文本编辑页已就绪。'
         : snap.captchaRequired
           ? '知乎页面触发安全验证，请由作者本人在网页手动完成验证。'
@@ -382,6 +390,42 @@ export async function inspectZhihuPage(wc: WebContents): Promise<AdapterResult> 
     details: { ...snap },
     manualSteps: snap.state === 'editor_ready' ? undefined : zhihuFallbackSteps()
   };
+}
+
+async function appendBoundZhihuImages(wc: WebContents, paths: string[], beforeCount: number): Promise<boolean> {
+  if (!paths.length || paths.some(file => !fs.existsSync(file))) return false;
+  const marked = await wc.executeJavaScript(`(() => {
+    if (location.origin !== 'https://zhuanlan.zhihu.com' ||
+        !(location.pathname === '/write' || /^\\/p\\/\\d+\\/edit\\/?$/.test(location.pathname))) return false;
+    const matches = [...document.querySelectorAll('input[type=file][accept]')].filter(input =>
+      input.accept.startsWith('image/webp,image/jpg,') && input.accept.includes('image/png') &&
+      input.multiple && !input.disabled);
+    const editor = document.querySelector('.public-DraftEditor-content[contenteditable=true],.PostEditor-content [contenteditable=true],.DraftEditor-editorContainer [contenteditable=true]');
+    if (matches.length !== 1 || !editor?.getClientRects().length) return false;
+    editor.focus();
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    const select = window.getSelection();
+    if (!select) return false;
+    select.removeAllRanges();
+    select.addRange(range);
+    matches[0].setAttribute('data-gaochuang-zhihu-body-image','true');
+    return true;
+  })()`, true).catch(() => false);
+  if (!marked) return false;
+  const attached = await cdpSetFileInputFiles(wc, 'input[data-gaochuang-zhihu-body-image="true"]', paths, false);
+  if (!attached.ok) return false;
+  const until = Date.now() + 22000;
+  let matches = 0;
+  do {
+    await pause(350);
+    const state = await snapshotZhihuDom(wc);
+    if (state.captchaRequired || state.state !== 'editor_ready') return false;
+    matches = state.imageCount === beforeCount + paths.length ? matches + 1 : 0;
+    if (matches === 2) return true;
+  } while (Date.now() < until);
+  return false;
 }
 
 export async function fillZhihuDraft(
@@ -401,6 +445,13 @@ export async function fillZhihuDraft(
   }
 
   const snap = await snapshotZhihuDom(wc);
+  if (snap.clientUpgradeRequired && snap.state !== 'editor_ready') {
+    return {
+      ok: false, status: 'client_upgrade_required', platform: 'zhihu',
+      message: '知乎停在「升级客户端」或 App 跳转页，没有可写入的编辑器。本地稿已保留。',
+      manualSteps: ['在桌面浏览器打开知乎创作中心 → 写文章；若内嵌页仍被限制，可复制正文或导出发布包。']
+    };
+  }
   if (snap.captchaRequired) {
     return {
       ok: false,
@@ -436,13 +487,18 @@ export async function fillZhihuDraft(
   const selectedIds = new Set(draft.imageIds ?? []);
   const boundLocalImages = images.filter((img) => selectedIds.has(img.id));
   const warnings = [...parsed.complexWarnings];
-  if (boundLocalImages.length > 0) {
-    warnings.push(
-      `已绑定 ${boundLocalImages.length} 张本地图片：若知乎富文本未自动转存图片，请点击「导出发布包」在知乎编辑页手动上传插图。`
-    );
+  const existingText = !!(snap.titleValue.trim() || snap.bodyText.trim());
+  const sameText = existingText && evaluateZhihuStructureMatch(title, body, snap).ok;
+  if ((existingText && !sameText) || snap.imageCount > 0) {
+    return { ok:false, status:'existing_content', platform:'zhihu',
+      message:'知乎编辑页已有其他内容或图片，未覆盖。请从空白编辑页写入，或手动合并。' };
+  }
+  if (selectedIds.size !== boundLocalImages.length || boundLocalImages.some(img => !fs.existsSync(img.path))) {
+    return { ok:false, status:'image_file_missing', platform:'zhihu',
+      message:'知乎稿件关联的本地图片已找不到，未写入。请重新关联素材。' };
   }
 
-  const fillOutcome = (await wc.executeJavaScript(`(() => {
+  const fillOutcome = (sameText ? { ok:true, usedFallbackDom:false, parseClicked:false } : await wc.executeJavaScript(`(() => {
     const titleVal = ${JSON.stringify(title)};
     const htmlVal = ${JSON.stringify(parsed.html)};
     const plainVal = ${JSON.stringify(body)};
@@ -533,7 +589,7 @@ export async function fillZhihuDraft(
   }
 
   await pause(300);
-  const after = await snapshotZhihuDom(wc);
+  let after = await snapshotZhihuDom(wc);
   const check = evaluateZhihuStructureMatch(title, body, after);
 
   if (!check.ok) {
@@ -555,6 +611,18 @@ export async function fillZhihuDraft(
       },
       manualSteps: zhihuFallbackSteps(warnings)
     };
+  }
+
+  if (boundLocalImages.length) {
+    const imagesVerified = await appendBoundZhihuImages(wc, boundLocalImages.map(img => img.path), after.imageCount);
+    after = await snapshotZhihuDom(wc);
+    if (!imagesVerified || !evaluateZhihuStructureMatch(title, body, after).ok) {
+      return { ok:false, status:'inline_images_unverified', platform:'zhihu',
+        message:'知乎文字已填入，但未能核对全部配图和正文。请检查右侧编辑页，未重复上传或发布。' };
+    }
+    return { ok:true, status:'filled_verified', platform:'zhihu',
+      message: '知乎标题、正文和 '+boundLocalImages.length+' 张段内图片已回读，未发布。',
+      details: { ...check, imageCount: after.imageCount, warnings } };
   }
 
   return {

@@ -1,10 +1,61 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeComposerDraft, type CreatorComposerDraft, type CreatorSessionCheckpoint } from '../shared/creator-session';
-import { KNOWN_PLATFORM_IDS, type CreatorPlatformResult } from '../shared/creator-contract';
+import { normalizeComposerDraft, type CreatorComposerDraft, type CreatorSessionCheckpoint, type CreatorSharedArticleCheckpoint } from '../shared/creator-session';
+import { KNOWN_PLATFORM_IDS, type CreatorPlatformResult, type PendingDraftCandidate } from '../shared/creator-contract';
+
+import type { PlatformDraft, PlatformId } from '../shared/types';
 
 function boundedStrings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string').slice(0, 100).map((v) => v.slice(0, 500)) : [];
+}
+
+/** Copy only draft data. Never persist API configuration or unrecognized checkpoint fields. */
+function readDraft(value: unknown, platform: PlatformId): PlatformDraft | null {
+  const draft = value as Partial<PlatformDraft> | null;
+  if (!draft || typeof draft.title !== 'string' || typeof draft.body !== 'string') return null;
+  const optional = (v: unknown): string | null => typeof v === 'string' ? v : null;
+  const strings = (v: unknown): string[] => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [];
+  return {
+    platform, title: draft.title, body: draft.body, topics: strings(draft.topics), imageIds: strings(draft.imageIds),
+    updatedAt: optional(draft.updatedAt), modelLabel: optional(draft.modelLabel) ?? '',
+    generatedBy: draft.generatedBy === 'llm' || draft.generatedBy === 'structured-local' ? draft.generatedBy : 'manual',
+    ...(draft.videoAssetId !== undefined ? { videoAssetId: optional(draft.videoAssetId) } : {}),
+    ...(draft.coverAssetId !== undefined ? { coverAssetId: optional(draft.coverAssetId) } : {}),
+    ...(draft.canonicalUrl !== undefined ? { canonicalUrl: optional(draft.canonicalUrl) } : {}),
+    ...(draft.coverImageUrl !== undefined ? { coverImageUrl: optional(draft.coverImageUrl) } : {})
+  };
+}
+
+function readPending(value: unknown): NonNullable<CreatorSessionCheckpoint['pendingCandidates']> {
+  const raw = value as Record<string, Partial<PendingDraftCandidate> | undefined> | null;
+  const candidates: NonNullable<CreatorSessionCheckpoint['pendingCandidates']> = {};
+  for (const id of KNOWN_PLATFORM_IDS) {
+    const candidate = raw?.[id];
+    const draft = readDraft(candidate?.draft, id);
+    if (!draft || !candidate || !candidate.requestId || typeof candidate.requestId !== 'string' ||
+        candidate.platformId !== id || typeof candidate.createdAt !== 'string' ||
+        typeof candidate.instruction !== 'string' || typeof candidate.modelLabel !== 'string' ||
+        (candidate.modeUsed !== 'llm' && candidate.modeUsed !== 'structured-local')) continue;
+    candidates[id] = {
+      draft, platformId: id, requestId: candidate.requestId,
+      platformEpoch: Number.isSafeInteger(candidate.platformEpoch) ? Math.max(0, candidate.platformEpoch!) : 0,
+      createdAt: candidate.createdAt, instruction: candidate.instruction, modelLabel: candidate.modelLabel,
+      modeUsed: candidate.modeUsed,
+      ...(typeof candidate.notice === 'string' ? { notice: candidate.notice } : {})
+    };
+  }
+  return candidates;
+}
+
+function readSharedArticle(value: unknown): CreatorSharedArticleCheckpoint | null {
+  const raw = value as Partial<CreatorSharedArticleCheckpoint> | null;
+  const draft = readDraft(raw?.draft, 'csdn');
+  if (!draft || !raw || typeof raw.content !== 'string' || typeof raw.modelLabel !== 'string' ||
+      (raw.modeUsed !== 'llm' && raw.modeUsed !== 'structured-local')) return null;
+  return {
+    draft, content: raw.content, modeUsed: raw.modeUsed, modelLabel: raw.modelLabel,
+    ...(typeof raw.notice === 'string' ? { notice: raw.notice } : {})
+  };
 }
 
 function readCheckpoint(value: unknown): CreatorSessionCheckpoint | null {
@@ -45,10 +96,15 @@ function readCheckpoint(value: unknown): CreatorSessionCheckpoint | null {
     results[id] = entry;
   }
   const scope = cp?.rewriteScope;
+  const pendingCandidates = readPending(cp?.pendingCandidates);
+  const sharedArticle = snap.workspaceWorkflow ? readSharedArticle(cp?.sharedArticle) : null;
   return {
     snapshot: { requestId: snap.requestId, createdAt: snap.createdAt,
       finishedAt: typeof snap.finishedAt === 'string' ? snap.finishedAt : null,
+      ...(snap.workspaceWorkflow === true ? { workspaceWorkflow: true } : {}),
       instruction: form.instruction, materialIds: form.materialIds, platformIds, results },
+    ...(Object.keys(pendingCandidates).length ? { pendingCandidates } : {}),
+    ...(sharedArticle ? { sharedArticle } : {}),
     ...(scope && KNOWN_PLATFORM_IDS.includes(scope.platform) &&
       (scope.paragraphIndex === null || (Number.isInteger(scope.paragraphIndex) && scope.paragraphIndex >= 0))
       ? { rewriteScope: { platform: scope.platform, paragraphIndex: scope.paragraphIndex } } : {})
@@ -77,24 +133,35 @@ export class CreatorSessionStore {
   get lastRun() { return structuredClone(this.state.lastRun); }
   setOpen(open: boolean) { this.state.open = open; this.flush(); }
   setDraft(draft: CreatorComposerDraft) { this.state.draft = normalizeComposerDraft(draft); this.flush(); }
-  setRun(lastRun: CreatorSessionCheckpoint) { this.state.lastRun = readCheckpoint(lastRun); this.schedule(); }
+  /** Candidate creation/removal is flushed synchronously; false means it is not durable. */
+  setRun(lastRun: CreatorSessionCheckpoint): boolean {
+    const before = this.state.lastRun?.pendingCandidates;
+    this.state.lastRun = readCheckpoint(lastRun);
+    const after = this.state.lastRun?.pendingCandidates;
+    // While there is a candidate, also retry an earlier failed transaction instead of
+    // reporting a candidate as durable merely because unrelated runtime state changed.
+    if (before || after) return this.flush();
+    this.schedule();
+    return true;
+  }
   private serialize() { return JSON.stringify({ version: 1, ...this.state }); }
   private schedule() {
     if (this.timer) return;
     this.timer = setTimeout(() => this.flush(), 160);
     this.timer.unref();
   }
-  flush() {
+  flush(): boolean {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     const next = this.serialize();
-    if (next === this.serialized) return;
+    if (next === this.serialized) return true;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const temp = this.file + '.tmp-' + process.pid;
       fs.writeFileSync(temp, next, { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(temp, this.file);
       this.serialized = next;
-    } catch { /* Keep in-memory controls usable when the drive cannot be written. */ }
+      return true;
+    } catch { return false; /* Keep in-memory controls usable when the drive cannot be written. */ }
   }
 }

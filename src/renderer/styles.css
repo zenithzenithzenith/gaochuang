@@ -707,21 +707,6 @@ body,
   color: var(--text-primary);
 }
 
-.dock-tool-btn.is-ai {
-  background: var(--dock-ai-bg);
-  border-color: var(--dock-ai-border);
-  color: #4f46e5;
-}
-
-[data-theme="dark"] .dock-tool-btn.is-ai {
-  color: #a5b4fc;
-}
-
-.dock-tool-btn.is-ai:hover,
-.dock-tool-btn.is-ai:focus-visible {
-  background: var(--dock-ai-bg-hover);
-}
-
 /* Translucent glass interior inside expanded dockView so the frosted panel stays genuinely translucent */
 html.dock-view-root .dock-panel-header {
   background: var(--dock-glass-header);

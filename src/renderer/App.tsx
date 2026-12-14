@@ -5,7 +5,6 @@ import {
   DOUYIN_UPLOAD_URL,
   JUEJIN_EDITOR_URL,
   KUAISHOU_UPLOAD_URL,
-  PLATFORM_DISPLAY_NAMES,
   TIKTOK_STUDIO_URL,
   WECHAT_CHANNELS_UPLOAD_URL,
   WECHAT_MP_HOME_URL,
@@ -28,6 +27,7 @@ const TITLE_MENUS: Array<{ id: TitleMenuId; label: string }> = [
   { id: 'file', label: '文件' },
   { id: 'edit', label: '编辑' },
   { id: 'view', label: '视图' },
+  { id: 'platform', label: '平台' },
   { id: 'window', label: '窗口' }
 ];
 
@@ -347,18 +347,6 @@ export const App: React.FC = () => {
       }
     });
 
-    const offCreator = window.gaoChuangApi.onCreatorPanelStateChanged((st) => {
-      if (!st.open && st.restoredFocusTarget) {
-        const label =
-          st.restoredFocusTarget === 'dock'
-            ? '左侧悬浮栏'
-            : st.restoredFocusTarget === 'ui'
-              ? '工作区画布'
-              : `${PLATFORM_DISPLAY_NAMES[st.restoredFocusTarget] || st.restoredFocusTarget} 卡片`;
-        showToast(`AI 面板已关闭 · 焦点已恢复至${label}`);
-      }
-    });
-
     const offNoteDrop = window.gaoChuangApi.onNoteDropped((res) => {
       if (res.kind === 'platform-card') {
         showToast(`命中平台卡片 → platformId: "${res.output.platformId}"（未写入官方页）`);
@@ -383,7 +371,6 @@ export const App: React.FC = () => {
       offStatus();
       offZoom();
       offMenu();
-      offCreator();
       offNoteDrop();
       offNoteCancel();
       offProject();

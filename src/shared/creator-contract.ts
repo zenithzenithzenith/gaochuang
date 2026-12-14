@@ -338,6 +338,7 @@ export interface CreatorRunRequest {
   /** 已选目标平台 ID（必须非空，且每一项都在工作区已打开卡片内；折叠或移出视野卡片合法） */
   platformIds: PlatformId[];
   /** 可选：针对单平台段落改写时的附加参数 */
+  workspaceWorkflow?: boolean;
   rewriteScope?: {
     platform: PlatformId;
     paragraphIndex: number | null;
@@ -412,6 +413,7 @@ export interface PendingDraftCandidate {
 
 export interface CreatorRunSnapshot {
   requestId: string;
+  workspaceWorkflow?: boolean;
   instruction: string;
   materialIds: string[];
   platformIds: PlatformId[];
@@ -435,6 +437,7 @@ export interface CreatorRuntimeState {
   draftEditSeqByPlatform: Record<PlatformId, number>;
   readOnlyFutureVersion: boolean;
   migrationWarnings: string[];
+  candidateCheckpointWarning?: string;
 }
 
 /* ============== 4. 项目文档 v2 / v3 与迁移结果 ============== */

@@ -16,7 +16,9 @@ import type {
   NoteDragPointerPayload,
   NoteDragStartPayload,
   NoteDropResult,
-  WorkspaceGeometrySnapshot
+  WorkspaceGeometrySnapshot,
+  WorkflowLayoutRequest,
+  WorkflowWriteUpdate
 } from '../shared/creator-prototype';
 import type {
   AppMenuCommand,
@@ -63,6 +65,7 @@ const api: GaoChuangApi = {
     ipcRenderer.invoke('project:save', { project, revisionReason, revisionPlatform }),
   restoreRevisionForPlatform: (revisionId: string, target: PlatformId | 'both' | 'all') =>
     ipcRenderer.invoke('project:restore-revision', { revisionId, target }),
+  relinkRevisionMedia: (item) => ipcRenderer.invoke('project:relink-revision-media', item),
   upsertNote: (note: MaterialNote) => ipcRenderer.invoke('notes:upsert', { note }),
   setNotePaperTone: (noteId, tone) => ipcRenderer.invoke('notes:set-paper-tone', { noteId, tone }),
   deleteNote: (noteId: string) => ipcRenderer.invoke('notes:delete', { noteId }),
@@ -114,6 +117,7 @@ const api: GaoChuangApi = {
   saveCreatorComposerDraft: (input) => ipcRenderer.send('creator:save-composer-draft', input),
   setCreatorPanelOpen: (open: boolean, source?: string) =>
     ipcRenderer.send('creator:set-open', { open, source }),
+  finishCreatorMotion: (id: number) => ipcRenderer.send('creator:motion-finished', id),
   startNoteDrag: (payload: NoteDragStartPayload) => ipcRenderer.send('note-drag:start', payload),
   updateNoteDrag: (pointer?: NoteDragPointerPayload) => ipcRenderer.send('note-drag:move', pointer),
   endNoteDrag: (pointer?: NoteDragPointerPayload) => ipcRenderer.send('note-drag:end', pointer),
@@ -124,6 +128,7 @@ const api: GaoChuangApi = {
     ipcRenderer.send('cards:set-selection-shield', { active, cursor }),
   navigateCard: (platform: PlatformId, url: string) => ipcRenderer.send('cards:navigate', { platform, url }),
   goBackCard: (platform: PlatformId) => ipcRenderer.send('cards:go-back', platform),
+  undoCardEdit: (platform: PlatformId) => ipcRenderer.invoke('cards:undo-edit', platform),
   reloadCard: (platform: PlatformId) => ipcRenderer.send('cards:reload', platform),
   setCardZoom: (platform: PlatformId, zoomFactor: number, anchor?: { localX: number; localY: number }) =>
     ipcRenderer.invoke('cards:set-zoom', { platform, zoomFactor, anchor }),
@@ -147,11 +152,14 @@ const api: GaoChuangApi = {
   saveYouTubeOAuthConfig: (input: YouTubeOAuthConfigInput) => ipcRenderer.invoke('youtube:save-oauth-config', input),
   startYouTubeOAuth: () => ipcRenderer.invoke('youtube:start-oauth'),
   disconnectYouTube: () => ipcRenderer.invoke('youtube:disconnect'),
-  uploadYouTubePrivate: (confirmed: boolean) => ipcRenderer.invoke('youtube:upload-private', { confirmed }),
+  uploadYouTubePrivate: (confirmed: boolean, draftDeliveryKey?: string) => ipcRenderer.invoke('youtube:upload-private', { confirmed, draftDeliveryKey }),
   retryYouTubeThumbnail: () => ipcRenderer.invoke('youtube:retry-thumbnail'),
   openExternalUrl: (url: string) => ipcRenderer.invoke('util:open-external', url),
 
   getWechatMpAuthStatus: (): Promise<WechatMpAuthStatusView> => ipcRenderer.invoke('wechat-mp:get-auth-status'),
+  probeWechatMpBridge: (): Promise<WechatMpAuthStatusView> => ipcRenderer.invoke('wechat-mp:probe-status'),
+  resolveWechatMpCreate: (mediaId?: string): Promise<WechatMpGetDraftResponse> =>
+    ipcRenderer.invoke('wechat-mp:resolve-create', mediaId),
   saveWechatMpConfig: (input: WechatMpConfigInput): Promise<{ ok: boolean; status: WechatMpAuthStatusView; error?: string }> =>
     ipcRenderer.invoke('wechat-mp:save-config', input),
   disconnectWechatMp: (): Promise<{ ok: boolean; status: WechatMpAuthStatusView }> =>
@@ -185,8 +193,8 @@ const api: GaoChuangApi = {
     ipcRenderer.invoke('tiktok:complete-oauth-paste', pastedRedirectUrl),
   disconnectTikTok: (): Promise<{ ok: boolean; status: TikTokAuthStatusView }> =>
     ipcRenderer.invoke('tiktok:disconnect'),
-  uploadTikTokInbox: (confirmed: boolean): Promise<TikTokUploadResponse> =>
-    ipcRenderer.invoke('tiktok:upload-inbox', { confirmed }),
+  uploadTikTokInbox: (confirmed: boolean, draftDeliveryKey?: string): Promise<TikTokUploadResponse> =>
+    ipcRenderer.invoke('tiktok:upload-inbox', { confirmed, draftDeliveryKey }),
   checkTikTokUploadStatus: (): Promise<TikTokUploadResponse> => ipcRenderer.invoke('tiktok:check-status'),
   openTikTokStudio: (): Promise<boolean> => ipcRenderer.invoke('tiktok:open-studio'),
 
@@ -295,6 +303,19 @@ const api: GaoChuangApi = {
     const handler = (_e: Electron.IpcRendererEvent, state: CreatorRuntimeState) => cb(state);
     ipcRenderer.on('creator:runtime-state', handler);
     return () => ipcRenderer.removeListener('creator:runtime-state', handler);
+  },
+  runCreatorWorkflow: (req: CreatorRunSubmitInput) => ipcRenderer.invoke('workflow:run', req),
+  onWorkflowArrange: (cb: (request: WorkflowLayoutRequest) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, request: WorkflowLayoutRequest) => cb(request);
+    ipcRenderer.on('workflow:arrange', listener);
+    return () => ipcRenderer.removeListener('workflow:arrange', listener);
+  },
+  ackWorkflowLayout: (layoutId: string) => ipcRenderer.send('workflow:layout-ready', layoutId),
+  writeCreatorWorkflow: (requestId: string) => ipcRenderer.invoke('workflow:write', requestId),
+  onWorkflowWriteUpdate: (cb: (update: WorkflowWriteUpdate) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, update: WorkflowWriteUpdate) => cb(update);
+    ipcRenderer.on('workflow:write-update', listener);
+    return () => ipcRenderer.removeListener('workflow:write-update', listener);
   },
   onOpenPlatformReview: (cb: (platformId: PlatformId) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, platformId: PlatformId) => cb(platformId);

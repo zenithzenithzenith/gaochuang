@@ -78,6 +78,7 @@
 .ct-composer-dock.is-open .ct-composer-body {
   flex: 1 1 auto;
   min-height: 0;
+  container: composer / inline-size;
 }
 
 .ct-composer-dock.is-open .ct-composer-scroll {
@@ -279,7 +280,31 @@
   padding: 2px 2px 4px;
 }
 
+.ct-composer-dock.is-open .ct-material-mini:is(.kind-image, .kind-video) {
+  border-radius: var(--media-plate-radius, 14px);
+}
+
+/* Fit the plate to the actual thumbnail, so letterboxing never exposes square corners. */
+.ct-composer-dock.is-open .ct-material-mini:is(.kind-image, .kind-video).has-thumb {
+  align-self: center;
+  width: auto;
+  height: auto;
+  min-width: 48px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+}
+
+.ct-composer-dock.is-open .ct-material-mini:is(.kind-image, .kind-video):not(.is-selected, :hover) {
+  box-shadow: 0 2px 3px rgb(0 0 0 / 14%), 0 5px 10px -4px rgb(0 0 0 / 22%);
+}
+
 .ct-composer-dock.is-open .ct-material-mini-img {
+  width: auto;
+  height: auto;
+  max-width: 106px;
+  max-height: 86px;
+  border-radius: var(--media-plate-radius, 14px);
   object-fit: contain;
 }
 
@@ -468,13 +493,13 @@
   padding: 7px 12px 9px;
 }
 
-@media (max-width: 620px) {
+@container composer (max-width: 620px) {
   .ct-composer-dock.is-open .ct-platform-picker {
     grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 470px) {
+@container composer (max-width: 470px) {
   .ct-composer-dock.is-open .ct-composer-hint { display: none; }
 }
 

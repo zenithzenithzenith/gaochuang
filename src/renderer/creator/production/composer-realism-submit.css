@@ -1,0 +1,212 @@
+/*
+ * From Uiverse.io by Spacious74 - https://uiverse.io/Spacious74/helpless-tiger-55
+ * MIT License, Copyright (c) Spacious74 (VishalS)
+ */
+@property --gc-molten-level {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+.ct-composer-dock.is-open .ct-send-btn.gc-molten-hover {
+  background: var(--panel-neutral-well);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+
+
+html[data-theme] .creator-native-dock .ct-single-editor .gc-neutral-button,
+html[data-theme] .creator-native-dock .ct-single-editor .gc-neutral-button:not(:disabled):hover {
+  background-color: var(--panel-neutral-well);
+  color: var(--text-primary);
+}
+
+/* Text entry uses a quiet focus edge in each theme. */
+@media (forced-colors: none) {
+  html[data-theme] {
+    --gc-field-edge: rgb(80 119 168 / 64%);
+    --gc-field-edge-soft: rgb(139 179 224 / 34%);
+  }
+
+  html[data-theme="dark"] {
+    --gc-field-edge: rgb(190 183 180 / 56%);
+    --gc-field-edge-soft: rgb(190 183 180 / 20%);
+  }
+
+  html[data-theme] .creator-root.creator-native-dock
+    :is(textarea, input:not([type]), input:is([type="text"], [type="search"], [type="url"], [type="email"], [type="password"], [type="number"])):focus {
+    border-color: var(--gc-field-edge);
+    outline: 1px solid var(--gc-field-edge);
+    outline-offset: -1px;
+    box-shadow: inset 0 -4px 8px -7px var(--gc-field-edge-soft);
+  }
+
+  html[data-theme] .creator-root.creator-native-dock
+    :is(.ct-rewrite-input, .ct-rewrite-para, .ct-topic-input):focus {
+    border-radius: 6px;
+  }
+
+  html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-ai-input-row:has(.ct-ai-textarea:focus) {
+    box-shadow:
+      inset 0 0 0 1px var(--gc-field-edge-soft),
+      inset 0 -1px 0 var(--gc-field-edge),
+      inset 0 -5px 10px -8px var(--gc-field-edge-soft);
+  }
+}
+
+@media (hover: hover) and (forced-colors: none) {
+  /* The primary action is the only control with the original molten gradient. */
+  html[data-theme="dark"] .creator-native-view .ct-composer-dock.is-open
+    .ct-send-btn.gc-molten-hover:not(:disabled) {
+    background-color: var(--panel-neutral-well);
+    background-image:
+      radial-gradient(ellipse 80px 56px at 0% 108%,
+        color-mix(in srgb, #ab3d2bad var(--gc-molten-level), transparent),
+        color-mix(in srgb, #73131f60 var(--gc-molten-level), transparent) 52%, transparent),
+      radial-gradient(ellipse 90px 44px at 88% -8%,
+        color-mix(in srgb, #65676352 var(--gc-molten-level), transparent), transparent),
+      linear-gradient(156deg,
+        color-mix(in srgb, #262728 var(--gc-molten-level), transparent),
+        color-mix(in srgb, #101112 var(--gc-molten-level), transparent) 74%);
+    transition: --gc-molten-level 520ms cubic-bezier(.42,.08,.40,1), color 400ms ease, transform 140ms ease;
+  }
+
+  html[data-theme="dark"] .creator-native-view .ct-composer-dock.is-open
+    .ct-send-btn.gc-molten-hover:hover:not(:disabled) {
+    /* Override the legacy accent-hover shorthand: only the tinted layer should change. */
+    --gc-molten-level: 100%;
+    background-color: var(--panel-neutral-well);
+    color: var(--text-primary);
+  }
+
+  /* Broad in-material tint: no streak, rim or separate highlight. */
+  html[data-theme="dark"] :is(.creator-native-view .ct-composer-dock.is-open, .creator-native-dock .ct-single-editor, .dock-pill-nav)
+    .gc-molten-hover:not(.ct-send-btn):not(:disabled) {
+    --gc-clay-peak: 54%;
+    background-image:
+      radial-gradient(ellipse 62% 122% at 14% 128%,
+        color-mix(in srgb, #68403d4d var(--gc-molten-level), transparent),
+        color-mix(in srgb, #5c444039 var(--gc-molten-level), transparent) 34%, transparent),
+      radial-gradient(ellipse 62% 120% at 74% -74%,
+        color-mix(in srgb, #88858b17 var(--gc-molten-level), transparent), transparent);
+    transition: --gc-molten-level 520ms cubic-bezier(.42,.08,.40,1), background-color 520ms cubic-bezier(.42,.08,.40,1), color 400ms ease, transform 140ms ease;
+  }
+
+  html[data-theme="dark"] :is(.creator-native-view .ct-composer-dock.is-open, .creator-native-dock .ct-single-editor, .dock-pill-nav)
+    .gc-molten-hover:not(.ct-send-btn):hover:not(:disabled) {
+    --gc-molten-level: var(--gc-clay-peak);
+    background-color: rgb(52 50 51 / 30%);
+  }
+
+  html[data-theme="dark"] :is(.creator-native-view .ct-composer-dock.is-open, .creator-native-dock .ct-single-editor)
+    .gc-molten-hover.gc-clay-input:hover:not(:disabled) {
+    background-color: rgb(0 0 0 / 45%);
+  }
+
+
+  /* Light uses the title bar's broad blue-to-white falloff, diluted for controls. */
+  html[data-theme="light"] .creator-native-view .ct-composer-dock.is-open
+    .ct-send-btn.gc-molten-hover:not(:disabled) {
+    background-color: var(--panel-neutral-well);
+    background-image:
+      radial-gradient(ellipse 83% 160% at 1% 108%,
+        color-mix(in srgb, #7daee88c var(--gc-molten-level), transparent),
+        color-mix(in srgb, #9ac1ee57 var(--gc-molten-level), transparent) 54%, transparent),
+      radial-gradient(ellipse 76% 168% at 88% -40%,
+        color-mix(in srgb, #ffffffc2 var(--gc-molten-level), transparent),
+        color-mix(in srgb, #e3eefb99 var(--gc-molten-level), transparent) 54%, transparent),
+      linear-gradient(156deg,
+        color-mix(in srgb, #eff5fd86 var(--gc-molten-level), transparent),
+        color-mix(in srgb, #cfe1f454 var(--gc-molten-level), transparent));
+    transition: --gc-molten-level 520ms cubic-bezier(.42,.08,.40,1), transform 140ms ease;
+  }
+
+  html[data-theme="light"] .creator-native-view .ct-composer-dock.is-open
+    .ct-send-btn.gc-molten-hover:hover:not(:disabled) {
+    --gc-molten-level: 100%;
+    background-color: var(--panel-neutral-well);
+    color: var(--text-primary);
+  }
+
+  html[data-theme="light"] :is(.creator-native-view .ct-composer-dock.is-open, .creator-native-dock .ct-single-editor, .dock-pill-nav)
+    .gc-molten-hover:not(.ct-send-btn):not(:disabled),
+  html[data-theme="light"] .creator-native-dock:is([data-section="materials"], [data-section="models"])
+    :is(textarea, input:not([type]), input:is([type="text"], [type="url"], [type="password"], [type="search"], [type="email"], [type="number"])):not(:disabled) {
+    background-image:
+      radial-gradient(ellipse 71% 155% at 9% 133%,
+        color-mix(in srgb, #8fb8e87a var(--gc-molten-level), transparent),
+        color-mix(in srgb, #abcbed48 var(--gc-molten-level), transparent) 54%, transparent),
+      radial-gradient(ellipse 69% 139% at 81% -56%,
+        color-mix(in srgb, #ffffff9c var(--gc-molten-level), transparent), transparent);
+    transition: --gc-molten-level 520ms cubic-bezier(.42,.08,.40,1), background-color 520ms cubic-bezier(.42,.08,.40,1), color 400ms ease, transform 140ms ease;
+  }
+
+  html[data-theme="light"] :is(.creator-native-view .ct-composer-dock.is-open, .creator-native-dock .ct-single-editor, .dock-pill-nav)
+    .gc-molten-hover:not(.ct-send-btn):hover:not(:disabled),
+  html[data-theme="light"] .creator-native-dock:is([data-section="materials"], [data-section="models"])
+    :is(textarea, input:not([type]), input:is([type="text"], [type="url"], [type="password"], [type="search"], [type="email"], [type="number"])):hover:not(:disabled) {
+    --gc-molten-level: 62%;
+  }
+
+  /* Replace the older saturated accent fill; the fluid layer supplies the color. */
+  html[data-theme="light"] .creator-native-dock .ct-single-editor
+    :is(.ct-toolbar-btn, .ct-toolbar-ghost-btn, .ct-quicklink-btn).gc-molten-hover:hover:not(:disabled) {
+    background-color: rgb(144 175 211 / 14%);
+  }
+
+  html[data-theme="light"] .ct-composer-dock.is-open .ct-composer-result-action.gc-molten-text:hover {
+    color: #315579;
+  }
+
+  .ct-composer-dock.is-open .ct-composer-result-action.gc-molten-text {
+    transition: color 400ms cubic-bezier(.42,.08,.40,1);
+  }
+
+  .ct-composer-dock.is-open .ct-composer-result-action.gc-molten-text:hover {
+    background: transparent;
+    color: var(--text-primary);
+  }
+
+  html[data-theme="dark"] .ct-composer-dock.is-open .ct-composer-result-action.gc-molten-text:hover {
+    color: #d3c1bf;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme] :is(.creator-native-view .ct-composer-dock.is-open, .creator-native-dock .ct-single-editor, .dock-pill-nav)
+    .gc-molten-hover:not(:disabled),
+  html[data-theme="light"] .creator-native-dock:is([data-section="materials"], [data-section="models"])
+    :is(textarea, input:not([type]), input:is([type="text"], [type="url"], [type="password"], [type="search"], [type="email"], [type="number"])):not(:disabled),
+  .ct-composer-dock.is-open .ct-composer-result-action.gc-molten-text {
+    transition: none;
+  }
+}
+
+/* Snapshot only the scrolling editor; the logo strip stays live. */
+html.gc-editor-turn { view-transition-name: none; }
+html.gc-editor-turn .dock-panel-body:has(.ct-single-editor) { view-transition-name: editor-page; }
+html.gc-editor-turn::view-transition { pointer-events: none; }
+html.gc-editor-turn::view-transition-group(editor-page) { animation: none; }
+html.gc-editor-turn::view-transition-image-pair(editor-page) { overflow: clip; }
+html.gc-editor-turn::view-transition-old(editor-page) {
+  display: none;
+  animation: none;
+}
+html.gc-editor-turn::view-transition-new(editor-page) {
+  transform-origin: var(--gc-turn-edge, right) 50%;
+  animation: gc-editor-sheet-in 430ms both;
+}
+@keyframes gc-editor-sheet-in {
+  0% {
+    transform: perspective(800px) translateX(calc(var(--gc-turn-dir, 1) * 18%)) rotateY(calc(var(--gc-turn-dir, 1) * 20deg)) scale(.975);
+    opacity: .15;
+    animation-timing-function: cubic-bezier(.20,.78,.28,1);
+  }
+  70% {
+    transform: perspective(800px) translateX(calc(var(--gc-turn-dir, 1) * -1.3%)) rotateY(calc(var(--gc-turn-dir, 1) * -1.8deg)) scale(1);
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  87% { transform: perspective(800px) translateX(calc(var(--gc-turn-dir, 1) * .35%)) rotateY(calc(var(--gc-turn-dir, 1) * .45deg)); }
+  100% { transform: none; opacity: 1; }
+}

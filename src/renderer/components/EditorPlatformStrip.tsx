@@ -2,10 +2,11 @@ import { useEffect, useRef } from 'react';
 import { KNOWN_PLATFORM_IDS, PLATFORM_DISPLAY_NAMES } from '../../shared/creator-contract';
 import type { PlatformId } from '../../shared/types';
 import { PlatformBrandIcon } from './PlatformBrandIcon';
+import { useUtilitySelectionRail } from './utility-motion';
 
 export function EditorPlatformStrip({
   selected, onSelect, pending = {}, platformIds = KNOWN_PLATFORM_IDS,
-  label = '编辑平台', scope = 'editor'
+  label = '编辑平台', scope = 'editor', workflowTargets = []
 }: {
   selected: PlatformId;
   onSelect: (platform: PlatformId) => void;
@@ -13,8 +14,11 @@ export function EditorPlatformStrip({
   platformIds?: readonly PlatformId[];
   label?: string;
   scope?: 'editor' | 'review';
+  workflowTargets?: readonly PlatformId[];
 }) {
-  const rowRef = useRef<HTMLDivElement>(null);
+  const editorRowRef = useRef<HTMLDivElement>(null);
+  const { railRef, indicatorRef } = useUtilitySelectionRail(selected, '[aria-selected="true"]');
+  const rowRef = scope === 'review' ? railRef : editorRowRef;
   const buttons = useRef<Partial<Record<PlatformId, HTMLButtonElement | null>>>({});
 
   useEffect(() => {
@@ -47,6 +51,7 @@ export function EditorPlatformStrip({
       role="tablist"
       aria-label={label}
       ref={rowRef}
+      data-utility-selection={scope === 'review' ? 'platforms' : undefined}
       onKeyDown={(event) => {
         if (platformIds.length === 0) return;
         let nextIndex = platformIds.indexOf(selected);
@@ -63,6 +68,7 @@ export function EditorPlatformStrip({
         buttons.current[next]?.focus({ preventScroll: true });
       }}
     >
+      {scope === 'review' && <span className="utility-selection-indicator" ref={indicatorRef} aria-hidden="true" />}
       {platformIds.map((id) => (
         <button
           key={id}
@@ -76,6 +82,7 @@ export function EditorPlatformStrip({
           aria-label={`${PLATFORM_DISPLAY_NAMES[id]}${pending[id] ? ' · 有待接受候选稿' : ''}`}
           title={PLATFORM_DISPLAY_NAMES[id]}
           className="dock-platform-tab"
+          data-workflow-target={workflowTargets.includes(id) ? "true" : undefined}
           data-platform={id}
           onClick={() => onSelect(id)}
         >

@@ -22,7 +22,9 @@ import type {
   NoteDragPointerPayload,
   NoteDragStartPayload,
   NoteDropResult,
-  WorkspaceGeometrySnapshot
+  WorkspaceGeometrySnapshot,
+  WorkflowLayoutRequest,
+  WorkflowWriteUpdate
 } from './creator-prototype';
 import type {
   ArticleExportBundleResult,
@@ -85,7 +87,7 @@ export type ThemeMode = 'light' | 'dark';
 
 export type DockState = 'hidden' | 'pill' | 'expanded';
 
-export type TitleMenuId = 'file' | 'edit' | 'view' | 'window';
+export type TitleMenuId = 'file' | 'edit' | 'view' | 'platform' | 'window';
 
 export type AppMenuCommand =
   | 'import-note'
@@ -161,6 +163,34 @@ export interface PlatformDraft {
   modelLabel: string;
 }
 
+/** Referenced local media metadata at the time a version was saved; never copies the file bytes. */
+export interface RevisionMediaFingerprint {
+  kind: 'image' | 'video';
+  id: string;
+  sizeBytes: number;
+  sha256: string;
+  mode: 'full' | 'sampled';
+  mtimeMs?: number;
+}
+
+export interface DraftRevisionMedia {
+  images: ImageAsset[];
+  notes: MaterialNote[];
+  fingerprints?: RevisionMediaFingerprint[];
+}
+
+export interface RevisionMediaRecovery {
+  restoredAssetCount: number;
+  restoredNoteCount: number;
+  missing: Array<{
+    kind: 'image' | 'cover' | 'video';
+    id: string;
+    name: string;
+    platformIds: PlatformId[];
+    reason: 'metadata_missing' | 'file_missing' | 'conflicting_source' | 'file_changed';
+  }>;
+}
+
 export interface DraftRevision {
   id: string;
   createdAt: string;
@@ -170,11 +200,16 @@ export interface DraftRevision {
   csdn: PlatformDraft;
   /** v3 扩展：按平台保存全部快照，兼容旧版 xhs / csdn 字段 */
   drafts?: Partial<Record<PlatformId, PlatformDraft>>;
+  media?: DraftRevisionMedia;
 }
 
 export interface DeliveryStageStatus {
   csdnDraftSavedAt?: string;
   csdnSavedContent?: Pick<PlatformDraft, 'title' | 'body' | 'imageIds'>;
+  csdnSavedImageSources?: string[];
+  xhsSavedContent?: Pick<PlatformDraft, 'title' | 'body' | 'imageIds'>;
+  xhsSavedImageSources?: string[];
+  xhsSavedDraftUrl?: string;
   localSavedAt: string | null;
   localFilePath: string;
   xhsFilledAt: string | null;
@@ -295,6 +330,7 @@ export interface PlatformPageStatus {
   zoomFactor: number;
   bannerObserved?: boolean;
   bannerText?: string;
+  loginPhase?: 'scan' | 'phone-confirmation' | 'expired';
   draftSupported?: boolean;
   uploadState?: 'idle' | 'uploading' | 'completed' | 'failed';
 }
@@ -391,8 +427,10 @@ export interface GaoChuangApi {
     ok: boolean;
     project: ProjectDocument;
     backupRevisionId?: string;
+    mediaRecovery?: RevisionMediaRecovery;
     error?: string;
   }>;
+  relinkRevisionMedia: (item: RevisionMediaRecovery['missing'][number]) => Promise<{ ok:boolean; canceled?:boolean; project?:ProjectDocument; error?:string }>;
   upsertNote: (note: MaterialNote) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
   setNotePaperTone: (noteId: string, tone: import('./creator-contract').NotePaperTone) => Promise<{ ok: boolean; error?: string }>;
   deleteNote: (noteId: string) => Promise<{ ok: boolean; project: ProjectDocument; error?: string }>;
@@ -448,6 +486,7 @@ export interface GaoChuangApi {
   getCreatorComposerDraft: () => Promise<import('./creator-session').CreatorComposerDraft>;
   saveCreatorComposerDraft: (input: import('./creator-session').CreatorComposerDraft) => void;
   setCreatorPanelOpen: (open: boolean, source?: string) => void;
+  finishCreatorMotion: (id: number) => void;
   startNoteDrag: (payload: NoteDragStartPayload) => void;
   updateNoteDrag: (pointer?: NoteDragPointerPayload) => void;
   endNoteDrag: (pointer?: NoteDragPointerPayload) => void;
@@ -456,6 +495,7 @@ export interface GaoChuangApi {
   setSelectionShield: (active: boolean, cursor?: string) => void;
   navigateCard: (platform: PlatformId, url: string) => void;
   goBackCard: (platform: PlatformId) => void;
+  undoCardEdit: (platform: PlatformId) => Promise<boolean>;
   reloadCard: (platform: PlatformId) => void;
   setCardZoom: (
     platform: PlatformId,
@@ -480,12 +520,14 @@ export interface GaoChuangApi {
   saveYouTubeOAuthConfig: (input: YouTubeOAuthConfigInput) => Promise<{ ok: boolean; status: YouTubeAuthStatus; error?: string }>;
   startYouTubeOAuth: () => Promise<{ ok: boolean; status: YouTubeAuthStatus; canceled?: boolean; error?: string }>;
   disconnectYouTube: () => Promise<{ ok: boolean; status: YouTubeAuthStatus }>;
-  uploadYouTubePrivate: (confirmed: boolean) => Promise<YouTubeUploadResponse>;
+  uploadYouTubePrivate: (confirmed: boolean, draftDeliveryKey?: string) => Promise<YouTubeUploadResponse>;
   retryYouTubeThumbnail: () => Promise<YouTubeUploadResponse>;
   openExternalUrl: (url: string) => Promise<boolean>;
 
   // WeChat MP (公众号) draft API + safe credential storage (never any plaintext secret / token across IPC)
   getWechatMpAuthStatus: () => Promise<WechatMpAuthStatusView>;
+  probeWechatMpBridge: () => Promise<WechatMpAuthStatusView>;
+  resolveWechatMpCreate: (mediaId?: string) => Promise<WechatMpGetDraftResponse>;
   saveWechatMpConfig: (
     input: WechatMpConfigInput
   ) => Promise<{ ok: boolean; status: WechatMpAuthStatusView; error?: string }>;
@@ -513,7 +555,7 @@ export interface GaoChuangApi {
   startTikTokOAuth: () => Promise<TikTokStartOAuthResponse>;
   completeTikTokOAuthPaste: (pastedRedirectUrl: string) => Promise<{ ok: boolean; status: TikTokAuthStatusView; message: string; error?: string }>;
   disconnectTikTok: () => Promise<{ ok: boolean; status: TikTokAuthStatusView }>;
-  uploadTikTokInbox: (confirmed: boolean) => Promise<TikTokUploadResponse>;
+  uploadTikTokInbox: (confirmed: boolean, draftDeliveryKey?: string) => Promise<TikTokUploadResponse>;
   checkTikTokUploadStatus: () => Promise<TikTokUploadResponse>;
   openTikTokStudio: () => Promise<boolean>;
 
@@ -545,6 +587,11 @@ export interface GaoChuangApi {
   onProjectUpdated: (cb: (project: ProjectDocument) => void) => () => void;
   onCreatorEvent: (cb: (event: CreatorRunEvent) => void) => () => void;
   onCreatorRuntimeStateChanged: (cb: (state: CreatorRuntimeState) => void) => () => void;
+  runCreatorWorkflow: (req: CreatorRunSubmitInput) => Promise<CreatorRunSubmitResponse>;
+  onWorkflowArrange: (cb: (request: WorkflowLayoutRequest) => void) => () => void;
+  ackWorkflowLayout: (layoutId: string) => void;
+  writeCreatorWorkflow: (requestId: string) => Promise<{ ok: boolean; message: string }>;
+  onWorkflowWriteUpdate: (cb: (update: WorkflowWriteUpdate) => void) => () => void;
   onOpenPlatformReview: (cb: (platformId: PlatformId) => void) => () => void;
   onYouTubeAuthChanged: (cb: (status: YouTubeAuthStatus) => void) => () => void;
   onWechatMpAuthChanged: (cb: (status: WechatMpAuthStatusView) => void) => () => void;

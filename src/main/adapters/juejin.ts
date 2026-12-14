@@ -1,9 +1,11 @@
+import fs from 'node:fs';
 import type { WebContents } from 'electron';
 import {
   decideFillOnlyClick,
   JUEJIN_DRAFTBOX_URL,
   JUEJIN_EDITOR_URL,
   type AdapterResult,
+  type ImageAsset,
   type PlatformDraft,
   type PlatformPageStatus
 } from '../../shared/types';
@@ -280,7 +282,48 @@ export async function inspectJuejinPage(wc: WebContents): Promise<AdapterResult>
   };
 }
 
-export async function fillJuejinDraft(wc: WebContents, draft: PlatformDraft): Promise<AdapterResult> {
+async function pasteJuejinImages(wc: WebContents, paths: string[], title: string, body: string) {
+  let current = (await snapshotJuejinDom(wc)).markdownText.replace(/\r\n?/g,'\n').trim();
+  const original = current;
+  for (const path of paths) {
+    const ext = path.split('.').at(-1)?.toLowerCase();
+    const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    const data = fs.readFileSync(path).toString('base64');
+    const handled = await wc.executeJavaScript(`((contents,mime)=>{
+      if(location.origin!=='https://juejin.cn' || !location.pathname.startsWith('/editor/drafts/')) return false;
+      const cm = document.querySelector('.CodeMirror');
+      const instance = cm?.CodeMirror;
+      const target = cm?.querySelector('textarea');
+      if (!target || !instance?.setCursor) return false;
+      instance.focus();
+      const line = instance.lastLine();
+      instance.setCursor(line, instance.getLine(line).length);
+      const bytes=Uint8Array.from(atob(contents),c=>c.charCodeAt(0));
+      const dt=new DataTransfer();
+      dt.items.add(new File([bytes],'稿窗配图.'+mime.split('/')[1],{type:mime}));
+      return !target.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}));
+    })(...__GC_ARGS__)`.replace('__GC_ARGS__', () => JSON.stringify([data,mime])), true).catch(()=>false);
+    if (handled !== true) return false;
+    const until = Date.now()+17000;
+    let got = false;
+    do {
+      await pause(350);
+      const sn = await snapshotJuejinDom(wc);
+      if (sn.state !== 'editor_ready' || sn.captchaRequired || normalizeText(sn.titleValue)!==normalizeText(title)) return false;
+      const next = sn.markdownText.replace(/\r\n?/g,'\n').trim();
+      const suffix = next.startsWith(current) ? next.slice(current.length).trim() : '';
+      if (/^!\[[^\]\n]*\]\(https:\/\/[^\s)]+\)$/.test(suffix)) {
+        current = next;
+        got = true;
+        break;
+      }
+    } while (Date.now()<until);
+    if (!got) return false;
+  }
+  return normalizeMarkdownForCompare(original) === normalizeMarkdownForCompare(body);
+}
+
+export async function fillJuejinDraft(wc: WebContents, draft: PlatformDraft, images: ImageAsset[] = []): Promise<AdapterResult> {
   const title = (draft.title || '').replace(/[\r\n]+/g, ' ').trim();
   const body = String(draft.body || '').replace(/\r\n?/g, '\n').trim();
   if (!title || !body) {
@@ -324,7 +367,18 @@ export async function fillJuejinDraft(wc: WebContents, draft: PlatformDraft): Pr
     };
   }
 
-  const fillRes = (await wc.executeJavaScript(`(() => {
+  const paths = [...new Set(draft.imageIds ?? [])].map(id => images.find(img => img.id === id)?.path ?? '');
+  if (paths.some(file => !/\.(png|jpe?g|webp)$/i.test(file) || !fs.existsSync(file)) ||
+      paths.reduce((total,file)=>total+fs.statSync(file).size,0)>16*1024*1024) {
+    return {ok:false,platform:'juejin',status:'image_unavailable',message:'掘金配图文件缺失、格式不受支持或合计大于 16 MB，未写入。'};
+  }
+  const existing = Boolean(snap.titleValue.trim() || snap.markdownText.trim());
+  const same = existing && normalizeText(snap.titleValue)===normalizeText(title) &&
+    normalizeMarkdownForCompare(snap.markdownText)===normalizeMarkdownForCompare(body);
+  if (existing && !same) return {ok:false,platform:'juejin',status:'existing_content',
+    message:'掘金编辑页已有内容，未覆盖。请打开空白文章或手动合并。'};
+
+  const fillRes = (same ? {ok:true,filledVia:snap.editorKind} : await wc.executeJavaScript(`(() => {
     const titleVal = ${JSON.stringify(title)};
     const bodyVal = ${JSON.stringify(body)};
     const titleEl = document.querySelector('.title-input input, input.title-input, input[placeholder*="输入文章标题"], input[placeholder*="标题"]');
@@ -406,6 +460,15 @@ export async function fillJuejinDraft(wc: WebContents, draft: PlatformDraft): Pr
       },
       manualSteps: juejinFallbackSteps()
     };
+  }
+
+  if (paths.length) {
+    if (!await pasteJuejinImages(wc,paths,title,body).catch(()=>false)) return {
+      ok:false,platform:'juejin',status:'inline_images_unverified',
+      message:'掘金文字已写入，但未能核对全部图片链接；请查看编辑器，未发布。'
+    };
+    return {ok:true,platform:'juejin',status:'filled_verified',
+      message:'已回读掘金标题、正文和 '+paths.length+' 张正文图片链接，未发布。'};
   }
 
   return {

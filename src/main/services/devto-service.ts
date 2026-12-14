@@ -4,6 +4,13 @@ import path from 'node:path';
 import type { SecretCipher } from './model-store';
 import type { FetchLike } from './http';
 import type { ImageAsset, PlatformDraft } from '../../shared/types';
+import type { PublishBundleMissingAsset } from '../../shared/video-adapters';
+import {
+  createPublishBundleDirectory,
+  createBundleNameAllocator,
+  copyPublishBundleAsset,
+  describeMissingPublishAssets
+} from '../adapters/publish-bundle-files';
 import {
   DEVTO_DEFAULT_API_BASE,
   normalizeDevtoTags,
@@ -53,11 +60,14 @@ export interface ForemUnpublishedArticle {
   body_markdown: string;
   published: boolean;
   url: string | null;
-  canonical_url: string | null;
-  cover_image: string | null;
-  tag_list: string[];
+  canonical_url?: string | null;
+  cover_image?: string | null;
+  tag_list?: string[];
   username: string | null;
 }
+
+type ExpectedDraft = Pick<DevtoSaveDraftRequest, 'title' | 'bodyMarkdown'> &
+  Partial<Pick<DevtoSaveDraftRequest, 'tags' | 'canonicalUrl' | 'coverImageUrl'>>;
 
 export interface DevtoServiceOptions {
   storageDir: string;
@@ -74,9 +84,7 @@ export interface DevtoService {
   saveUnpublishedDraft(req: DevtoSaveDraftRequest): Promise<DevtoSaveDraftResponse>;
   verifyUnpublishedDraft(req: {
     articleId: number;
-    title: string;
-    bodyMarkdown: string;
-  }): Promise<DevtoSaveDraftResponse>;
+  } & ExpectedDraft): Promise<DevtoSaveDraftResponse>;
 }
 
 function maskApiKey(key: string): string {
@@ -104,14 +112,12 @@ export function resolveDevtoBaseUrl(raw?: string): { ok: true; baseUrl: string }
 }
 
 function normalizeMarkdownForCompare(text: string): string {
-  return String(text || '')
-    .replace(/\r\n/g, '\n')
-    .replace(/[ \t]+$/gm, '')
-    .trim();
+  // Whitespace is meaningful in Markdown (hard breaks, indentation and code).
+  return String(text ?? '').replace(/\r\n?/g, '\n');
 }
 
 function normalizeTitleForCompare(text: string): string {
-  return String(text || '').replace(/\s+/g, ' ').trim();
+  return String(text ?? '').trim();
 }
 
 export function hashDevtoContent(title: string, bodyMarkdown: string): string {
@@ -136,7 +142,7 @@ function parseArticleRecord(raw: unknown): ForemUnpublishedArticle | null {
           .filter(Boolean)
       : Array.isArray(rec.tags)
         ? rec.tags.filter((t): t is string => typeof t === 'string')
-        : [];
+        : undefined;
   const userObj = rec.user && typeof rec.user === 'object' ? (rec.user as Record<string, unknown>) : null;
   const published = rec.published === true || (typeof rec.published_at === 'string' && rec.published_at.trim().length > 0);
   return {
@@ -145,11 +151,15 @@ function parseArticleRecord(raw: unknown): ForemUnpublishedArticle | null {
     body_markdown: typeof rec.body_markdown === 'string' ? rec.body_markdown : '',
     published,
     url: typeof rec.url === 'string' && rec.url.trim() ? rec.url.trim() : null,
-    canonical_url: typeof rec.canonical_url === 'string' && rec.canonical_url.trim() ? rec.canonical_url.trim() : null,
-    cover_image: typeof rec.cover_image === 'string' && rec.cover_image.trim() ? rec.cover_image.trim() : null,
+    canonical_url: readNullableText(rec.canonical_url),
+    cover_image: readNullableText(rec.cover_image === undefined ? rec.main_image : rec.cover_image),
     tag_list: tagList,
     username: typeof userObj?.username === 'string' ? userObj.username : null
   };
+}
+
+function readNullableText(raw: unknown): string | null | undefined {
+  return raw === null ? null : typeof raw === 'string' ? raw.trim() || null : undefined;
 }
 
 function safeReadJson<T>(filePath: string): T | null {
@@ -166,20 +176,6 @@ function atomicWriteJson(filePath: string, data: unknown): void {
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tmp, filePath);
-}
-
-function sanitizeFileSegment(raw: string, fallback: string): string {
-  const cleaned = (raw || '')
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .replace(/\s+/g, '-')
-    .trim()
-    .slice(0, 48);
-  return cleaned || fallback;
-}
-
-function makeFolderTimestamp(date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 }
 
 export function createDevtoService(options: DevtoServiceOptions): DevtoService {
@@ -352,10 +348,32 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
     return actualBody === expectedBody;
   }
 
+  function compareMetadata(art: ForemUnpublishedArticle, expected: ExpectedDraft) {
+    const matched: string[] = [];
+    const different: string[] = [];
+    const unavailable: string[] = [];
+    const compare = (label: string, want: string, got: string | undefined) => {
+      if (got === undefined) unavailable.push(label);
+      else if (want === got) matched.push(label);
+      else different.push(label);
+    };
+    const tagsKey = (tags: readonly string[]) => normalizeDevtoTags(tags).sort().join(',');
+    if (expected.tags !== undefined) {
+      compare('标签', tagsKey(expected.tags), art.tag_list === undefined ? undefined : tagsKey(art.tag_list));
+    }
+    const compareUrl = (label: string, want: string | null | undefined, got: string | null | undefined) => {
+      if (!want?.trim()) return; // Not sent by save; do not imply removal/verification.
+      const normalized = (value: string) => validatePublicHttpsUrl(value).normalized ?? value.trim();
+      compare(label, normalized(want), got === undefined ? undefined : got === null ? '' : normalized(got));
+    };
+    compareUrl('原文链接', expected.canonicalUrl, art.canonical_url);
+    compareUrl('封面链接', expected.coverImageUrl, art.cover_image);
+    return { matched, different, unavailable };
+  }
+
   async function verifyInUnpublishedList(
     articleId: number,
-    title: string,
-    bodyMarkdown: string,
+    expected: ExpectedDraft,
     fallbackUrl: string | null = null,
     recoveredExisting = false
   ): Promise<DevtoSaveDraftResponse> {
@@ -390,7 +408,12 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
           errorCode: 'UNEXPECTED_PUBLISHED_STATE'
         };
       }
-      if (!articleMatchesText(matched, title, bodyMarkdown)) {
+      const metadata = compareMetadata(matched, expected);
+      const mismatchFields = [
+        ...(!articleMatchesText(matched, expected.title, expected.bodyMarkdown) ? ['标题或 Markdown 正文'] : []),
+        ...metadata.different
+      ];
+      if (mismatchFields.length > 0) {
         return {
           ok: true,
           stage: 'saved_pending_verify',
@@ -400,7 +423,7 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
           verified: false,
           pendingVerification: true,
           recoveredExisting,
-          message: `已保留 DEV 草稿 ID #${articleId}，但未发布列表回读的标题或 Markdown 正文与本地提交不一致，标记为待核对。`,
+          message: `已保留 DEV 草稿 ID #${articleId}，但未发布列表回读的${mismatchFields.join('、')}与本地提交不一致，标记为待核对。`,
           errorCode: 'READBACK_MISMATCH'
         };
       }
@@ -413,6 +436,10 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
           updatedAt: new Date().toISOString()
         });
       }
+      const compared = ['同一 ID、未发布状态、标题和 Markdown 正文', ...metadata.matched].join('、');
+      const unverified = metadata.unavailable.length > 0
+        ? ` 未发布列表未提供${metadata.unavailable.join('、')}，这些字段未核对。`
+        : '';
       return {
         ok: true,
         stage: 'saved_verified',
@@ -423,8 +450,8 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
         pendingVerification: false,
         recoveredExisting,
         message: recoveredExisting
-          ? `已在当前账号未发布列表中找回并核对同一条 DEV 草稿（ID #${matched.id}，published: false），避免了重复建稿。`
-          : `DEV 未发布草稿读回核对通过（ID #${matched.id}，published: false）。最终发布请由作者本人在 DEV 控制台确认。`
+          ? `已找回 DEV 草稿 #${matched.id}，未重复建稿；核对通过：${compared}。${unverified}`
+          : `DEV 草稿 #${matched.id} 核对通过：${compared}。${unverified} 最终发布请由作者本人在 DEV 控制台确认。`
       };
     } catch (err) {
       return {
@@ -511,7 +538,7 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
           errorCode: 'MISSING_ARTICLE_ID'
         };
       }
-      return verifyInUnpublishedList(req.articleId, req.title, req.bodyMarkdown);
+      return verifyInUnpublishedList(req.articleId, req);
     },
 
     async saveUnpublishedDraft(req: DevtoSaveDraftRequest): Promise<DevtoSaveDraftResponse> {
@@ -530,8 +557,8 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
       }
 
       const title = (req.title ?? '').trim();
-      const bodyMarkdown = String(req.bodyMarkdown ?? '').trim();
-      if (!title || !bodyMarkdown) {
+      const bodyMarkdown = String(req.bodyMarkdown ?? '');
+      if (!title || !bodyMarkdown.trim()) {
         return {
           ok: false,
           stage: 'failed',
@@ -574,12 +601,16 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
         };
       }
 
+      const expected: ExpectedDraft = {
+        title, bodyMarkdown, tags: normalizeDevtoTags(req.tags),
+        canonicalUrl: canonicalCheck.normalized, coverImageUrl: coverCheck.normalized
+      };
       // 强制 published: false，绝不对外发布！
       const articlePayload: Record<string, unknown> = {
         title,
         body_markdown: bodyMarkdown,
         published: false,
-        tags: normalizeDevtoTags(req.tags),
+        tags: expected.tags,
         ...(canonicalCheck.normalized ? { canonical_url: canonicalCheck.normalized } : {}),
         ...(coverCheck.normalized ? { main_image: coverCheck.normalized } : {})
       };
@@ -643,8 +674,7 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
           const parsedUpdated = parseArticleRecord(updateRes.data);
           return verifyInUnpublishedList(
             targetId,
-            title,
-            bodyMarkdown,
+            expected,
             parsedUpdated?.url || existing.url,
             false
           );
@@ -670,7 +700,7 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
           }
           const existingDraft = preList.find((art) => articleMatchesText(art, title, bodyMarkdown));
           if (existingDraft) {
-            return verifyInUnpublishedList(existingDraft.id, title, bodyMarkdown, existingDraft.url, true);
+            return verifyInUnpublishedList(existingDraft.id, expected, existingDraft.url, true);
           }
         }
 
@@ -685,7 +715,7 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
               const unpublished = await listUnpublishedArticles();
               const recovered = unpublished.find((art) => articleMatchesText(art, title, bodyMarkdown));
               if (recovered) {
-                return verifyInUnpublishedList(recovered.id, title, bodyMarkdown, recovered.url, true);
+                return verifyInUnpublishedList(recovered.id, expected, recovered.url, true);
               }
             } catch {
               // 列表查询也失败，保持不确定告警，禁止自动重发 POST
@@ -730,7 +760,7 @@ export function createDevtoService(options: DevtoServiceOptions): DevtoService {
           };
         }
 
-        return verifyInUnpublishedList(created.id, title, bodyMarkdown, created.url, false);
+        return verifyInUnpublishedList(created.id, expected, created.url, false);
       } finally {
         saveInFlight = false;
       }
@@ -748,9 +778,7 @@ export async function exportDevtoPublishBundle(
   exportsRootDir: string
 ): Promise<DevtoExportBundleResult> {
   try {
-    const titlePart = sanitizeFileSegment(draft.title || 'devto-article', 'devto-article');
-    const bundleDir = path.join(path.resolve(exportsRootDir), `devto-${makeFolderTimestamp()}-${titlePart}`);
-    await fs.promises.mkdir(bundleDir, { recursive: true });
+    const bundleDir = await createPublishBundleDirectory(exportsRootDir, 'devto', draft.title);
 
     const tags = normalizeDevtoTags(draft.topics);
     const canonical = validatePublicHttpsUrl(draft.canonicalUrl).normalized;
@@ -771,26 +799,42 @@ export async function exportDevtoPublishBundle(
     const markdownFilePath = path.join(bundleDir, 'article.md');
     await fs.promises.writeFile(markdownFilePath, frontMatter, 'utf8');
 
-    const selectedIds = new Set(draft.imageIds ?? []);
-    const boundImages = images.filter((img) => selectedIds.has(img.id) && img.path && fs.existsSync(img.path));
-    const exportedImages: string[] = [];
-    if (boundImages.length > 0) {
-      const imagesDir = path.join(bundleDir, 'images');
-      await fs.promises.mkdir(imagesDir, { recursive: true });
-      for (let i = 0; i < boundImages.length; i += 1) {
-        const img = boundImages[i];
-        const ext = path.extname(img.path) || '.png';
-        const base = sanitizeFileSegment(path.basename(img.name || img.path, ext), `image-${i + 1}`);
-        const fileName = `${base}${ext}`;
-        const dest = path.join(imagesDir, fileName);
-        await fs.promises.copyFile(img.path, dest);
-        exportedImages.push(`images/${fileName}`);
-      }
+    const missingAssets: PublishBundleMissingAsset[] = [];
+    const imageFiles: Array<{ id: string; file: string }> = [];
+    const imagesDir = path.join(bundleDir, 'images');
+    const allocateName = createBundleNameAllocator();
+    const byId = new Map(images.map((image) => [image.id, image]));
+    for (const id of new Set(draft.imageIds ?? [])) {
+      const image = byId.get(id);
+      const copied = await copyPublishBundleAsset({
+        kind: 'image', id, name: image?.name, source: image?.path
+      }, imagesDir, allocateName);
+      if ('reason' in copied) missingAssets.push(copied);
+      else imageFiles.push({ id, file: 'images/' + copied.name });
+    }
+    const exportedImages = imageFiles.map((image) => image.file);
+
+    // Keep the authored article intact; local links are useful in an offline companion page.
+    const imagesMarkdownFilePath = exportedImages.length ? path.join(bundleDir, 'images.md') : undefined;
+    if (imagesMarkdownFilePath) {
+      const localLinks = exportedImages.map((file, index) => {
+        const link = file.split('/').map((part) =>
+          encodeURIComponent(part).replace(/[!'()*]/g, (char) => '%' + char.charCodeAt(0).toString(16).toUpperCase())
+        ).join('/');
+        return `![图片 ${index + 1}](${link})`;
+      });
+      await fs.promises.writeFile(imagesMarkdownFilePath, ['# 本地图片', '',
+        '这些相对路径仅在本发布包中有效。发布到 DEV 前，请在官方编辑器上传，或换成公开 HTTPS 链接。',
+        '', ...localLinks.flatMap(link => [link, ''])].join('\n'), 'utf8');
     }
 
+    const status = missingAssets.length ? 'partial' : 'complete';
+    const missingSummary = missingAssets.length ? describeMissingPublishAssets(missingAssets) : '';
     const manifestFilePath = path.join(bundleDir, 'manifest.json');
     const manifest = {
       platform: 'devto',
+      status,
+      missingAssets,
       platformDisplayName: 'DEV Community',
       exportedAt: new Date().toISOString(),
       publishMode: 'unpublished_draft_only',
@@ -800,25 +844,34 @@ export async function exportDevtoPublishBundle(
       canonicalUrl: canonical,
       coverImageUrl: coverImage,
       markdownFile: 'article.md',
+      imagesMarkdownFile: imagesMarkdownFilePath ? 'images.md' : null,
       localImages: exportedImages,
+      imageFiles,
       note: 'Forem API does not upload local binary images directly; host local images on a public HTTPS URL or upload them in the DEV editor.'
     };
     await fs.promises.writeFile(manifestFilePath, JSON.stringify(manifest, null, 2), 'utf8');
 
     return {
-      ok: true,
+      ok: status === 'complete',
       platform: 'devto',
+      status,
+      missingAssets,
       bundleDir,
       markdownFilePath,
+      ...(imagesMarkdownFilePath ? { imagesMarkdownFilePath } : {}),
       manifestFilePath,
       exportedImages,
-      message: `已导出 DEV 发布包至 ${bundleDir}（含 article.md${exportedImages.length > 0 ? `、${exportedImages.length} 张本地图片` : ''}与 manifest.json）。`
+      ...(missingSummary ? { error: missingSummary } : {}),
+      message: missingSummary
+        ? `DEV 发布包不完整：${missingSummary}。已保留文章和可用素材：${bundleDir}。`
+        : `已导出 DEV 发布包至 ${bundleDir}（含 article.md${exportedImages.length > 0 ? `、${exportedImages.length} 张本地图片和图片索引` : ''}与 manifest.json）。`
     };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       platform: 'devto',
+      status: 'failed',
       message: `导出 DEV 发布包失败：${reason}`,
       error: reason
     };

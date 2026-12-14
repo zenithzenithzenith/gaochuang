@@ -29,7 +29,9 @@ export interface WechatMpConfigInput {
  */
 export interface WechatMpAuthStatusView {
   configured: boolean;
+  /** Only an authenticated bridge health response; not proof of公众号 permissions. */
   authorized: boolean;
+  connection: 'unconfigured' | 'unchecked' | 'authenticated' | 'invalid_token' | 'unreachable' | 'unsupported';
   hasBaseUrl: boolean;
   hasAccessToken: boolean;
   baseUrl?: string;
@@ -58,6 +60,8 @@ export interface WechatMpDeliveryStatus {
   lastSavedAt: string | null;
   lastVerifiedAt: string | null;
   lastExportDir: string | null;
+  /** Persisted before draft/add. Remains set when the result could be unknown. */
+  firstCreatePendingAt: string | null;
   lastError: string | null;
   lastSummary: string;
   /** 已知草稿 ID 但回读未通过/超时，界面必须显示「待核对」。 */
@@ -89,7 +93,9 @@ export type WechatMpLocalErrcode =
   | 'local_invalid_cover'
   | 'local_readback_mismatch'
   | 'local_missing_asset'
-  | 'local_save_in_flight';
+  | 'local_save_in_flight'
+  | 'local_create_uncertain'
+  | 'local_create_not_journaled';
 
 export type WechatMpBridgeErrcode =
   | 'WECHAT_PERMISSION_DENIED'
@@ -137,6 +143,7 @@ export function createDefaultWechatMpStatus(): WechatMpDeliveryStatus {
     lastSavedAt: null,
     lastVerifiedAt: null,
     lastExportDir: null,
+    firstCreatePendingAt: null,
     lastError: null,
     lastSummary: '',
     pendingVerification: false,

@@ -1,3 +1,6 @@
+import { flushSync } from 'react-dom';
+import { nativeVideoDeliveryKey, nativeVideoReceiptMatches } from '../shared/native-video-delivery';
+import { workflowWriteDraftKey, type WorkflowWriteUpdate } from '../shared/creator-prototype';
 import { isBundledDemoRelease } from '../shared/fact-check';
 import type { DeliveryStep, EditorDeliveryFeedback } from '../shared/editor-delivery';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -40,6 +43,7 @@ import {
   type PlatformId,
   type PlatformPageStatus,
   type ProjectDocument,
+  type RevisionMediaRecovery,
   type VideoPlatformId,
   type WebArticlePlatformId,
   type WebVideoPlatformStatus,
@@ -55,6 +59,22 @@ import type { ModelSettingsAction } from '../shared/types';
 const SECTION_TOOL: Record<WorkbenchSectionId, ToolId> = {
   editor: 'note', materials: 'images', review: 'facts', models: 'settings', ai: 'ai'
 };
+
+function bounceUtilityControl(control: Element | null, compact = true) {
+  if (!control || control.matches(':disabled, [aria-disabled="true"]') ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  // Replay keyboard and pointer activation alike, without holding up the action.
+  for (const playing of control.getAnimations()) {
+    if (playing.id === 'utility-activation') playing.cancel();
+  }
+  const spring = control.animate([
+    { transform: `scale(${compact ? 0.93 : 0.987})`, offset: 0, easing: 'cubic-bezier(.18,.77,.25,1)' },
+    { transform: `scale(${compact ? 1.045 : 1.012})`, offset: .54, easing: 'ease-out' },
+    { transform: 'scale(.994)', offset: .79, easing: 'ease-out' },
+    { transform: 'scale(1)', offset: 1 }
+  ], { duration: 325 });
+  spring.id = 'utility-activation';
+}
 
 function formatNowShort(): string {
   const d = new Date();
@@ -86,8 +106,12 @@ export const DockApp: React.FC = () => {
   const [dockState, setDockState] = useState<DockState>('hidden');
   const [activeTool, setActiveTool] = useState<ToolId>('note');
   const [activePlatform, setActivePlatform] = useState<PlatformId>('xhs');
+  const [workflowWriting, setWorkflowWriting] = useState(false);
+  const workflowWriteLock = useRef(false);
+  const [workflowWrites, setWorkflowWrites] = useState<Partial<Record<PlatformId, WorkflowWriteUpdate>>>({});
   const [materialTarget, setMaterialTarget] = useState<PlatformId | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [restoreMissing, setRestoreMissing] = useState<RevisionMediaRecovery['missing']>([]);
   const [deliveryFeedback, setDeliveryFeedback] = useState<Partial<Record<PlatformId, EditorDeliveryFeedback>>>({});
   const setDelivery = (platform: PlatformId, step: DeliveryStep, tone: EditorDeliveryFeedback['tone'],
     message: string, manualSteps?: string[]) => {
@@ -279,6 +303,12 @@ export const DockApp: React.FC = () => {
       setCreatorRuntime(state);
     });
 
+    const offWrite = window.gaoChuangApi.onWorkflowWriteUpdate((update) => {
+      if (update.requestId) setWorkflowWrites((prior) => ({ ...prior, [update.platformId]: update }));
+      if (update.state !== 'queued') setDelivery(update.platformId, 'fill',
+        update.state === 'written' ? 'success' : update.state === 'writing' ? 'pending' : 'warning', update.message);
+    });
+
     const offCreatorEvent = window.gaoChuangApi.onCreatorEvent((event: CreatorRunEvent) => {
       if (event.type === 'run-started') {
         const firstPlatform = event.snapshot.platformIds[0];
@@ -348,7 +378,7 @@ export const DockApp: React.FC = () => {
         } else if (succeeded.length > 0) {
           setLastFeedback({
             ok: true,
-            message: `已完成所选平台生成（${succeeded.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')}），请在此审阅/修改后手动点击「① 填入编辑页」。`
+            message: `已完成所选平台生成（${succeeded.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')}），请在此审阅或修改后，再确认写入编辑页。`
           });
         } else if (failed.length > 0) {
           const firstError = event.snapshot.results[failed[0]]?.error?.message;
@@ -458,6 +488,7 @@ export const DockApp: React.FC = () => {
           });
         } else if (lower === 's') {
           e.preventDefault();
+          if (e.repeat || e.isComposing) return;
           if (projectRef.current) {
             void persistProject(projectRef.current, '快捷键保存本地版本');
           }
@@ -471,6 +502,7 @@ export const DockApp: React.FC = () => {
       offProject();
       offRuntime();
       offCreatorEvent();
+      offWrite();
       offOpenReview();
       offStatus();
       offYtAuth();
@@ -625,18 +657,36 @@ export const DockApp: React.FC = () => {
     if (res.ok) {
       setProject(res.project);
       const label = target === 'all' ? '全平台' : target === 'both' ? '双平台' : PLATFORM_DISPLAY_NAMES[target];
+      setRestoreMissing(res.mediaRecovery?.missing ?? []);
       setLastFeedback({
-        ok: true,
-        message: `已自动备份恢复前当前稿，并完成 ${label} 版本恢复。`
+        ok: !res.mediaRecovery?.missing.length,
+        message: res.mediaRecovery?.missing.length
+          ? '版本文字已恢复，恢复前已备份。还有 '+res.mediaRecovery.missing.length+' 项素材需要重新关联。'
+          : '已自动备份恢复前当前稿，并完成 '+label+' 版本恢复。'
       });
     } else {
       setLastFeedback({ ok: false, message: res.error || '版本恢复失败。' });
     }
   };
 
+  const handleRelinkRestoredMedia = async (item: RevisionMediaRecovery['missing'][number]) => {
+    if (busyAction) return;
+    setBusyAction('relink-restored-media');
+    try {
+      const result = await window.gaoChuangApi.relinkRevisionMedia(item);
+      if (result.ok && result.project) {
+        setProject(result.project);
+        setRestoreMissing(items => items.filter(entry => entry.id !== item.id || entry.kind !== item.kind));
+        setLastFeedback({ok:true,message:'已重新关联素材，可继续预览或导出。'});
+      } else if (!result.canceled) {
+        setLastFeedback({ok:false,message:result.error || '没有重新关联素材。'});
+      }
+    } finally { setBusyAction(null); }
+  };
+
   const handleFillPlatform = async (platform: PlatformId) => {
     const cur = projectRef.current;
-    if (!cur || busyAction) return;
+    if (!cur || busyAction || workflowWriteLock.current) return;
     if (platform === 'youtube') {
       window.gaoChuangApi.focusPlatformCard('youtube');
       setLastFeedback({ ok: true, message: 'YouTube 采用桌面私密上传卡，请在右侧卡片核对预览和频道后确认上传。' });
@@ -800,7 +850,10 @@ export const DockApp: React.FC = () => {
             status: {
               ...latest.status,
               xhsDraftVerifiedAt: now,
-              xhsDraftId: String(res.details?.draftId || cur.status.xhsDraftId || ''),
+              xhsDraftId: typeof res.details?.draftId === 'string' ? res.details.draftId : null,
+              xhsSavedDraftUrl: typeof res.details?.draftEditUrl === 'string' ? res.details.draftEditUrl : undefined,
+              xhsSavedContent: res.details?.savedContent as ProjectDocument['status']['xhsSavedContent'],
+              xhsSavedImageSources: Array.isArray(res.details?.imageSources) ? res.details.imageSources.filter((src): src is string => typeof src === 'string') : undefined,
               xhsVerifyMethod: 'indexeddb-receipt' as const
             }
           });
@@ -811,7 +864,8 @@ export const DockApp: React.FC = () => {
               ...latest.status,
               csdnDraftSavedAt: now,
               csdnDraftVerifiedAt: null,
-              csdnDraftUrl: String(res.details?.url || cur.status.csdnDraftUrl || ''),
+              csdnDraftUrl: typeof res.details?.draftEditUrl === 'string' ? res.details.draftEditUrl : null,
+              csdnSavedImageSources: Array.isArray(res.details?.imageSources) ? res.details.imageSources.filter((src): src is string => typeof src === 'string') : undefined,
               csdnVerifyMethod: 'none' as const,
               csdnSavedContent: res.details?.savedContent as ProjectDocument['status']['csdnSavedContent']
             }
@@ -918,7 +972,7 @@ export const DockApp: React.FC = () => {
       const targetDraft =
         platform === 'csdn'
           ? { ...cur.drafts.csdn, ...cur.status.csdnSavedContent }
-          : cur.drafts[platform];
+          : platform === 'xhs' ? { ...cur.drafts.xhs, ...cur.status.xhsSavedContent } : cur.drafts[platform];
       const res = await window.gaoChuangApi.verifyReopenedDraft(
         platform,
         targetDraft,
@@ -943,7 +997,7 @@ export const DockApp: React.FC = () => {
             status: {
               ...latest.status,
               csdnDraftVerifiedAt: now,
-              csdnDraftUrl: String(res.details?.url || cur.status.csdnDraftUrl || ''),
+              // Reopen confirms the saved receipt; do not replace its identity or image references.
               csdnVerifyMethod: 'reopen-check' as const
             }
           });
@@ -1065,6 +1119,7 @@ export const DockApp: React.FC = () => {
     }
   };
 
+  const platformTurn = useRef<{ transition: ViewTransition } | null>(null);
   if (!project || !bootstrap || !settings) return null;
 
   const platforms = creatorRuntime.openPlatforms;
@@ -1122,6 +1177,39 @@ export const DockApp: React.FC = () => {
   };
   const actionPlatform = platforms.find((item) => item.platform === activePlatform)?.platform ?? platforms[0]?.platform;
   const activeRun = creatorRuntime.activeRun;
+  const workflow = activeRun?.workspaceWorkflow ? activeRun : null;
+  const workflowTargets = workflow?.platformIds ?? [];
+  const orderedTabs = workflow ? [...workflowTargets, ...KNOWN_PLATFORM_IDS.filter(id => !workflowTargets.includes(id))] : KNOWN_PLATFORM_IDS;
+  const freshReceipts: Partial<Record<PlatformId, WorkflowWriteUpdate>> = {};
+  const staleWrites = new Set<PlatformId>();
+  for (const id of workflowTargets) {
+    const receipt = workflowWrites[id];
+    if (!project || !receipt || receipt.requestId !== workflow?.requestId) continue;
+    if (receipt.draftKey === workflowWriteDraftKey(project, id)) freshReceipts[id] = receipt;
+    else if (receipt.state === 'written') staleWrites.add(id);
+  }
+  const currentDeliveryFeedback = { ...deliveryFeedback };
+  for (const id of staleWrites) {
+    if (deliveryFeedback[id]?.step === 'fill' && deliveryFeedback[id]?.message === workflowWrites[id]?.message) {
+      currentDeliveryFeedback[id] = { step:'fill', tone:'warning', message:'本地稿已修改，之前的写入回执仅对应旧稿。' };
+    }
+  }
+  const writtenCount = workflowTargets.filter(id => freshReceipts[id]?.state === 'written').length;
+  const writable = workflowTargets.some(id => freshReceipts[id]?.state !== 'written' && workflow?.results[id]?.status === 'succeeded' && !workflow.results[id]?.conflictWithManualEdit && !creatorRuntime.pendingCandidatesByPlatform[id] && !['youtube', 'tiktok', 'wechat-mp', 'devto'].includes(id));
+  const writeWorkflow = async () => {
+    if (!workflow?.finishedAt || workflowWriteLock.current || busyAction) return;
+    workflowWriteLock.current = true;
+    setWorkflowWriting(true);
+    try {
+      const result = await window.gaoChuangApi.writeCreatorWorkflow(workflow.requestId);
+      setLastFeedback(result);
+    } catch {
+      setLastFeedback({ ok: false, message: '批量写入中断，请核对各平台状态后重试。' });
+    } finally {
+      workflowWriteLock.current = false;
+      setWorkflowWriting(false);
+    }
+  };
   // 平台草稿 / 核对 / 改写动作下沉到各平台卡片，仍调用原有处理函数。
   const platformActions = Object.fromEntries(platforms.map((item) => {
     const id = item.platform;
@@ -1132,10 +1220,14 @@ export const DockApp: React.FC = () => {
       id === 'douyin' || id === 'kuaishou' || id === 'bilibili' || id === 'wechat-channels'
         ? project.status[id] ?? createDefaultWebVideoStatus()
         : null;
-    const ytStatus = isYouTube ? project.status.youtube ?? createDefaultYouTubeStatus() : null;
+    const videoReceipt = project.status.youtube;
+    const ytStatus = isYouTube && nativeVideoReceiptMatches(nativeVideoDeliveryKey(project, 'youtube'), videoReceipt)
+      ? videoReceipt ?? createDefaultYouTubeStatus() : null;
     const wechatMpStatus = id === 'wechat-mp' ? project.status.wechatMp ?? createDefaultWechatMpStatus() : null;
     const devtoStatus = id === 'devto' ? project.status.devto ?? createDefaultDevtoStatus() : null;
-    const tiktokStatus = id === 'tiktok' ? project.status.tiktok ?? createDefaultTikTokStatus() : null;
+    const inboxReceipt = project.status.tiktok;
+    const tiktokStatus = id === 'tiktok' && nativeVideoReceiptMatches(nativeVideoDeliveryKey(project, 'tiktok'), inboxReceipt)
+      ? inboxReceipt ?? createDefaultTikTokStatus() : null;
     const webArticleStatus = id === 'juejin' || id === 'zhihu' ? project.status[id] ?? createDefaultWebArticleStatus() : null;
 
     const verifyState: EditorPlatformActions['verifyState'] =
@@ -1411,6 +1503,43 @@ export const DockApp: React.FC = () => {
     return [id, actions];
   })) as Partial<Record<PlatformId, EditorPlatformActions>>;
 
+  const chooseEditorPlatform = (next: PlatformId) => {
+    if (next === activePlatform && !platformTurn.current) return;
+    const last = platformTurn.current;
+    last?.transition.skipTransition();
+    if (typeof document.startViewTransition !== 'function' || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      platformTurn.current = null;
+      document.documentElement.classList.remove('gc-editor-turn');
+      setActivePlatform(next);
+      return;
+    }
+
+    const root = document.documentElement;
+    const from = KNOWN_PLATFORM_IDS.indexOf(activePlatform);
+    const to = KNOWN_PLATFORM_IDS.indexOf(next);
+    const rawDelta = to - from;
+    const forward = Math.abs(rawDelta) === KNOWN_PLATFORM_IDS.length - 1 ? rawDelta < 0 : rawDelta > 0;
+    root.style.setProperty('--gc-turn-dir', forward ? '1' : '-1');
+    root.style.setProperty('--gc-turn-edge', forward ? 'right' : 'left');
+    root.classList.add('gc-editor-turn');
+
+    const transition = document.startViewTransition(() => {
+      if (platformTurn.current?.transition !== transition) return;
+      flushSync(() => setActivePlatform(next));
+    });
+    platformTurn.current = { transition };
+    // Interrupted transitions reject ready; they still must not overwrite the last selection.
+    void transition.ready.catch(() => {});
+    const clear = () => {
+      if (platformTurn.current?.transition !== transition) return;
+      platformTurn.current = null;
+      root.classList.remove('gc-editor-turn');
+      root.style.removeProperty('--gc-turn-dir');
+      root.style.removeProperty('--gc-turn-edge');
+    };
+    void transition.finished.then(clear, clear);
+  };
+
   return (
     <FloatingToolDock
       dockState={dockState}
@@ -1419,8 +1548,10 @@ export const DockApp: React.FC = () => {
       onSelectTool={chooseTool}
       editorHeader={<EditorPlatformStrip
         selected={activePlatform}
-        onSelect={setActivePlatform}
+        onSelect={chooseEditorPlatform}
         pending={creatorRuntime.pendingCandidatesByPlatform}
+        platformIds={orderedTabs}
+        workflowTargets={workflowTargets}
       />}
     >
       {migrationBanner && (
@@ -1429,6 +1560,50 @@ export const DockApp: React.FC = () => {
           {!creatorRuntime.readOnlyFutureVersion && <button type="button" onClick={() => setMigrationBanner(null)}>关闭</button>}
         </div>
       )}
+      {creatorRuntime.candidateCheckpointWarning && <div className="notice-box warn" role="status">{creatorRuntime.candidateCheckpointWarning}</div>}
+      {restoreMissing.length > 0 && (
+        <section className="notice-box warn" aria-label="恢复稿的失联素材">
+          <strong>旧稿已恢复，但有 {restoreMissing.length} 项素材仍未找到</strong>
+          {restoreMissing.map(item => (
+            <div key={item.kind + ':' + item.id}>
+              <span>{item.name}（{item.platformIds.map(id => PLATFORM_DISPLAY_NAMES[id]).join('、')}）{String(item.reason) === 'file_changed' ? '：源文件内容已变化' : ''}</span>
+              <button type="button" disabled={!!busyAction} onClick={() => void handleRelinkRestoredMedia(item)}>重新关联</button>
+            </div>
+          ))}
+          <button type="button" onClick={() => setRestoreMissing([])}>暂不处理</button>
+        </section>
+      )}
+      {section === 'editor' && workflow && (
+        <section className="workflow-execution-strip" aria-label="本次创作任务">
+          <div>
+            <strong>{workflow.finishedAt ? '本次创作' : '正在生成同一篇文章'}</strong>
+            <span>{workflowTargets.length} 个平台{writtenCount > 0 ? ` · 已写入 ${writtenCount}` : ''} · 不发布</span>
+          </div>
+          <button type="button" disabled={!workflow.finishedAt || !writable || workflowWriting || !!busyAction || creatorRuntime.readOnlyFutureVersion}
+            onClick={() => void writeWorkflow()}>
+            {workflowWriting ? '正在写入…' : '写入所选编辑页'}
+          </button>
+          {workflow.finishedAt && <div className="workflow-execution-status" aria-live="polite">
+            {workflowTargets.map(id => {
+              const receipt = freshReceipts[id];
+              const output = workflow.results[id];
+              const status = staleWrites.has(id) ? '待重新写入' : receipt?.state === 'written' ? '已写入' : receipt?.state === 'writing' ? '写入中' :
+                receipt?.state === 'queued' ? '等待' : receipt?.state === 'blocked' ? '待处理' :
+                (output?.conflictWithManualEdit || creatorRuntime.pendingCandidatesByPlatform[id]) ? '候选稿待采纳' :
+                output?.status === 'succeeded' ? (['youtube', 'tiktok', 'wechat-mp', 'devto'].includes(id) ? '卡片内交付' : '待写入') : '未生成';
+              return <button key={id} type="button" title={receipt?.message ?? output?.error?.message ?? status}
+                onClick={() => chooseEditorPlatform(id)}>{PLATFORM_DISPLAY_NAMES[id]} · {status}</button>;
+            })}
+          </div>}
+          {workflow.finishedAt && staleWrites.size > 0 ? <p role="status">本地稿已修改，旧回执不计入当前写入。请核对网页旧稿，再重试。</p> : workflow.finishedAt && lastFeedback?.message && <p role="status">{lastFeedback.message}</p>}
+          {workflow.finishedAt && workflowTargets.map(id => {
+            const receipt = freshReceipts[id];
+            return receipt?.state === 'blocked'
+              ? <p key={id}><strong>{PLATFORM_DISPLAY_NAMES[id]}：</strong>{receipt.message}</p>
+              : null;
+          })}
+        </section>
+      )}
       {section === 'editor' && !platformActions[activePlatform] && (
         <div className="dock-editor-offline">
           <span>可先编辑本地草稿</span>
@@ -1436,6 +1611,29 @@ export const DockApp: React.FC = () => {
             打开工作卡片
           </button>
         </div>
+      )}
+      <div
+        className="creator-root creator-native-dock"
+        data-section={section}
+        onClickCapture={section === 'editor' || section === 'ai' ? undefined : (event) => {
+          if (!(event.target instanceof Element)) return;
+          const radio = event.target.closest('input[type="radio"]');
+          bounceUtilityControl(radio && !radio.matches(':disabled') ? radio.closest('.ct-model-radio') : event.target.closest('button'));
+        }}
+        onChangeCapture={section === 'editor' || section === 'ai' ? undefined : (event) => {
+          if (event.target instanceof HTMLSelectElement) bounceUtilityControl(event.target);
+        }}
+        onKeyDownCapture={section !== 'materials' ? undefined : (event) => {
+          if (!event.repeat && !event.nativeEvent.isComposing && (event.key === 'Enter' || event.key === ' ') &&
+              event.target instanceof HTMLElement && event.target.matches('.ct-material-card')) {
+            bounceUtilityControl(event.target, false);
+          }
+        }}
+      >
+      {section !== 'editor' && (
+        <header className="dock-section-heading">
+          <h2>{section === 'materials' ? '素材' : section === 'review' ? '核对与版本' : '模型配置'}</h2>
+        </header>
       )}
       {section === 'materials' && (
         <div className="ct-native-import-bar" role="group" aria-label="导入素材">
@@ -1446,12 +1644,6 @@ export const DockApp: React.FC = () => {
             if (result.error) setLastFeedback({ ok: false, message: result.error });
           }}>导入视频</button>
         </div>
-      )}
-      <div className="creator-root creator-native-dock" data-section={section}>
-      {section !== 'editor' && (
-        <header className="dock-section-heading">
-          <h2>{section === 'materials' ? '素材' : section === 'review' ? '核对与版本' : '模型配置'}</h2>
-        </header>
       )}
       <CreatorDockPanel
         activeSection={section}
@@ -1485,7 +1677,7 @@ export const DockApp: React.FC = () => {
           onDismissCandidate: (id) => void handleDismissCandidate(id),
           onExplicitFillWebpage: (id) => void handleFillPlatform(id),
           onSaveDraft: (id) => void handleSaveLocalVersion(id),
-          deliveryFeedback,
+          deliveryFeedback: currentDeliveryFeedback,
           onOpenWorkspaceCard: (id) => void handleOpenWorkspaceCard(id),
           onRetryPlatform: (id) => void handleRetryPlatform(id),
           onCancelPlatform: (id) => void handleCancelPlatform(id),

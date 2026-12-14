@@ -1,4 +1,5 @@
 import type { PlatformDraft } from './types';
+import type { PublishBundleMissingAsset, PublishBundleStatus } from './video-adapters';
 
 export const DEVTO_DEFAULT_API_BASE = 'https://dev.to';
 export const DEVTO_HOME_URL = 'https://dev.to/dashboard';
@@ -80,8 +81,11 @@ export interface DevtoSaveDraftResponse {
 export interface DevtoExportBundleResult {
   ok: boolean;
   platform: 'devto';
+  status?: PublishBundleStatus;
+  missingAssets?: PublishBundleMissingAsset[];
   bundleDir?: string;
   markdownFilePath?: string;
+  imagesMarkdownFilePath?: string;
   manifestFilePath?: string;
   exportedImages?: string[];
   message: string;

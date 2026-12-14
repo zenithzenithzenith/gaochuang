@@ -10,6 +10,7 @@ import {
 } from './cdp';
 
 export const XHS_IMAGE_URL = 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image';
+export const XHS_VIDEO_URL = 'https://creator.xiaohongshu.com/publish/publish?target=video';
 export const XHS_ARTICLE_URL = 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=article';
 export const XHS_DRAFTBOX_URL = 'https://creator.xiaohongshu.com/new/note-manager';
 
@@ -25,6 +26,25 @@ interface XhsDomSnapshot {
   bodyText: string;
   tags: string[];
   previewImages: Array<{ src: string; width: number; height: number; insideUploadPreview?: boolean }>;
+}
+
+export interface XhsExpectedDraft {
+  draftId?: string | null;
+  draftEditUrl?: string | null;
+  imageSources?: readonly string[];
+}
+
+function xhsEditorIdentity(value: string | null | undefined): { draftId: string; noteId: string } {
+  try {
+    const url = new URL(value || '');
+    if (url.origin === 'https://creator.xiaohongshu.com' && url.pathname.startsWith('/publish/')) {
+      // noteId identifies a note; it is not interchangeable with the browser's local draft ID.
+      const draftId = url.searchParams.get('draftId') || url.searchParams.get('draft_id') || '';
+      const noteId = url.searchParams.get('noteId') || url.searchParams.get('note_id') || '';
+      return { draftId, noteId };
+    }
+  } catch {}
+  return { draftId: '', noteId: '' };
 }
 
 interface XhsIndexedDbRow {
@@ -266,11 +286,29 @@ export async function inspectXhsPage(wc: WebContents): Promise<AdapterResult> {
   };
 }
 
+async function xhsVideoReceipt(wc: WebContents): Promise<boolean> {
+  const bt = String.raw`(() => {
+    if (location.origin !== 'https://creator.xiaohongshu.com' || location.pathname !== '/publish/publish' ||
+        new URLSearchParams(location.search).get('target') !== 'video') return false;
+    const action = document.querySelector('.video-plugin-title-action');
+    const parent = action?.closest('.video-plugin-title');
+    const content = document.body?.innerText || '';
+    return Boolean(action?.getClientRects().length && (action.innerText || '').trim() === '重新上传' &&
+      parent?.innerText.includes('视频文件') && !/上传失败|视频上传中|正在上传视频/.test(content));
+  })()`;
+  return (await wc.executeJavaScript(bt, true).catch(() => false)) === true;
+}
+
 export async function fillXhsDraft(
   wc: WebContents,
   draft: PlatformDraft,
-  allImages: ImageAsset[]
+  allImages: ImageAsset[],
+  videoPath?: string | null
 ): Promise<AdapterResult> {
+  const videoMode = Boolean(draft.videoAssetId || videoPath);
+  if (videoMode && (!videoPath || !fs.existsSync(videoPath))) {
+    return { ok:false, platform:'xhs', status:'video_missing', message:'小红书稿件关联的视频文件已找不到；未改走图文。' };
+  }
   const title = draft.title.replace(/\r\n?/g, '\n').trim();
   const body = normalizeText(draft.body);
   if (!title || /\n/.test(title) || Array.from(title).length > 20) {
@@ -290,7 +328,8 @@ export async function fillXhsDraft(
     };
   }
 
-  const boundImages = draft.imageIds
+  const requestedImageIds = [...new Set(draft.imageIds)];
+  const boundImages = requestedImageIds
     .map((id) => allImages.find((img) => img.id === id))
     .filter((img): img is ImageAsset => Boolean(img && fs.existsSync(img.path)));
 
@@ -309,16 +348,20 @@ export async function fillXhsDraft(
     try {
       const url = new URL(page.url);
       return url.origin === 'https://creator.xiaohongshu.com' && url.pathname === '/publish/publish' &&
-        (!url.searchParams.has('target') || url.searchParams.get('target') === 'image');
+        (videoMode ? url.searchParams.get('target') === 'video' : (!url.searchParams.has('target') || url.searchParams.get('target') === 'image'));
     } catch {
       return false;
     }
   };
   const openedPhotoFields = isPhotoEditor(snap) && snap.hasTitleInput && snap.hasBodyEditor;
-  const useAlreadyUploaded = boundImages.length === 0 && openedPhotoFields &&
+  const useAlreadyUploaded = !videoMode && requestedImageIds.length === 0 && openedPhotoFields &&
     snap.previewImages.some((img) => img.insideUploadPreview);
   const expectedImages = Math.max(1, boundImages.length);
-  if (!boundImages.length && !useAlreadyUploaded) {
+  if (!videoMode && requestedImageIds.length !== boundImages.length) {
+    return { ok:false, platform:'xhs', status:'image_file_missing',
+      message:'本次勾选的配图有文件缺失。请重新选择图片；不会用网页上的旧图代替。' };
+  }
+  if (!videoMode && !boundImages.length && !useAlreadyUploaded) {
     return {
       ok: false, platform: 'xhs', status: 'awaiting_images',
       message: '还没填入：小红书图文需要至少一张图。可在稿窗选择配图，或在右侧上传图片后再点「填入编辑页」。'
@@ -333,7 +376,7 @@ export async function fillXhsDraft(
     };
   }
   if (!isPhotoEditor(snap)) {
-    await wc.loadURL(XHS_IMAGE_URL);
+    await wc.loadURL(videoMode ? XHS_VIDEO_URL : XHS_IMAGE_URL);
     const deadline = Date.now() + 14000;
     while (Date.now() < deadline) {
       await pause(350);
@@ -369,8 +412,34 @@ export async function fillXhsDraft(
     };
   }
 
-  // Step 1: Upload images if title/body editor is not yet open or no preview images exist
-  if (!useAlreadyUploaded && snap.previewImages.length === 0) {
+  const uploadPreview = (page: XhsDomSnapshot) => page.previewImages.filter(img => img.insideUploadPreview);
+  if (!videoMode && boundImages.length > 0 && uploadPreview(snap).length > 0) {
+    return { ok:false, platform:'xhs', status:'existing_images_unverified',
+      message:'右侧已有配图，不能确认和本次勾选的图片一致。稿窗未改动旧稿或配图。请打开空白图文页重试；确定沿用网页图片时，先取消左侧配图。' };
+  }
+  let verifiedNewImages: string[] = [];
+
+  // Verify only the previews observed after a fresh upload of the selected files.
+  if (videoMode) {
+    const alreadyReady = await xhsVideoReceipt(wc);
+    if (!alreadyReady) {
+      if (snap.hasTitleInput || snap.hasBodyEditor) {
+        return { ok:false, platform:'xhs', status:'video_unverified', message:'小红书编辑页可能正在处理现有视频，未替换；请核对右侧状态。' };
+      }
+      const upload = await cdpSetFileInputFiles(wc,'input[type="file"][accept*=".mp4"]',[videoPath!],false);
+      if (!upload.ok) return { ok:false, platform:'xhs', status:'video_input_missing', message:'未找到小红书视频选择框，未改走图文。' };
+      const until = Date.now() + 45000;
+      do {
+        await pause(450);
+        snap = await snapshotXhsDom(wc);
+        if (snap.state === 'login_required') break;
+        if (snap.hasTitleInput && snap.hasBodyEditor && await xhsVideoReceipt(wc)) break;
+      } while (Date.now() < until);
+    }
+    if (!(snap.hasTitleInput && snap.hasBodyEditor && await xhsVideoReceipt(wc))) {
+      return { ok:false, platform:'xhs', status:'video_unverified', message:'小红书未出现可确认的视频文件回执与正文框；未发布，也没有重复上传。' };
+    }
+  } else if (!useAlreadyUploaded) {
     const uploadRes = await cdpSetFileInputFiles(
       wc,
       'input[type="file"][accept*="image"], input[type="file"][accept*=".png"], input[type="file"]',
@@ -394,18 +463,20 @@ export async function fillXhsDraft(
     while (Date.now() < waitDeadline) {
       await pause(450);
       snap = await snapshotXhsDom(wc);
-      if (snap.hasTitleInput && snap.hasBodyEditor && snap.previewImages.length >= boundImages.length) {
+      const previews = uploadPreview(snap);
+      if (snap.hasTitleInput && snap.hasBodyEditor && previews.length === boundImages.length) {
+        verifiedNewImages = previews.map(img => img.src);
         break;
       }
     }
 
-    if (!snap.hasTitleInput || !snap.hasBodyEditor) {
+    if (!snap.hasTitleInput || !snap.hasBodyEditor || verifiedNewImages.length !== boundImages.length) {
       return {
         ok: false,
         platform: 'xhs',
         status: 'editor_wait_timeout',
-        message: '已提交图片文件，但未在 24 秒内等到标题/正文编辑区出现（可能触发平台风控或页面改版）。',
-        details: { previewCount: snap.previewImages.length, bannerObserved: snap.bannerObserved },
+        message: '已提交本次图片，但未核对到完整的配图预览和标题、正文框。未写入文字，请检查右侧。',
+        details: { previewCount: uploadPreview(snap).length, bannerObserved: snap.bannerObserved },
         manualSteps: ['检查右侧小红书页面是否弹窗提示或停在选图页', '待编辑框出现后重新点击「填入小红书编辑页」或一键复制粘贴']
       };
     }
@@ -580,9 +651,11 @@ export async function fillXhsDraft(
   const after = await snapshotXhsDom(wc);
   const titleVerified = after.titleValue.trim() === title;
   const bodyVerified = normalizeText(after.bodyText) === body;
-  const imagesReady = useAlreadyUploaded
-    ? after.previewImages.some((img) => img.insideUploadPreview)
-    : after.previewImages.length >= expectedImages;
+  const confirmedPreviews = uploadPreview(after);
+  const imagesReady = videoMode ? await xhsVideoReceipt(wc) : useAlreadyUploaded
+    ? confirmedPreviews.length > 0
+    : confirmedPreviews.length === expectedImages && verifiedNewImages.length === expectedImages &&
+      confirmedPreviews.every((img, i) => img.src === verifiedNewImages[i]);
 
   return {
     ok: titleVerified && bodyVerified && imagesReady,
@@ -590,12 +663,12 @@ export async function fillXhsDraft(
     status: titleVerified && bodyVerified && imagesReady ? 'filled_verified' : 'filled_partial',
     message:
       titleVerified && bodyVerified && imagesReady
-        ? `小红书编辑页已填入并回读核对通过（图片 ${after.previewImages.length} 张，话题已选 ${resolvedTopics.length}/${cleanTopics.length}）。下一步请点击「存为小红书草稿并核对」（绝不点发布）。`
-        : `小红书已执行填入，但回读存在差异（标题:${titleVerified ? '一致' : '待核'} / 正文:${bodyVerified ? '一致' : '待核'} / 预览图:${after.previewImages.length}/${expectedImages}），请在右侧人工复核。`,
+        ? videoMode ? '小红书视频文件已进入编辑页，标题与正文已回读，未发布。' : `小红书编辑页已填入并回读核对通过（图片 ${confirmedPreviews.length} 张，话题已选 ${resolvedTopics.length}/${cleanTopics.length}）。下一步请点击「存为小红书草稿并核对」（绝不点发布）。`
+        : `小红书已执行填入，但回读存在差异（标题:${titleVerified ? '一致' : '待核'} / 正文:${bodyVerified ? '一致' : '待核'} / 预览图:${confirmedPreviews.length}/${expectedImages}），请在右侧人工复核。`,
     details: {
       titleVerified,
       bodyVerified,
-      imageCountActual: after.previewImages.length,
+      imageCountActual: confirmedPreviews.length,
       imageCountExpected: expectedImages,
       resolvedTopics,
       unresolvedTopics,
@@ -624,9 +697,15 @@ export async function saveXhsDraft(
     };
   }
 
-  const title = draft.title.trim();
-  const body = normalizeText(draft.body);
-  const expectedImgCount = draft.imageIds.filter((id) => allImages.some((img) => img.id === id && fs.existsSync(img.path))).length;
+  const title = snap.titleValue.trim();
+  const body = normalizeText(snap.bodyText);
+  if (!snap.hasTitleInput || !snap.hasBodyEditor || !title || !body) {
+    return { ok: false, platform: 'xhs', status: 'not_in_editor', message: '右侧小红书当前没有完整的标题或正文，未触发暂存。' };
+  }
+  const visibleDraftId = xhsEditorIdentity(snap.url).draftId;
+  const savedPreviews = snap.previewImages.filter(img => img.insideUploadPreview);
+  const expectedImgCount = savedPreviews.length ||
+    draft.imageIds.filter((id) => allImages.some((img) => img.id === id && fs.existsSync(img.path))).length;
 
   const beforeRows = await readIndexedDbDrafts(wc);
 
@@ -678,17 +757,17 @@ export async function saveXhsDraft(
     const rows = await readIndexedDbDrafts(wc);
     if (!rows) continue;
     const candidates = rows.filter((row) => {
-      if (row.title !== title) return false;
+      if (row.title !== title || (visibleDraftId && row.id !== visibleDraftId)) return false;
       if (expectedImgCount > 0 && row.count !== expectedImgCount) return false;
       const cleanedDesc = stripTrailingTopicTokens(row.desc, row.tags);
-      return cleanedDesc === body || cleanedDesc.includes(body.slice(0, Math.min(40, body.length)));
+      return cleanedDesc === body;
     });
     const fresh = beforeRows
       ? candidates.filter(
           (row) => !beforeRows.some((prev) => prev.id === row.id && prev.modifiedAt === row.modifiedAt)
         )
-      : candidates;
-    if (fresh.length >= 1) {
+      : [];
+    if (fresh.length === 1) {
       matchedRow = fresh[0];
       break;
     }
@@ -702,6 +781,10 @@ export async function saveXhsDraft(
       message: `小红书图文草稿已保存并经本机 IndexedDB 回读核对（draftId: ${matchedRow.id}，图片 ${matchedRow.count} 张${usedClosedShadowCdp ? '，已通过同进程 CDP 触发 Closed Shadow DOM 暂存按钮' : ''}）。注意：该草稿仅保存在当前本机浏览器配置中，换设备不可恢复。`,
       details: {
         draftId: matchedRow.id,
+        draftEditUrl: xhsEditorIdentity(snap.url).draftId === matchedRow.id ? snap.url : null,
+        ...(savedPreviews.length === matchedRow.count && savedPreviews.every(img => /^https?:\/\//i.test(img.src))
+          ? { imageSources: savedPreviews.map(img => img.src) } : {}),
+        savedContent: { title, body, imageIds: draft.imageIds },
         modifiedAt: matchedRow.modifiedAt,
         imageCount: matchedRow.count,
         usedClosedShadowCdp,
@@ -723,51 +806,67 @@ export async function saveXhsDraft(
 export async function verifyXhsReopenedDraft(
   wc: WebContents,
   draft: PlatformDraft,
-  allImages: ImageAsset[]
+  _allImages: ImageAsset[],
+  expected: XhsExpectedDraft = {}
 ): Promise<AdapterResult> {
   const snap = await snapshotXhsDom(wc);
   if (snap.state === 'login_required') {
     return { ok: false, platform: 'xhs', status: 'login_required', message: '小红书当前处于登录页，无法核对重开草稿。' };
   }
-  if (!snap.hasTitleInput && !snap.hasBodyEditor) {
+  if (!snap.hasTitleInput || !snap.hasBodyEditor) {
     return {
       ok: false,
       platform: 'xhs',
       status: 'not_in_editor',
-      message: '右侧小红书卡片当前未打开草稿编辑页。请先在草稿箱中点击对应草稿的「编辑」，再点本按钮核对。',
-      manualSteps: ['点击「草稿箱」进入笔记管理', '切换到草稿箱 → 图文笔记 → 点击目标草稿「编辑」', '待图片与正文加载完成后点击「核对重开页」']
+      message: '右侧小红书卡片当前未打开完整的草稿编辑页。请从草稿箱重开目标草稿，再核对。',
+      manualSteps: ['打开小红书草稿箱，点击对应图文草稿「编辑」', '待图片与正文加载完成后点击「核对重开页」']
     };
   }
 
-  const expectedTitle = draft.title.trim();
-  const expectedBody = normalizeText(draft.body);
-  const expectedImgs = draft.imageIds.filter((id) => allImages.some((img) => img.id === id)).length;
-
+  const expectedUrl = xhsEditorIdentity(expected.draftEditUrl);
+  const actual = xhsEditorIdentity(snap.url);
+  const expectedDraftId = expected.draftId?.trim() || expectedUrl.draftId;
+  const comparisons: boolean[] = [];
+  if (expectedDraftId && actual.draftId) comparisons.push(expectedDraftId === actual.draftId);
+  if (expectedUrl.noteId && actual.noteId) comparisons.push(expectedUrl.noteId === actual.noteId);
+  const identityMismatch = comparisons.some(value => !value);
+  const identityMatch = comparisons.length > 0 && !identityMismatch;
   const actualTitle = snap.titleValue.trim();
-  const actualBody = normalizeText(snap.bodyText);
-  const titleMatch = expectedTitle.length > 0 && actualTitle === expectedTitle;
-  const bodyMatch =
-    expectedBody.length > 0 &&
-    (actualBody === expectedBody || actualBody.includes(expectedBody.slice(0, Math.min(60, expectedBody.length))));
-  const imageMatch = expectedImgs === 0 ? snap.previewImages.length > 0 : snap.previewImages.length >= expectedImgs;
+  const titleMatch = Boolean(draft.title.trim() && actualTitle === draft.title.trim());
+  const expectedBody = normalizeText(draft.body);
+  const bodyMatch = Boolean(expectedBody && normalizeText(snap.bodyText) === expectedBody);
+  const previews = snap.previewImages.filter(img => img.insideUploadPreview);
+  const expectedImgs = Math.max(1, new Set(draft.imageIds).size);
+  const imageCountMatch = previews.length >= expectedImgs;
+  const expectedSources = expected.imageSources?.length ? expected.imageSources : undefined;
+  const actualSources = previews.map(img => img.src);
+  const haveComparableImages = Boolean(expectedSources?.every(src => /^https?:\/\//i.test(src)) &&
+    actualSources.every(src => /^https?:\/\//i.test(src)));
+  const imageIdentityMatch = Boolean(haveComparableImages && expectedSources &&
+    expectedSources.length === actualSources.length && actualSources.every((src, index) => src === expectedSources[index]));
+  const imageMatch = imageCountMatch && (!haveComparableImages || imageIdentityMatch);
+  const contentMatch = titleMatch && bodyMatch && imageMatch;
+  const ok = contentMatch && identityMatch && imageIdentityMatch;
+  const status = identityMismatch || !contentMatch ? 'reopen_mismatch' : ok ? 'reopen_verified' : 'reopen_content_only';
+  const message = identityMismatch
+    ? '小红书当前草稿编号与保存回执不符，不能视为原草稿。'
+    : !contentMatch
+      ? '小红书重开核对发现差异：' + [
+          !titleMatch ? '标题' : '', !bodyMatch ? '正文' : '', !imageMatch ? '配图' : ''
+        ].filter(Boolean).join('、') + '。'
+      : ok
+        ? '小红书重开核对通过：同一草稿、完整标题与正文，配图引用一致。'
+        : !identityMatch
+          ? '小红书标题与完整正文相符，但没有可匹配的保存草稿编号，未核实是否为同一草稿。'
+          : '小红书草稿编号、标题及正文相符，但配图仅能核对数量，未核实是否为原图。';
 
-  const ok = titleMatch && bodyMatch && imageMatch;
   return {
-    ok,
-    platform: 'xhs',
-    status: ok ? 'reopen_verified' : 'reopen_mismatch',
-    message: ok
-      ? `小红书草稿箱重开核对通过：标题一致、正文完整、已加载 ${snap.previewImages.length} 张清晰预览图。`
-      : `小红书重开核对发现差异：标题(${titleMatch ? '通过' : `期望「${expectedTitle}」实际「${actualTitle}」`})、正文(${bodyMatch ? '通过' : '未完全匹配'})、图片(${snap.previewImages.length}/${expectedImgs})。`,
+    ok, platform: 'xhs', status, message,
     details: {
-      titleMatch,
-      bodyMatch,
-      imageMatch,
-      actualTitle,
-      actualImageCount: snap.previewImages.length,
-      expectedImageCount: expectedImgs,
-      bannerObserved: snap.bannerObserved,
-      bannerText: snap.bannerText
+      url: snap.url, expectedDraftId, actualDraftId: actual.draftId, identityMatch, identityMismatch,
+      titleMatch, bodyMatch, imageMatch, imageIdentityMatch, actualTitle,
+      actualImageCount: previews.length, expectedImageCount: expectedImgs,
+      bannerObserved: snap.bannerObserved, bannerText: snap.bannerText
     }
   };
 }

@@ -1,4 +1,5 @@
 import React, { useId, useMemo, useRef, useState } from 'react';
+import { nativeVideoDeliveryKey, nativeVideoReceiptMatches } from '../../shared/native-video-delivery';
 import {
   composeTikTokCaption,
   createDefaultTikTokStatus,
@@ -42,7 +43,7 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
   const [tokenInput, setTokenInput] = useState('');
   const [pasteUrlInput, setPasteUrlInput] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
-  const [statusHint, setStatusHint] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{ key: string | null; message: string } | null>(null);
   const [statusHintTone, setStatusHintTone] = useState<'is-ok' | 'is-warn'>('is-ok');
 
   const dialogTitleId = useId();
@@ -52,7 +53,15 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
   const confirmDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const draft: PlatformDraft | null = project?.drafts.tiktok ?? null;
-  const tiktokStatus = project?.status.tiktok ?? createDefaultTikTokStatus();
+  const deliveryKey = nativeVideoDeliveryKey(project, 'tiktok');
+  const currentKeyRef = useRef(deliveryKey);
+  currentKeyRef.current = deliveryKey;
+  const dialogKeyRef = useRef<string | null>(null);
+  const savedStatus = project?.status.tiktok;
+  const tiktokStatus = nativeVideoReceiptMatches(deliveryKey, savedStatus) && savedStatus
+    ? savedStatus : createDefaultTikTokStatus();
+  const historicalReceipt = Boolean(savedStatus?.publishId && tiktokStatus !== savedStatus);
+  const statusHint = statusNotice?.key === deliveryKey ? statusNotice?.message : null;
   const videoNotes: MaterialNote[] = useMemo(
     () => (project?.notes ?? []).filter((n) => n.kind === 'video'),
     [project?.notes]
@@ -145,7 +154,7 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
     setBusy('disconnect');
     try {
       await window.gaoChuangApi.disconnectTikTok();
-      setStatusHint(null);
+      setStatusNotice(null);
       onShowToast('已清除 TikTok 桥接配置与授权，本地视频与文案仍保留。');
     } finally {
       setBusy(null);
@@ -155,7 +164,8 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
   const openUploadDialog = () => {
     if (busy) return;
     const dlg = confirmDialogRef.current;
-    if (!dlg || dlg.open) return;
+    if (!dlg || dlg.open || !deliveryKey) return;
+    dialogKeyRef.current = deliveryKey;
     dlg.returnValue = '';
     dlg.showModal();
   };
@@ -165,13 +175,20 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
     if (!dlg) return;
     const choice = dlg.returnValue;
     dlg.returnValue = '';
-    if (choice !== 'confirm' || busy) return;
+    const confirmedKey = dialogKeyRef.current;
+    dialogKeyRef.current = null;
+    if (choice !== 'confirm' || busy || !confirmedKey) return;
+    if (confirmedKey !== currentKeyRef.current) {
+      onShowToast('视频已变化，请重新核对后上传。');
+      return;
+    }
 
     setBusy('upload');
-    setStatusHint(null);
+    setStatusNotice(null);
     try {
-      const res = await window.gaoChuangApi.uploadTikTokInbox(true);
-      setStatusHint(res.message);
+      const res = await window.gaoChuangApi.uploadTikTokInbox(true, confirmedKey);
+      if (confirmedKey !== currentKeyRef.current) return;
+      setStatusNotice({ key: confirmedKey, message: res.message });
       setStatusHintTone(res.deliveredToInbox ? 'is-ok' : 'is-warn');
       onShowToast(res.message);
     } finally {
@@ -184,7 +201,8 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
     setBusy('check-status');
     try {
       const res = await window.gaoChuangApi.checkTikTokUploadStatus();
-      setStatusHint(res.message);
+      if (deliveryKey !== currentKeyRef.current) return;
+      setStatusNotice({ key: deliveryKey, message: res.message });
       setStatusHintTone(res.deliveredToInbox ? 'is-ok' : 'is-warn');
       onShowToast(res.message);
     } finally {
@@ -408,6 +426,7 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
             <span className="wxmp-perm-tag is-ok">仅 SEND_TO_USER_INBOX</span>
           </div>
 
+          {historicalReceipt && <div className="wxmp-inline-alert is-warn" role="status">旧任务回执不属于当前视频。请在 TikTok 核对历史任务。</div>}
           {tiktokStatus.stage === 'timeout_pending_status' && tiktokStatus.publishId && (
             <div className="wxmp-inline-alert is-warn" role="status">
               上次上传超时，已保留 publish_id（{tiktokStatus.publishId}）。点击上传或查询状态都会先核对已有任务，不会重复发起上传。

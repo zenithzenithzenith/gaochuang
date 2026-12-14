@@ -10,9 +10,12 @@ import {
 } from '../../shared/creator-contract';
 import {
   type NoteDropResult,
+  workflowWriteDraftKey,
+  type WorkflowWriteUpdate,
   type WorkspaceCardSnapshot
 } from '../../shared/creator-prototype';
 import {
+  arrangeWorkflowCards,
   buildInitialCardsForViewport,
   buildWorkspaceLayoutSnapshot,
   clampCameraToBoard,
@@ -24,6 +27,7 @@ import {
   computeWorkflowBoardBounds,
   DEFAULT_NOTE_HEIGHT,
   DEFAULT_NOTE_WIDTH,
+  fitWorkflowWebViewport,
   getCardWorldFootprint,
   isWorkspaceFoldCorner,
   LOGO_TILE_SIZE,
@@ -200,6 +204,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   onShowToast
 }) => {
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const workflowLayoutAck = useRef<string | null>(null);
+  const workflowFramedCards = useRef(new Set<PlatformId>());
+  const [workflowFitVersion, setWorkflowFitVersion] = useState(0);
+  const [workflowWrites, setWorkflowWrites] = useState<Partial<Record<PlatformId, WorkflowWriteUpdate>>>({});
   const bodySlotRefs = useRef<Record<PlatformId, HTMLDivElement | null>>(createPlatformRecord(null));
   const zCounterRef = useRef(20);
   const interactionRef = useRef<ActiveInteraction | null>(null);
@@ -569,8 +577,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             ? 'editor_ready'
             : 'login_required'
           : card.platform === 'wechat-mp'
-            ? wechatMpAuth?.authorized
-              ? 'editor_ready'
+            ? wechatMpAuth?.configured
+              ? 'unknown'
               : 'login_required'
             : card.platform === 'devto'
               ? devtoAuth?.authorized
@@ -618,13 +626,55 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     });
   }, [getCardScreenRect, youtubeAuth?.authorized, wechatMpAuth?.authorized, wechatMpAuth?.configured, devtoAuth?.authorized, tiktokAuth?.authorized]);
 
+  useEffect(() => {
+    let active = true;
+    void window.gaoChuangApi.getCreatorRuntimeState().then(({ activeRun }) => {
+      if (!active || workflowFramedCards.current.size || !activeRun?.workspaceWorkflow) return;
+      workflowFramedCards.current = new Set(activeRun.platformIds);
+      setWorkflowFitVersion(v => v + 1);
+    }).catch(() => {});
+    const offArrange = window.gaoChuangApi.onWorkflowArrange(({ layoutId, platformIds, dockWidth }) => {
+      const { width, height } = getViewportDimensions();
+      const next = arrangeWorkflowCards(platformIds, cardsRef.current, width, height, dockWidth);
+      for (const id of platformIds) {
+        const timer = bounceTimersRef.current[id];
+        if (timer !== null) window.clearTimeout(timer);
+        bounceTimersRef.current[id] = null;
+        lastAppliedZoomRef.current[id] = 0;
+      }
+      setQBouncing(createPlatformRecord(false));
+      workflowLayoutAck.current = layoutId;
+      workflowFramedCards.current = new Set(platformIds);
+      zCounterRef.current = next.cards.reduce((z, card) => Math.max(z, card.zOrder), 20);
+      cameraRef.current = next.camera;
+      cardsRef.current = next.cards;
+      setCamera(next.camera);
+      setCards(next.cards);
+      setSelectedPlatforms([]);
+      setSelectedNoteIds([]);
+      setWorkflowWrites({});
+      persistWorkspaceLayout(next.cards, next.camera, true);
+    });
+    const offWrite = window.gaoChuangApi.onWorkflowWriteUpdate((update) => {
+      if (update.requestId) setWorkflowWrites((prior) => ({ ...prior, [update.platformId]: update }));
+    });
+    return () => { active = false; offArrange(); offWrite(); };
+  }, [getViewportDimensions, persistWorkspaceLayout]);
+
   // Sync WebContentsView bounds and combined zoom (card.userZoom * camera.zoom) after layout updates
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
       syncNativeBounds(cards);
+      if (workflowLayoutAck.current) {
+        window.gaoChuangApi.ackWorkflowLayout(workflowLayoutAck.current);
+        workflowLayoutAck.current = null;
+      }
       for (const card of cards) {
         if (PLATFORM_CARD_MODE[card.platform] !== 'webview') continue;
-        const targetZoom = Math.round(clamp(card.userZoom * camera.zoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
+        const slot = bodySlotRefs.current[card.platform]?.getBoundingClientRect();
+        const targetZoom = workflowFramedCards.current.has(card.platform) && !card.collapsed && slot
+          ? Math.round(clamp(fitWorkflowWebViewport(slot.width, slot.height) * card.userZoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100
+          : Math.round(clamp(card.userZoom * camera.zoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
         if (Math.abs(lastAppliedZoomRef.current[card.platform] - targetZoom) >= 0.02) {
           lastAppliedZoomRef.current[card.platform] = targetZoom;
           void window.gaoChuangApi.setCardZoom(card.platform, targetZoom);
@@ -632,7 +682,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [cards, camera, qBouncing, workspaceSize, syncNativeBounds]);
+  }, [cards, camera, qBouncing, workspaceSize, syncNativeBounds, workflowWrites, workflowFitVersion]);
 
   const bringToFront = useCallback(
     (platform: PlatformId) => {
@@ -931,7 +981,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const nextUserZoom = Math.round(clamp(hit.card.userZoom * zoomFactor, 0.5, 2.0) * 100) / 100;
       if (Math.abs(nextUserZoom - hit.card.userZoom) < 0.005) return;
 
-      const combinedZoom = Math.round(clamp(nextUserZoom * cameraRef.current.zoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
+      const slot = bodySlotRefs.current[hit.card.platform]?.getBoundingClientRect();
+      const base = workflowFramedCards.current.has(hit.card.platform) && slot && PLATFORM_CARD_MODE[hit.card.platform] === 'webview'
+        ? fitWorkflowWebViewport(slot.width, slot.height) : cameraRef.current.zoom;
+      const combinedZoom = Math.round(clamp(nextUserZoom * base, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
       lastAppliedZoomRef.current[hit.card.platform] = combinedZoom;
       if (PLATFORM_CARD_MODE[hit.card.platform] === 'webview') {
         void window.gaoChuangApi.setCardZoom(hit.card.platform, combinedZoom, {
@@ -1560,6 +1613,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           const isSelected = selectedPlatforms.includes(card.platform);
           const isBouncing = qBouncing[card.platform];
           const isDropHit = dropHitPlatform === card.platform;
+          const loginPhase = card.platform === 'wechat-channels' ? pageStatuses[card.platform]?.loginPhase : undefined;
+          const loginHint = loginPhase === 'phone-confirmation' ? '已扫码，请在手机确认登录'
+            : loginPhase === 'expired' ? '二维码已过期'
+            : loginPhase === 'scan' ? '等待微信扫码' : null;
+          const previous = !card.collapsed ? workflowWrites[card.platform] : undefined;
+          const stale = previous?.state === 'written' && project &&
+            previous.draftKey !== workflowWriteDraftKey(project, card.platform);
+          const write = stale ? { ...previous, state:'blocked', message:'本地稿已修改，旧版回执不计入当前写入。' } : previous;
 
           return (
             <section
@@ -1570,7 +1631,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 isBouncing ? 'is-q-bouncing' : '',
                 isSelected ? 'is-selected' : '',
                 isSelected && isDraggingSelection ? 'is-dragging' : '',
-                isDropHit ? `is-drop-hit hit-${card.platform}` : ''
+                isDropHit ? `is-drop-hit hit-${card.platform}` : '',
+                write ? 'has-workflow-write' : ''
               ]
                 .filter(Boolean)
                 .join(' ')}
@@ -1619,6 +1681,44 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 </button>
               ) : (
                 <>
+                  {(!isNativeCardPlatform(card.platform) || write) && (
+                    <div className="workspace-card-toolbar">
+                      {loginHint ? (
+                        <span className="workspace-card-toolbar-label" role="status" title={loginHint}>
+                          {card.displayName} · {loginHint}
+                        </span>
+                      ) : write ? (
+                        <div className="workspace-write-badge" data-state={write.state} role="status" title={write.message}>
+                          {card.displayName} · {stale ? '待重新写入' : write.state === 'queued' ? '等待' : write.state === 'writing' ? '写入中' : write.state === 'written' ? '已写入' : '待处理'}
+                        </div>
+                      ) : <span className="workspace-card-toolbar-label">{card.displayName}</span>}
+                      {!isNativeCardPlatform(card.platform) && (
+                        <button
+                          type="button"
+                          className="workspace-card-undo"
+                          aria-label={`撤销 ${card.displayName} 网页编辑`}
+                          title="撤销网页编辑（Ctrl+Z）"
+                          disabled={Boolean(isBouncing || write?.state === 'writing' || write?.state === 'queued')}
+                          onMouseDown={(event) => {
+                            event.stopPropagation();
+                            // A mouse click must not move focus out of the embedded editor.
+                            event.preventDefault();
+                          }}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void window.gaoChuangApi.undoCardEdit(card.platform).then((ok) => {
+                              if (!ok) onShowToast('网页未就绪或正在写入，暂不能撤销。');
+                            }).catch(() => onShowToast('暂时无法撤销网页编辑。'));
+                          }}
+                        >
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M9 6 4 11l5 5M4 11h10a5 5 0 0 1 5 5v2" />
+                          </svg>
+                          <span>撤销</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div
                     ref={(node) => {
                       bodySlotRefs.current[card.platform] = node;

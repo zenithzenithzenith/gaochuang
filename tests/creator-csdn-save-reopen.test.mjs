@@ -192,7 +192,7 @@ test('重开核对：应有配图但页面上没有外链/预览图时报图片�
     images: [] // 没有加载成功的正文图
   });
 
-  const res = await verifyCsdnReopenedDraft(page.wc, draft, [COVER_IMAGE, TIMELINE_IMAGE]);
+  const res = await verifyCsdnReopenedDraft(page.wc, draft, [COVER_IMAGE, TIMELINE_IMAGE], {draftId:'7001',imageSources:['https://img.example.invalid/cover.png','https://img.example.invalid/timeline.png']});
 
   assert.equal(res.ok, false);
   assert.equal(res.status, 'reopen_mismatch');
@@ -208,7 +208,7 @@ test('重开核对：标题、正文与全部配图都在时通过 reopen_verifi
   const mdText = `${draft.body}\n\n![封面](https://img.example.invalid/cover.png)\n![时间线](https://img.example.invalid/timeline.png)`;
   const page = createCsdnPage({ url: REOPEN_URL, title: draft.title, mdText });
 
-  const res = await verifyCsdnReopenedDraft(page.wc, draft, [COVER_IMAGE, TIMELINE_IMAGE]);
+  const res = await verifyCsdnReopenedDraft(page.wc, draft, [COVER_IMAGE, TIMELINE_IMAGE], {draftId:'7001',imageSources:['https://img.example.invalid/cover.png','https://img.example.invalid/timeline.png']});
 
   assert.equal(res.ok, true);
   assert.equal(res.status, 'reopen_verified');
@@ -309,7 +309,7 @@ test('C24 整篇核对：CRLF、行尾空白与适配器上传配图的 Markdown
   // 页面里的正文：LF 换行、尾部多一个空行，CSDN 上传配图后追加的图片外链
   const mdText = `${draft.body.replace(/\r\n/g, '\n')}\n\n![cover](https://img.example.invalid/cover.png)\n![timeline](https://img.example.invalid/timeline.png)`;
 
-  const res = await verifyCsdnReopenedDraft(verifyPage(draft, mdText).wc, draft, []);
+  const res = await verifyCsdnReopenedDraft(verifyPage(draft, mdText).wc, draft, [], {draftId:'7001',imageSources:['https://img.example.invalid/cover.png','https://img.example.invalid/timeline.png']});
 
   assert.equal(res.ok, true);
   assert.equal(res.status, 'reopen_verified');
@@ -329,7 +329,7 @@ test('C24 围栏代码块里的 Markdown 图片语法不被抹掉：代码块丢
   const intact = verifyPage(draft, `${draft.body}\n\n![cover](https://img.example.invalid/cover.png)`);
   const broken = verifyPage(draft, '正文开头。\n\n正文结尾。');
 
-  const okRes = await verifyCsdnReopenedDraft(intact.wc, draft, []);
+  const okRes = await verifyCsdnReopenedDraft(intact.wc, draft, [], {draftId:'7001',imageSources:['https://img.example.invalid/cover.png']});
   const badRes = await verifyCsdnReopenedDraft(broken.wc, draft, []);
 
   assert.equal(okRes.ok, true, '代码块原样保留时应通过（上传配图的外链可忽略）');
@@ -374,10 +374,47 @@ test('C24 网页手改过正文时，宿主必须把该版作为待核稿传入�
   const page = verifyPage(edited, edited.body);
 
   const withOriginal = await verifyCsdnReopenedDraft(page.wc, original, []);
-  const withEdited = await verifyCsdnReopenedDraft(page.wc, edited, []);
+  const withEdited = await verifyCsdnReopenedDraft(page.wc, edited, [], {draftId:'7001'});
 
   assert.equal(withOriginal.ok, false, '拿原稿核对网页手改版必须报差异');
   assert.equal(withOriginal.details.bodyMatch, false);
   assert.equal(withEdited.ok, true, '宿主传入最终待核稿（网页手改版）时通过');
   assert.equal(withEdited.details.bodyMatch, true);
+});
+
+
+test('CSDN same title and body with a different save-receipt ID cannot verify', async () => {
+  const draft = makeDraft();
+  const page = verifyPage(draft, draft.body, {url:'https://editor.csdn.net/md/?articleId=7002'});
+  const result = await verifyCsdnReopenedDraft(page.wc, draft, [], {draftEditUrl: REOPEN_URL});
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'reopen_mismatch');
+  assert.equal(result.details.titleMatch, true);
+  assert.equal(result.details.bodyMatch, true);
+  assert.equal(result.details.identityMismatch, true);
+});
+
+test('CSDN complete text with a missing save receipt is distinguished from identity verification', async () => {
+  const draft = makeDraft();
+  const result = await verifyCsdnReopenedDraft(verifyPage(draft, draft.body).wc, draft, []);
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'reopen_content_only');
+  assert.equal(result.details.bodyMatch, true);
+  assert.equal(result.details.identityMatch, false);
+});
+
+test('CSDN refuses a replacement photo with identical count and rejects lost Markdown indentation', async () => {
+  const draft = makeDraft({ body:'    echo literal\n\n下一段', imageIds: [COVER_IMAGE.id] });
+  const refs = ['https://img.example.invalid/cover.png'];
+  const expected = { draftId:'7001', imageSources: refs };
+  const changed = await verifyCsdnReopenedDraft(
+    verifyPage(draft, draft.body + '\n\n![](https://img.example.invalid/replaced.png)').wc, draft, [COVER_IMAGE], expected
+  );
+  assert.equal(changed.ok, false);
+  assert.equal(changed.details.imageIdentityMatch, false);
+  const indentation = await verifyCsdnReopenedDraft(
+    verifyPage(draft, draft.body.trimStart() + '\n\n![](' + refs[0] + ')').wc, draft, [COVER_IMAGE], expected
+  );
+  assert.equal(indentation.ok, false);
+  assert.equal(indentation.details.bodyMatch, false);
 });

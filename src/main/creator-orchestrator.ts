@@ -32,8 +32,8 @@ import {
 } from '../shared/creator-contract';
 import { isBundledDemoRelease, runPlatformFactCheck } from '../shared/fact-check';
 import { adaptSharedArticle } from './services/creator-model';
-import type { CreatorSessionCheckpoint } from '../shared/creator-session';
-import { buildRevisionDraftMap, createEmptyDraft, formatLocalTimestamp, MAX_PROJECT_REVISIONS } from '../shared/project-migration';
+import type { CreatorSessionCheckpoint, CreatorSharedArticleCheckpoint } from '../shared/creator-session';
+import { buildRevisionDraftMap, collectRevisionMedia, createEmptyDraft, formatLocalTimestamp, MAX_PROJECT_REVISIONS } from '../shared/project-migration';
 import { generateLocalDraftForPlatform, generatePlatformDrafts, rewritePlatformDraft } from './agent';
 import type { SaveProjectResult } from './project-disk-store';
 
@@ -415,6 +415,30 @@ interface SavedRunInput {
   rewriteScope?: CreatorRunRequest['rewriteScope'];
 }
 
+/** Reapply only the materials explicitly selected in the creator sheet. */
+export function applyWorkflowMaterialSelection(
+  platform: PlatformId,
+  draft: PlatformDraft,
+  materials: readonly CreatorModelMaterialItem[],
+  availableImageIds: readonly string[]
+): PlatformDraft {
+  const availableImages = new Set(availableImageIds);
+  const imageIds = [...new Set(materials.flatMap(item =>
+    item.kind === 'image' && item.imageAssetId && availableImages.has(item.imageAssetId) ? [item.imageAssetId] : []
+  ))];
+  const isVideo = isVideoPlatformId(platform);
+  const supportsVideo = isVideo || platform === 'xhs' || platform === 'zhihu' || platform === 'juejin';
+  const videoAssetId = supportsVideo ? materials.find(item => item.kind === 'video')?.id ?? null : null;
+  return {
+    ...draft,
+    platform,
+    imageIds,
+    videoAssetId,
+    coverAssetId: isVideo && videoAssetId ? imageIds[0] ?? null : null,
+    coverImageUrl: null
+  };
+}
+
 export class CreatorOrchestrator {
   private readonly deps: CreatorOrchestratorDeps;
   private executor: CreatorPlatformExecutor;
@@ -439,6 +463,7 @@ export class CreatorOrchestrator {
   private readonly runInputsById = new Map<string, SavedRunInput>();
   private readonly runPromisesById = new Map<string, Promise<CreatorRunSnapshot>>();
   private latestRunId: string | null = null;
+  private sharedArticleForRetry: { requestId: string; source: CreatorSharedArticleCheckpoint } | null = null;
   private readonly latestResultsByPlatform: Partial<Record<PlatformId, CreatorPlatformResult>> = {};
   private readonly pendingCandidatesByPlatform: Partial<Record<PlatformId, PendingDraftCandidate>> = {};
 
@@ -458,12 +483,24 @@ export class CreatorOrchestrator {
 
   getSessionCheckpoint(snapshot: CreatorRunSnapshot): CreatorSessionCheckpoint {
     const rewriteScope = this.runInputsById.get(snapshot.requestId)?.rewriteScope;
-    return { snapshot, ...(rewriteScope ? { rewriteScope } : {}) };
+    return {
+      snapshot, ...(rewriteScope ? { rewriteScope } : {}),
+      pendingCandidates: structuredClone(this.pendingCandidatesByPlatform),
+      ...(this.sharedArticleForRetry?.requestId === snapshot.requestId
+        ? { sharedArticle: structuredClone(this.sharedArticleForRetry.source) } : {})
+    };
   }
 
   restoreSessionCheckpoint(checkpoint: CreatorSessionCheckpoint): void {
     if (this.latestRunId) return;
-    const { snapshot, rewriteScope } = structuredClone(checkpoint);
+    const { snapshot, rewriteScope, pendingCandidates, sharedArticle } = structuredClone(checkpoint);
+    for (const id of KNOWN_PLATFORM_IDS) {
+      const candidate = pendingCandidates?.[id];
+      if (candidate) this.pendingCandidatesByPlatform[id] = candidate;
+    }
+    if (snapshot.workspaceWorkflow && sharedArticle) {
+      this.sharedArticleForRetry = { requestId: snapshot.requestId, source: sharedArticle };
+    }
     const stoppedAt = nowIso();
     for (const id of snapshot.platformIds) {
       const result = snapshot.results[id];
@@ -472,9 +509,11 @@ export class CreatorOrchestrator {
         result.status = 'aborted';
         result.error = createAbortError('上次退出软件时中断，未自动重新提交。');
         result.finishedAt = stoppedAt;
-      } else if (result.conflictWithManualEdit) {
+      } else if (this.pendingCandidatesByPlatform[id]?.requestId !== snapshot.requestId &&
+        (result.conflictWithManualEdit || result.error?.message.includes('采纳候选稿'))) {
+        // Legacy or unreadable checkpoint: do not advertise a candidate we cannot restore.
         result.status = 'aborted';
-        result.error = createAbortError('上次的待确认候选稿未保存，原手稿保留，可重新生成。');
+        result.error = createAbortError('上次的候选稿未能恢复，原手稿保留。可重新生成。');
         delete result.conflictWithManualEdit;
       }
       this.latestEpochByPlatform.set(id, result.platformEpoch);
@@ -560,7 +599,8 @@ export class CreatorOrchestrator {
     platformId: PlatformId,
     explicitMaterialIds: string[],
     includePlatformBindings = true,
-    includeDemoFallback = true
+    includeDemoFallback = true,
+    strictSelection = false
   ): {
     materials: CreatorModelMaterialItem[];
     availableImageIds: string[];
@@ -586,7 +626,7 @@ export class CreatorOrchestrator {
 
     // 2. Notes explicitly bound to this target platform (multi-target bindings supported)
     for (const note of project.notes) {
-      if (includePlatformBindings && note.boundPlatformIds.includes(platformId)) {
+      if (!strictSelection && includePlatformBindings && note.boundPlatformIds.includes(platformId)) {
         pushNote(note);
       }
     }
@@ -611,7 +651,7 @@ export class CreatorOrchestrator {
     const hasTextContext = materials.some(
       (item) => item.kind !== 'image' && (item.content.trim().length > 0 || item.title.trim().length > 0)
     );
-    if (!hasTextContext && (includeDemoFallback || !isBundledDemoRelease(project.material.sourcePath)) &&
+    if (!strictSelection && !hasTextContext && (includeDemoFallback || !isBundledDemoRelease(project.material.sourcePath)) &&
         (project.material.content.trim() || project.material.title.trim())) {
       materials.push({
         id: 'note_legacy_release',
@@ -625,15 +665,17 @@ export class CreatorOrchestrator {
 
     return {
       materials,
-      availableImageIds: project.material.images.map((img) => img.id)
+      availableImageIds: strictSelection
+        ? [...new Set(materials.flatMap(item => item.imageAssetId && imageById.has(item.imageAssetId) ? [item.imageAssetId] : []))]
+        : project.material.images.map((img) => img.id)
     };
   }
 
-  submitRun(input: CreatorRunSubmitInput): CreatorRunSubmitResponse {
-    const requestId =
-      typeof input.requestId === 'string' && input.requestId.trim()
-        ? input.requestId.trim()
-        : makeRequestId();
+  submitRun(input: CreatorRunSubmitInput, resumeBatch?: CreatorRunSnapshot): CreatorRunSubmitResponse {
+    const requestId = resumeBatch?.requestId ??
+      (typeof input.requestId === 'string' && input.requestId.trim() ? input.requestId.trim() : makeRequestId());
+    const reusable = resumeBatch && this.sharedArticleForRetry?.requestId === requestId
+      ? this.sharedArticleForRetry.source : null;
     const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : '';
     const materialIds = Array.isArray(input.materialIds)
       ? Array.from(new Set(input.materialIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)))
@@ -679,20 +721,25 @@ export class CreatorOrchestrator {
     }
 
     const projectAtSubmit = this.deps.getProject();
-    const sharedArticle = this.deps.shareArticleInBatch && !input.rewriteScope && requestedPlatforms.length > 1;
-    const sharedMaterials = sharedArticle ? this.resolveMaterialsForPlatform(projectAtSubmit, requestedPlatforms[0],
+    // The creator sheet is an explicit selection, not a request to reuse legacy
+    // project material, existing draft attachments, or any old platform bindings.
+    const selectedWorkflowMaterials = input.workspaceWorkflow
+      ? this.resolveMaterialsForPlatform(projectAtSubmit, requestedPlatforms[0], materialIds, false, false, true)
+      : undefined;
+    const sharedArticle = Boolean(resumeBatch) || (this.deps.shareArticleInBatch && !input.rewriteScope && requestedPlatforms.length > 1);
+    const sharedContext = sharedArticle ? selectedWorkflowMaterials ?? this.resolveMaterialsForPlatform(
+      projectAtSubmit, requestedPlatforms[0],
       [...materialIds, ...projectAtSubmit.notes
         .filter((note) => requestedPlatforms.every((platformId) => note.boundPlatformIds.includes(platformId)))
-        .map((note) => note.id)], false, !instruction).materials : [];
+        .map((note) => note.id)], false, !instruction) : undefined;
+    const sharedMaterials = sharedContext?.materials ?? [];
     const hasAnyBoundNotes = requestedPlatforms.some((platformId) =>
       projectAtSubmit.notes.some((note) => note.boundPlatformIds.includes(platformId))
     );
-    const hasAnyInput =
-      instruction.length > 0 ||
-      materialIds.length > 0 ||
-      hasAnyBoundNotes ||
-      projectAtSubmit.material.content.trim().length > 0;
-    if (!hasAnyInput || (sharedArticle && !instruction && sharedMaterials.length === 0)) {
+    const hasAnyInput = instruction.length > 0 || (selectedWorkflowMaterials
+      ? selectedWorkflowMaterials.materials.length > 0
+      : materialIds.length > 0 || hasAnyBoundNotes || projectAtSubmit.material.content.trim().length > 0);
+    if (!reusable && (!hasAnyInput || (sharedArticle && !instruction && sharedMaterials.length === 0))) {
       return {
         accepted: false,
         requestId,
@@ -702,16 +749,18 @@ export class CreatorOrchestrator {
     }
 
     const createdAt = nowIso();
-    const snapshot: CreatorRunSnapshot = {
+    const snapshot: CreatorRunSnapshot = resumeBatch ?? {
       requestId,
       instruction,
       materialIds,
       platformIds: [...requestedPlatforms],
+      ...(input.workspaceWorkflow ? { workspaceWorkflow: true } : {}),
       createdAt,
       finishedAt: null,
       results: {}
     };
 
+    snapshot.finishedAt = null;
     const tasksToLaunch: Array<{
       platformId: PlatformId;
       epoch: number;
@@ -774,16 +823,22 @@ export class CreatorOrchestrator {
       rewriteScope: input.rewriteScope
     });
     this.latestRunId = requestId;
+    if (!resumeBatch) this.sharedArticleForRetry = null;
 
-    this.emitEvent({ type: 'run-started', snapshot: structuredClone(snapshot) });
+    if (!resumeBatch) this.emitEvent({ type: 'run-started', snapshot: structuredClone(snapshot) });
     for (const task of tasksToLaunch) {
       const res = snapshot.results[task.platformId]!;
       this.emitEvent({ type: 'platform-updated', result: structuredClone(res) });
     }
 
     const settings = this.deps.getSettings();
-    let sharedResult: Promise<CreatorModelPlatformOutput> | null = null;
-    if (sharedArticle) {
+    const sharedContent = reusable?.content ??
+      [instruction, ...sharedMaterials.filter((item) => item.kind !== 'video').map((item) => item.content)].join('\n\n');
+    let sharedResult: Promise<CreatorModelPlatformOutput> | null = reusable ? Promise.resolve({
+      ok: true, platformId: 'csdn', draft: reusable.draft, modeUsed: reusable.modeUsed,
+      modelLabel: reusable.modelLabel, notice: '已复用本批次原文案，未再次调用模型。', latencyMs: 0
+    }) : null;
+    if (sharedArticle && !sharedResult) {
       const batchController = new AbortController();
       const onPlatformCancelled = () => {
         if (tasksToLaunch.every((task) => task.controller.signal.aborted)) batchController.abort();
@@ -791,9 +846,20 @@ export class CreatorOrchestrator {
       for (const task of tasksToLaunch) task.controller.signal.addEventListener('abort', onPlatformCancelled);
       sharedResult = Promise.resolve().then(() => this.executor({
         requestId, platformId: 'csdn', instruction, materials: sharedMaterials,
-        currentDraft: createEmptyDraft('csdn'), availableImageIds: projectAtSubmit.material.images.map((image) => image.id),
+        currentDraft: createEmptyDraft('csdn'), availableImageIds: sharedContext?.availableImageIds ?? [],
         settings: structuredClone(settings), signal: batchController.signal, sharedArticle: true
-      })).finally(() => {
+      })).then((article) => {
+        if (snapshot.workspaceWorkflow && this.latestRunId === requestId && article.ok && article.draft) {
+          this.sharedArticleForRetry = {
+            requestId,
+            source: {
+              draft: structuredClone(article.draft), modeUsed: article.modeUsed,
+              modelLabel: article.modelLabel, notice: article.notice, content: sharedContent
+            }
+          };
+        }
+        return article;
+      }).finally(() => {
         for (const task of tasksToLaunch) task.controller.signal.removeEventListener('abort', onPlatformCancelled);
       });
     }
@@ -803,7 +869,7 @@ export class CreatorOrchestrator {
         const taskKey = `${requestId}:${platformId}:${epoch}`;
 
         const currentProject = this.deps.getProject();
-        const { materials, availableImageIds } = this.resolveMaterialsForPlatform(
+        const { materials, availableImageIds } = selectedWorkflowMaterials ?? this.resolveMaterialsForPlatform(
           currentProject,
           platformId,
           materialIds
@@ -814,7 +880,9 @@ export class CreatorOrchestrator {
           platformId,
           instruction,
           materials,
-          currentDraft: structuredClone(currentProject.drafts[platformId] ?? createEmptyDraft(platformId)),
+          currentDraft: input.workspaceWorkflow && !input.rewriteScope
+            ? createEmptyDraft(platformId)
+            : structuredClone(currentProject.drafts[platformId] ?? createEmptyDraft(platformId)),
           availableImageIds,
           ...(input.rewriteScope && input.rewriteScope.platform === platformId
             ? { rewriteScope: { paragraphIndex: input.rewriteScope.paragraphIndex } }
@@ -831,7 +899,7 @@ export class CreatorOrchestrator {
             const article = await sharedResult;
             output = { ...article, platformId };
             if (article.ok && article.draft) {
-              const content = [instruction, ...sharedMaterials.filter((item) => item.kind !== 'video').map((item) => item.content)].join('\n\n');
+              const content = sharedContent;
               const selectedImages = [...new Set(materials.flatMap((item) =>
                 item.imageAssetId && availableImageIds.includes(item.imageAssetId) ? [item.imageAssetId] : []
               ))];
@@ -961,23 +1029,21 @@ export class CreatorOrchestrator {
         const currentEditSeq = this.draftEditSeqByPlatform[platformId] ?? 0;
         const conflictWithManualEdit = currentEditSeq !== baseEditSeq;
         const selectedVideoNote = materials.find((m) => m.kind === 'video');
-        const sanitizedDraft: PlatformDraft = {
-          ...producedDraft,
-          platform: platformId,
-          ...(isVideoPlatformId(platformId)
-            ? {
-                videoAssetId:
-                  producedDraft.videoAssetId ??
-                  currentProject.drafts[platformId]?.videoAssetId ??
-                  selectedVideoNote?.id ??
-                  null,
-                coverAssetId:
-                  producedDraft.coverAssetId ??
-                  currentProject.drafts[platformId]?.coverAssetId ??
-                  null
-              }
-            : {})
-        };
+        const sanitizedDraft: PlatformDraft = input.workspaceWorkflow
+          ? applyWorkflowMaterialSelection(platformId, producedDraft, materials, availableImageIds)
+          : {
+              ...producedDraft,
+              platform: platformId,
+              ...(isVideoPlatformId(platformId)
+                ? {
+                    videoAssetId: producedDraft.videoAssetId ??
+                      currentProject.drafts[platformId]?.videoAssetId ??
+                      selectedVideoNote?.id ?? null,
+                    coverAssetId: producedDraft.coverAssetId ??
+                      currentProject.drafts[platformId]?.coverAssetId ?? null
+                  }
+                : {})
+            };
 
         if (conflictWithManualEdit) {
           // NEVER overwrite user's manual edits silently! Hold as pending candidate until accepted.
@@ -1029,13 +1095,26 @@ export class CreatorOrchestrator {
         const platformLabel = PLATFORM_DISPLAY_NAMES[platformId] || platformId;
         const reason = `AI 生成 ${platformLabel} 稿件（${output.modeUsed === 'llm' ? output.modelLabel : '本地结构化'}）`;
         const saved = this.deps.saveProject(nextProject, reason, platformId);
-        const appliedProject = saved.ok ? saved.project : nextProject;
+        if (!saved.ok) {
+          const notice = '稿件已生成，但未保存到本地。原稿未被替换；可在编辑栏采纳候选稿，无需重新生成。';
+          this.pendingCandidatesByPlatform[platformId] = {
+            requestId, platformId, platformEpoch: epoch, draft: structuredClone(sanitizedDraft),
+            modeUsed: output.modeUsed, modelLabel: output.modelLabel, notice, createdAt: finishedAt, instruction
+          };
+          const failed: CreatorPlatformResult = {
+            requestId, platformId, platformEpoch: epoch, status: 'failed',
+            modeUsed: output.modeUsed, modelLabel: output.modelLabel, notice,
+            error: { code: 'INTERNAL_ERROR', message: notice, retryable: false },
+            startedAt, finishedAt, latencyMs
+          };
+          snapshot.results[platformId] = failed;
+          this.latestResultsByPlatform[platformId] = failed;
+          this.emitEvent({ type: 'platform-updated', result: structuredClone(failed) });
+          return;
+        }
         delete this.pendingCandidatesByPlatform[platformId];
-        this.deps.onProjectUpdated?.(appliedProject);
-
-        const successNotice = saved.readOnlyBlocked
-          ? '当前处于高版本只读保护态，生成结果仅保留在内存中，未覆写磁盘原文件。'
-          : output.notice;
+        this.deps.onProjectUpdated?.(saved.project);
+        const successNotice = output.notice;
 
         const succeededResult: CreatorPlatformResult = {
           requestId,
@@ -1146,6 +1225,32 @@ export class CreatorOrchestrator {
       };
     }
 
+    if (this.deps.getMigrationInfo?.().readOnlyFutureVersion) {
+      return { accepted: false, requestId: fallbackRequestId ?? makeRequestId(), rejectedReason: 'INVALID_REQUEST', message: '当前项目只读，不能重试生成。' };
+    }
+    const batch = fallbackRequestId ? this.runsById.get(fallbackRequestId) : undefined;
+    if (batch?.workspaceWorkflow && batch.platformIds.length > 1) {
+      const reject = (message: string, rejectedReason: CreatorErrorCode = 'INVALID_REQUEST'): CreatorRunSubmitResponse =>
+        ({ accepted: false, requestId: batch.requestId, rejectedReason, message });
+      if (batch.requestId !== this.latestRunId || !batch.finishedAt || this.activeByPlatform.size > 0) {
+        return reject('请等待当前任务完成，再在当前批次中重试。');
+      }
+      if (!batch.platformIds.includes(req.platformId) || !['failed', 'aborted', 'stale'].includes(batch.results[req.platformId]?.status ?? '')) {
+        return reject('只有当前批次未完成的平台可单独重试。');
+      }
+      if (this.pendingCandidatesByPlatform[req.platformId]) {
+        return reject('本平台已有候选稿，请先在编辑栏采纳或保留手稿，无需重新生成。');
+      }
+      if (this.sharedArticleForRetry?.requestId !== batch.requestId &&
+        batch.platformIds.some((id) => batch.results[id]?.status === 'succeeded' || this.pendingCandidatesByPlatform[id]?.requestId === batch.requestId)) {
+        return reject('该旧批次的共用原文未保存。为避免产生不同的稿件，不能单平台重新生成；可保留现稿或发起新批次。');
+      }
+      return this.submitRun({
+        instruction: savedInput.instruction, materialIds: savedInput.materialIds,
+        platformIds: [req.platformId], workspaceWorkflow: true
+      }, batch);
+    }
+
     return this.submitRun({
       instruction: savedInput.instruction,
       materialIds: savedInput.materialIds,
@@ -1182,7 +1287,8 @@ export class CreatorOrchestrator {
       platform: platformId,
       xhs: preAcceptDrafts.xhs,
       csdn: preAcceptDrafts.csdn,
-      drafts: preAcceptDrafts
+      drafts: preAcceptDrafts,
+      media: collectRevisionMedia(currentProject, preAcceptDrafts)
     };
 
     const nextProject: ProjectDocumentV3 = {
@@ -1210,7 +1316,8 @@ export class CreatorOrchestrator {
 
     const latestRes = this.latestResultsByPlatform[platformId];
     if (latestRes && latestRes.requestId === candidate.requestId) {
-      const accepted = { ...latestRes, conflictWithManualEdit: false,
+      const accepted: CreatorPlatformResult = { ...latestRes, status: 'succeeded', error: undefined,
+        draft: structuredClone(candidate.draft), conflictWithManualEdit: false,
         notice: '已先自动备份原手稿并采纳本次 AI 候选稿。' };
       this.latestResultsByPlatform[platformId] = accepted;
       const run = this.runsById.get(candidate.requestId);

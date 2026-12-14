@@ -26,6 +26,7 @@ export interface BilibiliResult extends Omit<AdapterResult, 'platform'> {
 
 export interface BilibiliDomSnapshot extends WebVideoDomSnapshot {
   hasTagInput: boolean;
+  hasExplicitUploadReceipt?: boolean;
   tagValue: string;
   tagChips: string[];
 }
@@ -234,6 +235,11 @@ export async function snapshotBilibiliDom(wc: AdapterWebContentsLike): Promise<B
         const mediaPreview = [...document.querySelectorAll('video, [class*="preview"] video, [class*="preview"] img')]
           .find(isVisible) || null;
 
+        const receipt = [...document.querySelectorAll('span,div,p,[role="status"]')].some(e => {
+          if (!isVisible(e)) return false;
+          const label = (e.innerText || '').trim();
+          return /^(?:视频)?上传(?:完成|成功)[。！!]?$/u.test(label);
+        });
         let uploadState = 'idle';
         if (rawText.includes('上传失败') || rawText.includes('上传出错')) uploadState = 'failed';
         else if (rawText.includes('上传中') || rawText.includes('正在上传') || rawText.includes('转码中')) uploadState = 'uploading';
@@ -262,6 +268,7 @@ export async function snapshotBilibiliDom(wc: AdapterWebContentsLike): Promise<B
           draftButtonLabel: draftBtn ? (draftBtn.innerText || draftBtn.textContent || '').trim() : '',
           uploadState,
           hasMediaPreview: Boolean(mediaPreview),
+          hasExplicitUploadReceipt: receipt,
           publishButtonEnabled,
           manualVerificationRequired,
           titleValue: titleEl ? String(titleEl.value || '') : '',
@@ -329,7 +336,7 @@ async function waitForBilibiliUploadReadiness(
       return { ok: false, status: 'upload_failed', snapshot: snap, error: 'B 站页面提示视频上传失败，未触发任何发布动作。' };
     }
     const ready =
-      snap.uploadState === 'completed' && snap.hasMediaPreview && snap.publishButtonEnabled;
+      snap.uploadState === 'completed' && (snap.hasExplicitUploadReceipt === true || (snap.hasMediaPreview && snap.publishButtonEnabled));
     stable = ready ? stable + 1 : 0;
     if (stable >= requiredStable) return { ok: true, snapshot: snap };
     await pause(pollIntervalMs);
@@ -347,7 +354,7 @@ async function waitForBilibiliUploadReadiness(
     ok: false,
     status: 'upload_timeout',
     snapshot: snap,
-    error: '等待 B 站上传完成回执超时（需同时满足上传完成提示、视频预览与投稿按钮就绪），未触发发布。'
+    error: '未能确认 B 站已完成视频上传；这不等于上传失败。请在工作卡片查看上传进度，未触发发布。'
   };
 }
 

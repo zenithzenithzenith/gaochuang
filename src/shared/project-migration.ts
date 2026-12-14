@@ -1,8 +1,13 @@
 import { getRevisionDraft } from './review-history';
+import { archiveDeletedNoteInRevisions, collectRevisionMedia, recoverRevisionMedia } from './revision-media';
+export { collectRevisionMedia } from './revision-media';
 import type {
   DeliveryStageStatus,
   DevtoDeliveryStatus,
   DraftRevision,
+  DraftRevisionMedia,
+  RevisionMediaRecovery,
+  RevisionMediaFingerprint,
   ImageAsset,
   PlatformDraft,
   PlatformId,
@@ -489,6 +494,10 @@ function sanitizeYouTubeStatus(raw: unknown): YouTubeDeliveryStatus {
     videoId: typeof raw.videoId === 'string' ? raw.videoId : null,
     privacyStatus,
     privacyVerified,
+    ...(typeof raw.videoTargetKey === 'string' ? { videoTargetKey: raw.videoTargetKey } : {}),
+    ...(typeof raw.draftDeliveryKey === 'string' ? { draftDeliveryKey: raw.draftDeliveryKey } : {}),
+    ...(typeof raw.videoContentHash === 'string' && /^[a-f0-9]{64}$/.test(raw.videoContentHash) ? { videoContentHash: raw.videoContentHash } : {}),
+    ...(typeof raw.coverContentHash === 'string' && /^[a-f0-9]{64}$/.test(raw.coverContentHash) ? { coverContentHash: raw.coverContentHash } : {}),
     studioUrl: typeof raw.studioUrl === 'string' ? raw.studioUrl : null,
     uploadedAt: typeof raw.uploadedAt === 'string' ? raw.uploadedAt : null,
     thumbnailApplied: Boolean(raw.thumbnailApplied),
@@ -511,6 +520,9 @@ function sanitizeWechatMpStatus(raw: unknown): WechatMpDeliveryStatus {
     mediaId: typeof raw.mediaId === 'string' ? raw.mediaId : null,
     coverMediaId: typeof raw.coverMediaId === 'string' ? raw.coverMediaId : null,
     titleSnapshot: typeof raw.titleSnapshot === 'string' ? raw.titleSnapshot : '',
+    firstCreatePendingAt: typeof raw.firstCreatePendingAt === 'string' && raw.firstCreatePendingAt.trim() ? raw.firstCreatePendingAt
+      : !raw.mediaId && typeof raw.lastError === 'string' && raw.lastError.includes('无法确认草稿是否已创建')
+        ? 'legacy-unconfirmed' : null,
     contentHash: typeof raw.contentHash === 'string' ? raw.contentHash : null,
     lastSavedAt: typeof raw.lastSavedAt === 'string' ? raw.lastSavedAt : null,
     lastVerifiedAt: typeof raw.lastVerifiedAt === 'string' ? raw.lastVerifiedAt : null,
@@ -594,6 +606,8 @@ function sanitizeTikTokStatus(raw: unknown): TikTokDeliveryStatus {
         : 'idle',
     publishId: typeof raw.publishId === 'string' && raw.publishId.trim() ? raw.publishId.trim() : null,
     uploadStatus,
+    ...(typeof raw.draftDeliveryKey === 'string' ? { draftDeliveryKey: raw.draftDeliveryKey } : {}),
+    ...(typeof raw.videoContentHash === 'string' && /^[a-f0-9]{64}$/.test(raw.videoContentHash) ? { videoContentHash: raw.videoContentHash } : {}),
     videoAssetId: typeof raw.videoAssetId === 'string' && raw.videoAssetId.trim() ? raw.videoAssetId.trim() : null,
     videoFileFingerprint:
       typeof raw.videoFileFingerprint === 'string' && raw.videoFileFingerprint.trim()
@@ -619,6 +633,9 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
   const xhsVerifyRaw = raw.xhsVerifyMethod;
   const csdnVerifyRaw = raw.csdnVerifyMethod;
   const savedContent = isPlainRecord(raw.csdnSavedContent) ? raw.csdnSavedContent : null;
+  const xhsSaved = isPlainRecord(raw.xhsSavedContent) ? raw.xhsSavedContent : null;
+  const imageSources = (value: unknown) => Array.isArray(value) ? value.filter((src): src is string =>
+    typeof src === 'string' && src.length <= 8192 && /^https?:\/\//i.test(src)).slice(0, 100) : undefined;
 
   return {
     ...(typeof raw.csdnDraftSavedAt === 'string' ? { csdnDraftSavedAt: raw.csdnDraftSavedAt } : {}),
@@ -633,6 +650,13 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
           }
         }
       : {}),
+    ...(imageSources(raw.csdnSavedImageSources) ? { csdnSavedImageSources: imageSources(raw.csdnSavedImageSources) } : {}),
+    ...(imageSources(raw.xhsSavedImageSources) ? { xhsSavedImageSources: imageSources(raw.xhsSavedImageSources) } : {}),
+    ...(typeof raw.xhsSavedDraftUrl === 'string' ? { xhsSavedDraftUrl: raw.xhsSavedDraftUrl } : {}),
+    ...(xhsSaved && typeof xhsSaved.title === 'string' && typeof xhsSaved.body === 'string' ? {
+      xhsSavedContent: { title: xhsSaved.title, body: xhsSaved.body, imageIds: Array.isArray(xhsSaved.imageIds)
+        ? xhsSaved.imageIds.filter((id): id is string => typeof id === 'string') : [] }
+    } : {}),
     localSavedAt: typeof raw.localSavedAt === 'string' ? raw.localSavedAt : null,
     localFilePath: projectFilePath,
     xhsFilledAt: typeof raw.xhsFilledAt === 'string' ? raw.xhsFilledAt : null,
@@ -697,6 +721,46 @@ function sanitizeRevisions(raw: unknown, warnings: string[]): DraftRevision[] {
         }
       }
     }
+    let media: DraftRevisionMedia | undefined;
+    if (isPlainRecord(item.media)) {
+      const referenceDrafts = { xhs, csdn, ...extraDrafts };
+      const imageIds = new Set<string>();
+      const videoIds = new Set<string>();
+      for (const draft of Object.values(referenceDrafts)) {
+        if (!draft) continue;
+        for (const id of draft.imageIds) imageIds.add(id);
+        if (draft.coverAssetId) imageIds.add(draft.coverAssetId);
+        if (draft.videoAssetId) videoIds.add(draft.videoAssetId);
+      }
+      const images = (Array.isArray(item.media.images) ? item.media.images : []).flatMap((raw, index) => {
+        if (!isPlainRecord(raw) || typeof raw.id !== 'string' || !imageIds.has(raw.id)) return [];
+        const image = sanitizeImageAsset(raw, index, undefined, warnings);
+        if (!image) return [];
+        const { previewDataUrl: _omit, ...metadata } = image;
+        return [metadata];
+      });
+      const notes = (Array.isArray(item.media.notes) ? item.media.notes : []).flatMap((raw, index) => {
+        if (!isPlainRecord(raw) || typeof raw.id !== 'string' || !raw.id.trim() ||
+            !((raw.kind === 'video' && videoIds.has(raw.id)) ||
+              (raw.kind === 'image' && typeof raw.imageAssetId === 'string' && imageIds.has(raw.imageAssetId)))) return [];
+        const note = sanitizeNote(raw, index, typeof item.createdAt === 'string' ? item.createdAt : '');
+        return note ? [note] : [];
+      });
+      const fingerprints = (Array.isArray(item.media.fingerprints) ? item.media.fingerprints : []).flatMap(raw => {
+        if (!isPlainRecord(raw) || (raw.kind !== 'image' && raw.kind !== 'video') ||
+            typeof raw.id !== 'string' || typeof raw.sizeBytes !== 'number' ||
+            !Number.isSafeInteger(raw.sizeBytes) || raw.sizeBytes <= 0 ||
+            typeof raw.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(raw.sha256) ||
+            (raw.mode !== 'full' && raw.mode !== 'sampled') ||
+            (raw.mode === 'sampled' && (typeof raw.mtimeMs !== 'number' || !Number.isFinite(raw.mtimeMs)))) return [];
+        if (raw.kind === 'image' ? !images.some(asset => asset.id === raw.id)
+          : !notes.some(note => note.kind === 'video' && note.id === raw.id)) return [];
+        const stamp: RevisionMediaFingerprint = { kind:raw.kind, id:raw.id, sizeBytes:raw.sizeBytes,
+          sha256:raw.sha256, mode:raw.mode, ...(typeof raw.mtimeMs === 'number' ? { mtimeMs:raw.mtimeMs } : {}) };
+        return [stamp];
+      });
+      if (images.length || notes.length) media = { images, notes, ...(fingerprints.length ? { fingerprints } : {}) };
+    }
     out.push({
       id: typeof item.id === 'string' && item.id.trim() ? item.id : `rev_legacy_${index + 1}`,
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
@@ -704,7 +768,8 @@ function sanitizeRevisions(raw: unknown, warnings: string[]): DraftRevision[] {
       platform,
       xhs,
       csdn,
-      ...(extraDrafts ? { drafts: extraDrafts } : {})
+      ...(extraDrafts ? { drafts: extraDrafts } : {}),
+      ...(media ? { media } : {})
     });
   });
 
@@ -1129,7 +1194,8 @@ export function prepareProjectForSave(
   projectFilePath: string,
   revisionReason?: string,
   revisionPlatform: PlatformId | 'both' | 'all' = 'both',
-  savedAt = formatLocalTimestamp()
+  savedAt = formatLocalTimestamp(),
+  fingerprintMedia?: (media: DraftRevisionMedia) => DraftRevisionMedia
 ): {
   savedAt: string;
   project: ProjectDocumentV3;
@@ -1153,6 +1219,8 @@ export function prepareProjectForSave(
 
   if (revisionReason && revisionReason.trim()) {
     const snapDrafts = buildRevisionDraftMap(normalizedDrafts);
+    const knownMedia = collectRevisionMedia(project, snapDrafts);
+    const media = knownMedia && fingerprintMedia ? fingerprintMedia(knownMedia) : knownMedia;
     const snap: DraftRevision = {
       id: `rev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       createdAt: savedAt,
@@ -1160,7 +1228,8 @@ export function prepareProjectForSave(
       platform: revisionPlatform,
       xhs: snapDrafts.xhs,
       csdn: snapDrafts.csdn,
-      drafts: snapDrafts
+      drafts: snapDrafts,
+      ...(media ? { media } : {})
     };
     revisions.unshift(snap);
     if (revisions.length > MAX_PROJECT_REVISIONS) {
@@ -1199,12 +1268,16 @@ export function restoreRevisionForPlatform(
   project: ProjectDocumentV3,
   revisionId: string,
   target: PlatformId | 'both' | 'all',
-  savedAt = formatLocalTimestamp()
+  savedAt = formatLocalTimestamp(),
+  canReadMedia?: (source: string) => boolean,
+  fingerprintMedia?: (media: DraftRevisionMedia) => DraftRevisionMedia,
+  matchesFingerprint?: (source: string, fingerprint: RevisionMediaFingerprint) => boolean
 ): {
   ok: boolean;
   project: ProjectDocumentV3;
   backupRevision?: DraftRevision;
   restoredRevision?: DraftRevision;
+  mediaRecovery?: RevisionMediaRecovery;
   error?: string;
 } {
   const targetRevision = project.revisions.find((rev) => rev.id === revisionId);
@@ -1232,6 +1305,8 @@ export function restoreRevisionForPlatform(
   }
 
   const currentSnapshot = buildRevisionDraftMap(project.drafts);
+  const knownMedia = collectRevisionMedia(project, currentSnapshot);
+  const previousMedia = knownMedia && fingerprintMedia ? fingerprintMedia(knownMedia) : knownMedia;
   const backupRevision: DraftRevision = {
     id: `rev_pre_restore_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     createdAt: savedAt,
@@ -1239,7 +1314,8 @@ export function restoreRevisionForPlatform(
     platform: target,
     xhs: currentSnapshot.xhs,
     csdn: currentSnapshot.csdn,
-    drafts: currentSnapshot
+    drafts: currentSnapshot,
+    ...(previousMedia ? { media: previousMedia } : {})
   };
 
   const nextDrafts: Record<PlatformId, PlatformDraft> = { ...project.drafts };
@@ -1251,14 +1327,19 @@ export function restoreRevisionForPlatform(
   }
 
   const nextRevisions = [backupRevision, ...project.revisions].slice(0, MAX_PROJECT_REVISIONS);
+  const recoveredMedia = canReadMedia
+    ? recoverRevisionMedia(project, targetRevision, targetPlatforms, nextDrafts, canReadMedia, matchesFingerprint)
+    : undefined;
 
   return {
     ok: true,
     backupRevision,
     restoredRevision: targetRevision,
+    ...(recoveredMedia ? { mediaRecovery: recoveredMedia.report } : {}),
     project: {
       ...project,
       drafts: nextDrafts,
+      ...(recoveredMedia ? { notes: recoveredMedia.notes, material: { ...project.material, images: recoveredMedia.images } } : {}),
       revisions: nextRevisions
     }
   };
@@ -1350,9 +1431,12 @@ export function deleteMaterialNote(
   project: ProjectDocumentV3,
   noteId: string
 ): ProjectDocumentV3 {
+  const note = project.notes.find(item => item.id === noteId);
+  if (!note) return project;
   return {
     ...project,
-    notes: project.notes.filter((note) => note.id !== noteId)
+    notes: project.notes.filter(item => item.id !== noteId),
+    revisions: archiveDeletedNoteInRevisions(project, note)
   };
 }
 

@@ -31,17 +31,28 @@ import {
 export { KUAISHOU_DRAFTBOX_URL, KUAISHOU_UPLOAD_URL };
 
 const KUAISHOU_VIDEO_INPUT_SELECTORS = [
-  'input[type="file"][accept*="video"]',
-  'input[type="file"]'
+  'input[type="file"][accept*="video"],input[type="file"][accept*=".mp4"]'
 ] as const;
 
 const KUAISHOU_DESC_SELECTORS = [
-  '[data-gc-kuaishou-desc="true"]',
-  'div[contenteditable="true"]',
-  '[contenteditable="true"]'
+  '[data-gc-kuaishou-desc="true"]'
 ] as const;
 
-export async function snapshotKuaishouDom(wc: AdapterWebContentsLike): Promise<WebVideoDomSnapshot> {
+export interface KuaishouDomSnapshot extends WebVideoDomSnapshot {
+  videoWorkPreview?: boolean;
+}
+
+export function canResumeKuaishouVideo(snap: KuaishouDomSnapshot): boolean {
+  try {
+    const url = new URL(snap.url);
+    return url.origin === 'https://cp.kuaishou.com' && url.pathname === '/article/publish/video' &&
+      snap.state === 'editor_ready' && !snap.manualVerificationRequired &&
+      snap.uploadState !== 'failed' && snap.hasDescriptionEditor &&
+      (snap.videoWorkPreview ?? (snap.hasMediaPreview && snap.uploadState === 'completed'));
+  } catch { return false; }
+}
+
+export async function snapshotKuaishouDom(wc: AdapterWebContentsLike): Promise<KuaishouDomSnapshot> {
   const url = wc.getURL() || '';
   if (wc.isDestroyed()) {
     return {
@@ -81,7 +92,15 @@ export async function snapshotKuaishouDom(wc: AdapterWebContentsLike): Promise<W
         const loginHit = /passport\\.kuaishou\\.com|\\/login(?:[/?#]|$)/i.test(href) ||
           loginFormVisible ||
           loginMarkers.some((m) => rawText.includes(m));
-        const manualVerificationRequired = manualMarkers.some((m) => rawText.includes(m));
+        const hasIdentityDialog = [...document.querySelectorAll('iframe[src]')].some(frame => {
+          try {
+            const url = new URL(frame.src, location.href);
+            const rect = frame.getBoundingClientRect();
+            return url.origin === 'https://passport.kuaishou.com' && url.pathname === '/pc/identity/qrcode' &&
+              rect.width > 0 && rect.height > 0 && getComputedStyle(frame).visibility !== 'hidden';
+          } catch { return false; }
+        });
+        const manualVerificationRequired = hasIdentityDialog || manualMarkers.some((m) => rawText.includes(m));
 
         const isVisible = (el) => {
           if (!el || !el.isConnected) return false;
@@ -91,39 +110,39 @@ export async function snapshotKuaishouDom(wc: AdapterWebContentsLike): Promise<W
           return r.width > 0 && r.height > 0;
         };
 
-        const videoInput = document.querySelector('input[type="file"][accept*="video"], input[type="file"]');
+        const videoInput = document.querySelector('input[type="file"][accept*="video"], input[type="file"][accept*=".mp4"]');
         const uploadBtn = [...document.querySelectorAll('button[class^="_upload-btn"], button, [role="button"]')].find((b) => {
           if (!isVisible(b)) return false;
           const t = (b.innerText || b.textContent || '').trim();
           return t.includes('上传视频') || (b.className || '').startsWith('_upload-btn');
         }) || null;
 
-        // Multi-strategy Kuaishou description editor resolution anchored near 「描述」 label
+        // Resolve the author's description, not a search, comment or tag field.
+        const editable = 'textarea,[contenteditable="true"],[contenteditable="plaintext-only"]';
+        const writable = el => isVisible(el) && !el.disabled && !el.readOnly &&
+          !el.closest('aside,nav,header,[role="dialog"]') &&
+          !/搜索|评论|话题|地点|声明/.test([el.getAttribute('placeholder'),el.getAttribute('data-placeholder'),el.getAttribute('aria-label')].join(' '));
+        const unique = group => {
+          const fields = [...group.querySelectorAll(editable)].filter(writable);
+          return fields.length === 1 ? fields[0] : null;
+        };
         let descEl = null;
-        const labelNode = [...document.querySelectorAll('label, span, div')].find((el) => {
-          if (!isVisible(el)) return false;
-          const t = (el.innerText || el.textContent || '').trim();
-          return t === '描述' || t === '作品描述';
-        }) || null;
-        if (labelNode) {
-          const sibling = labelNode.nextElementSibling;
-          if (sibling && isVisible(sibling)) {
-            if (sibling.getAttribute('contenteditable') === 'true') {
-              descEl = sibling;
-            } else {
-              descEl = sibling.querySelector('[contenteditable="true"]') || null;
-            }
-          }
-          if (!descEl && labelNode.parentElement) {
-            descEl = [...labelNode.parentElement.querySelectorAll('[contenteditable="true"]')].find(isVisible) || null;
+        const marked = [...document.querySelectorAll(editable)].filter(el => writable(el) &&
+          /作品描述|添加描述/.test([el.getAttribute('placeholder'),el.getAttribute('data-placeholder'),el.getAttribute('aria-label')].join(' ')));
+        if (marked.length === 1) descEl = marked[0];
+        for (const label of [...document.querySelectorAll('label,span,div')]) {
+          if (descEl) break;
+          if (!isVisible(label) || label.childElementCount ||
+              !/^(作品描述|描述)[：:]?$/.test((label.innerText || label.textContent || '').trim())) continue;
+          if (label.control && writable(label.control) && label.control.matches(editable)) { descEl = label.control; break; }
+          for (const group of [label.nextElementSibling,label.parentElement,label.parentElement?.parentElement]) {
+            if (!group || group === document.body) continue;
+            descEl = group.matches(editable) && writable(group) ? group : unique(group);
+            if (descEl) break;
           }
         }
-        if (!descEl) {
-          descEl = [...document.querySelectorAll('div[contenteditable="true"], [contenteditable="true"]')].find(isVisible) || null;
-        }
-        if (descEl) {
-          descEl.setAttribute('data-gc-kuaishou-desc', 'true');
-        }
+        if (!descEl && /作品描述|发布视频/.test(rawText)) descEl = unique(document);
+        if (descEl) descEl.setAttribute('data-gc-kuaishou-desc', 'true');
 
         const coverLabel = [...document.querySelectorAll('span, div')].find((el) => {
           if (!isVisible(el)) return false;
@@ -157,7 +176,19 @@ export async function snapshotKuaishouDom(wc: AdapterWebContentsLike): Promise<W
           uploadState = 'completed';
         }
 
-        const descText = descEl ? String(descEl.innerText || descEl.textContent || '') : '';
+        const exactVisible = (selectors, labels) => [...document.querySelectorAll(selectors)].some(el =>
+          isVisible(el) && (!el.childElementCount || el.matches('button,a,[role="button"],[role="tab"]')) &&
+          labels.includes((el.innerText || el.textContent || '').trim()));
+        // The installed creator center uses a phone preview and cover thumbnails,
+        // not necessarily an HTML video. Require the specific video editor and its controls.
+        const videoHeading = exactVisible('h1,h2,h3,h4,div,span,p',['发布视频']);
+        const uploadAction = exactVisible('button,[role="button"],span,div',['重新上传','更换视频']);
+        const workPreview = exactVisible('button,a,li,label,[role="button"],[role="tab"],span,div',['预览作品']);
+        const videoWorkPreview = location.origin === 'https://cp.kuaishou.com' &&
+          location.pathname === '/article/publish/video' && Boolean(descEl) &&
+          (videoHeading && uploadAction && workPreview || Boolean(document.querySelector('video')) && uploadState === 'completed');
+        if (videoWorkPreview && uploadState === 'idle') uploadState = 'completed';
+        const descText = descEl ? String(descEl.tagName === 'TEXTAREA' ? descEl.value : descEl.innerText || descEl.textContent || '') : '';
         const tags = [...descText.matchAll(/#([^#\\s]+)/g)].map((m) => m[1]).filter(Boolean);
 
         let state = 'unknown';
@@ -176,7 +207,8 @@ export async function snapshotKuaishouDom(wc: AdapterWebContentsLike): Promise<W
           hasDraftButton: Boolean(draftBtn),
           draftButtonLabel: draftBtn ? (draftBtn.innerText || draftBtn.textContent || '').trim() : '',
           uploadState,
-          hasMediaPreview: Boolean(mediaPreview),
+          hasMediaPreview: Boolean(mediaPreview) || videoWorkPreview,
+          videoWorkPreview,
           publishButtonEnabled,
           manualVerificationRequired,
           titleValue: '',
@@ -186,7 +218,7 @@ export async function snapshotKuaishouDom(wc: AdapterWebContentsLike): Promise<W
         };
       })()`,
       true
-    )) as WebVideoDomSnapshot;
+    )) as KuaishouDomSnapshot;
   } catch {
     return {
       url,
@@ -332,27 +364,17 @@ export async function fillKuaishouDraft(
   media: VideoDraftMedia,
   options?: WebVideoFillOptions
 ): Promise<AdapterResult> {
-  const validation = validateKuaishouDraft(draft, media);
-  if (!validation.valid || !media.videoPath) {
-    return {
-      ok: false,
-      platform: 'kuaishou',
-      status: 'invalid_draft',
-      message: validation.errors[0] || '快手稿件校验未通过，请检查文案长度（≤1000 字）与视频绑定。',
-      details: { errors: validation.errors }
-    };
-  }
-  if (!fs.existsSync(media.videoPath)) {
-    return {
-      ok: false,
-      platform: 'kuaishou',
-      status: 'media_missing',
-      message: `绑定的本地视频文件不存在：${media.videoPath}`,
-      manualSteps: fallbackManualSteps('kuaishou')
-    };
+  let snap = await snapshotKuaishouDom(wc);
+  const resume = canResumeKuaishouVideo(snap);
+  const validation = validateKuaishouDraft(draft);
+  if (!validation.valid) return {
+    ok:false,platform:'kuaishou',status:'invalid_draft',message:validation.errors[0] || '快手文案校验未通过。'
+  };
+  if (!resume && (!media.videoPath || !fs.existsSync(media.videoPath)) && !snap.manualVerificationRequired && snap.state !== 'login_required') {
+    return { ok:false,platform:'kuaishou',status:media.videoPath?'media_missing':'invalid_draft',
+      message:'没有可用的本地视频，网页也未显示可续写的视频预览。稿件已保留。' };
   }
 
-  let snap = await snapshotKuaishouDom(wc);
   if (snap.state === 'login_required') {
     return {
       ok: false,
@@ -412,10 +434,21 @@ export async function fillKuaishouDraft(
     };
   }
 
+  const mergedCaption = composeKuaishouCaption(draft.title, draft.body);
+  const topics = (draft.topics || []).map(t => t.replace(/^#+/,'').trim()).filter(Boolean);
+  const expected = normalizeInlineText([mergedCaption, ...topics.map(t => '#'+t)].filter(Boolean).join(' '));
+  const oldCaption = normalizeInlineText(snap.descriptionText);
+  if (oldCaption && oldCaption !== expected) return {
+    ok:false,platform:'kuaishou',status:'existing_content',
+    message:'快手作品描述已有不同文字，未覆盖，也未替换视频。'
+  };
+
   const filledFields: string[] = [];
 
-  // 1. Attach video file
-  if (snap.hasVideoInput) {
+  // Never choose another file when the official editor already has a video.
+  if (resume || snap.uploadState === 'uploading' || snap.uploadState === 'completed') {
+    filledFields.push('existing_video');
+  } else if (snap.hasVideoInput && media.videoPath) {
     const vidAttached = await attachFileToInput(wc, KUAISHOU_VIDEO_INPUT_SELECTORS, [media.videoPath], options, false);
     if (!vidAttached.ok) {
       return {
@@ -429,13 +462,13 @@ export async function fillKuaishouDraft(
     filledFields.push('video');
   }
 
-  await dismissKnownOverlays(wc);
+  if (!resume) await dismissKnownOverlays(wc);
 
   // Wait for Kuaishou merged description editor
   const editorWaitStep = Math.min(options?.pollIntervalMs ?? 400, 400);
   for (let i = 0; i < 25; i += 1) {
     snap = await snapshotKuaishouDom(wc);
-    if (snap.hasDescriptionEditor || snap.state === 'login_required' || snap.uploadState === 'failed') {
+    if (snap.hasDescriptionEditor || snap.state === 'login_required' || snap.manualVerificationRequired || snap.uploadState === 'failed') {
       break;
     }
     await pause(editorWaitStep);
@@ -461,8 +494,12 @@ export async function fillKuaishouDraft(
   }
 
   // 2. Merge title + description into the single Kuaishou caption box + tags
-  const mergedCaption = composeKuaishouCaption(draft.title, draft.body);
-  const fillRes = await fillRichTextEditorWithTags(
+  const observed = normalizeInlineText(snap.descriptionText);
+  if (observed && observed !== expected) return {
+    ok:false,platform:'kuaishou',status:'existing_content',
+    message:'快手作品描述已有不同文字，未覆盖，也未替换视频。'
+  };
+  const fillRes = observed === expected ? {ok:true,readback:snap.descriptionText} : await fillRichTextEditorWithTags(
     wc,
     KUAISHOU_DESC_SELECTORS,
     mergedCaption,
@@ -492,7 +529,19 @@ export async function fillKuaishouDraft(
   if ((draft.topics || []).length > 0) filledFields.push('tags');
 
   // 3. Verify upload completion (READ-ONLY — never clicks publish!)
-  const readyRes = await waitForUploadReadiness(wc, 'kuaishou', snapshotKuaishouDom, options);
+  await pause(Math.min(options?.pollIntervalMs ?? 250,250));
+  const readback = await snapshotKuaishouDom(wc);
+  if (readback.manualVerificationRequired || readback.state === 'login_required') {
+    return {ok:false,platform:'kuaishou',status:'manual_verification_required',
+      message:'快手当前显示登录或安全验证，文案未确认。请先在工作卡片处理。'};
+  }
+  if (normalizeInlineText(readback.descriptionText) !== expected) return {
+    ok:false,platform:'kuaishou',status:'field_verify_failed',
+    message:'快手作品描述没有完整保留标题、正文与话题。请核对右侧，本地稿件未改。'
+  };
+  const readyRes = canResumeKuaishouVideo(readback)
+    ? {ok:true,snapshot:readback,status:undefined,error:undefined}
+    : await waitForUploadReadiness(wc, 'kuaishou', snapshotKuaishouDom, options, snapshot => canResumeKuaishouVideo(snapshot));
   if (!readyRes.ok) {
     return {
       ok: false,
@@ -506,7 +555,7 @@ export async function fillKuaishouDraft(
 
   // 4. Optional cover upload
   let coverWarning: string | undefined;
-  if (media.coverPath && fs.existsSync(media.coverPath)) {
+  if (!resume && media.coverPath && fs.existsSync(media.coverPath)) {
     const coverRes = await applyKuaishouCover(wc, media.coverPath, options);
     if (coverRes.ok) {
       filledFields.push('cover');
@@ -520,7 +569,7 @@ export async function fillKuaishouDraft(
     ok: true,
     platform: 'kuaishou',
     status: 'filled_awaiting_confirm',
-    message: coverWarning
+    message: resume ? '快手沿用已上传的视频，作品描述和话题已回读；未重新上传或发布。' : coverWarning
       ? `已将视频与合并文案填入快手（封面未自动应用：${coverWarning}），当前状态：已填入，待人工确认。请停留在官方页面核对后亲自发布。`
       : `已将视频、合并文案（标题+简介）与话题填入快手并核对上传完成（${filledFields.join(' / ')}），当前状态：已填入，待人工确认。未触发发布，请由作者在官方页面确认发布。`,
     details: {

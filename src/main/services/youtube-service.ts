@@ -822,7 +822,9 @@ export class YouTubeDesktopService {
   private async uploadThumbnailOnly(
     videoId: string,
     coverPath: string,
-    accessToken: string
+    accessToken: string,
+    expectedCoverHash?: string | null,
+    allowCoverUpload?: () => Promise<boolean> | boolean
   ): Promise<{ ok: boolean; error?: string }> {
     if (!fs.existsSync(coverPath)) {
       return { ok: false, error: '封面图片文件不存在，请重新选择封面。' };
@@ -838,6 +840,11 @@ export class YouTubeDesktopService {
 
     try {
       const bytes = await fs.promises.readFile(coverPath);
+      if (bytes.length > YOUTUBE_LIMITS.maxThumbnailBytes ||
+          (expectedCoverHash && crypto.createHash('sha256').update(bytes).digest('hex') !== expectedCoverHash) ||
+          (allowCoverUpload && !await allowCoverUpload())) {
+        return { ok: false, error: '稿件或素材已变化，未向历史视频提交封面。请在 YouTube Studio 核对。' };
+      }
       const url = `${YOUTUBE_THUMBNAIL_UPLOAD_ENDPOINT}?videoId=${encodeURIComponent(videoId)}&uploadType=media`;
       const res = await this.fetchImpl(url, {
         method: 'POST',
@@ -875,6 +882,9 @@ export class YouTubeDesktopService {
     confirmed: boolean;
     draft: PlatformDraft;
     media: VideoDraftMedia;
+    canStart?: () => boolean;
+    expectedCoverHash?: string | null;
+    allowCoverUpload?: () => Promise<boolean> | boolean;
     onStatusUpdate?: (next: YouTubeDeliveryStatus) => Promise<void> | void;
   }): Promise<YouTubeUploadResponse> {
     await this.ensureLoaded();
@@ -924,7 +934,9 @@ export class YouTubeDesktopService {
         channelTitle: this.meta.channelTitle,
         lastSummary: '正在私密上传视频至 YouTube…'
       };
+      if (params.canStart && !params.canStart()) return { ok: false, status: 'invalid_draft', message: '稿件已变化，未开始 YouTube 上传。' };
       await params.onStatusUpdate?.(baseStatus);
+      if (params.canStart && !params.canStart()) return { ok: false, status: 'invalid_draft', message: '稿件已变化，未开始 YouTube 上传。' };
 
       const controller = new AbortController();
       timer = setTimeout(() => controller.abort('upload_timeout'), this.uploadTimeoutMs);
@@ -1006,7 +1018,7 @@ export class YouTubeDesktopService {
         lastSummary: `已取得视频 ID（${videoId}），正在核对可见性。`
       };
       await params.onStatusUpdate?.(receipt);
-      return await this.finishUploadReceipt(receipt, accessToken, params.media.coverPath, params.onStatusUpdate);
+      return await this.finishUploadReceipt(receipt, accessToken, params.media.coverPath, params.onStatusUpdate, params.expectedCoverHash, params.allowCoverUpload);
     } finally {
       clearTimeout(timer);
       this.uploadInProgress = false;
@@ -1018,7 +1030,9 @@ export class YouTubeDesktopService {
     receipt: YouTubeDeliveryStatus & { videoId: string; studioUrl: string },
     accessToken: string,
     coverPath: string | null,
-    onStatusUpdate: ((next: YouTubeDeliveryStatus) => Promise<void> | void) | undefined
+    onStatusUpdate: ((next: YouTubeDeliveryStatus) => Promise<void> | void) | undefined,
+    expectedCoverHash?: string | null,
+    allowCoverUpload?: () => Promise<boolean> | boolean
   ): Promise<YouTubeUploadResponse> {
     const { videoId, studioUrl, channelId, channelTitle } = receipt;
     const privacyStatus = await this.verifyVideoPrivacy(videoId, accessToken);
@@ -1044,7 +1058,10 @@ export class YouTubeDesktopService {
         thumbnailError: null,
         lastSummary: `正在为已上传视频（${videoId}）应用封面…`
       });
-      const thumbRes = await this.uploadThumbnailOnly(videoId, coverPath, accessToken);
+      const stillEligible = allowCoverUpload
+        ? async () => await allowCoverUpload() && Boolean(channelId && channelId === this.meta.channelId)
+        : undefined;
+      const thumbRes = await this.uploadThumbnailOnly(videoId, coverPath, accessToken, expectedCoverHash, stillEligible);
       thumbnailApplied = thumbRes.ok;
       thumbnailError = thumbRes.ok ? null : thumbRes.error || '封面上传失败';
     }
@@ -1064,6 +1081,8 @@ export class YouTubeDesktopService {
   async retryThumbnailForVideo(params: {
     currentStatus: YouTubeDeliveryStatus;
     coverPath: string | null;
+    expectedCoverHash?: string | null;
+    allowCoverUpload?: () => Promise<boolean> | boolean;
     onStatusUpdate?: (next: YouTubeDeliveryStatus) => Promise<void> | void;
   }): Promise<YouTubeUploadResponse> {
     await this.ensureLoaded();
@@ -1102,12 +1121,15 @@ export class YouTubeDesktopService {
         const msg = err instanceof Error ? err.message : String(err);
         return { ok: false, status: 'auth_required', message: msg, error: msg };
       }
+      if (params.allowCoverUpload && (!params.currentStatus.channelId || params.currentStatus.channelId !== this.meta.channelId)) {
+        return { ok: false, status: 'auth_required', message: '当前授权频道与原上传频道不同。未向历史视频提交封面。' };
+      }
       const receipt = {
         ...params.currentStatus,
         videoId,
         studioUrl: buildYouTubeStudioVideoUrl(videoId)
       };
-      const result = await this.finishUploadReceipt(receipt, accessToken, params.coverPath, params.onStatusUpdate);
+      const result = await this.finishUploadReceipt(receipt, accessToken, params.coverPath, params.onStatusUpdate, params.expectedCoverHash, params.allowCoverUpload);
       return { ...result, ok: result.status === 'uploaded_private' };
     } finally {
       this.uploadInProgress = false;

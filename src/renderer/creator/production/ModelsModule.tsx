@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CreatorIcon } from '../Icon';
+import { useUtilitySelectionRail } from '../../components/utility-motion';
 import type {
   ApiKeyInput,
   ConnectionInput,
@@ -305,6 +306,14 @@ export const ModelsModule = ({
   onTestConnection
 }: ModelsModuleProps) => {
   const [form, setForm] = useState<FormState | null>(null);
+  const formPanelRef = useRef<HTMLElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const focusedFormKey = form ? (form.id ?? 'create') : null;
+  useEffect(() => {
+    if (!focusedFormKey) return;
+    formPanelRef.current?.scrollIntoView({ block: 'start' });
+    nameRef.current?.focus({ preventScroll: true });
+  }, [focusedFormKey]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const editingConnection = form?.id
@@ -435,6 +444,7 @@ export const ModelsModule = ({
   };
 
   const alerts: string[] = [];
+  const { railRef, indicatorRef } = useUtilitySelectionRail(settings.mode, '[aria-pressed="true"]');
   if (!settings.persistent) alerts.push('设置尚未持久化，本次修改仅保存在内存中。');
   if (!settings.secretStorageAvailable) {
     alerts.push('系统安全存储不可用，Key 仅本次进程有效，重启后需重新输入。');
@@ -447,7 +457,8 @@ export const ModelsModule = ({
   return (
     <div className="ct-models">
       <div className="ct-models-topbar">
-        <div className="ct-mode-switch" role="group" aria-label="生成模式">
+        <div className="ct-mode-switch" ref={railRef} data-utility-selection="modes" role="group" aria-label="生成模式">
+          <span className="utility-selection-indicator" ref={indicatorRef} aria-hidden="true" />
           {MODE_META.map((mode) => (
             <button
               key={mode.id}
@@ -494,47 +505,9 @@ export const ModelsModule = ({
         </div>
       )}
 
-      {settings.connections.length === 0 ? (
-        <div className="ct-empty-panel">
-          <span className="ct-empty-icon">
-            <CreatorIcon name="models" size={28} />
-          </span>
-          <h3>还没有模型连接</h3>
-          <p>添加 OpenAI 兼容或 Gemini 连接，首个连接会自动启用。</p>
-          <button type="button" className="ct-btn ct-btn-primary" onClick={openCreate}>
-            <CreatorIcon name="plus" size={15} />
-            添加连接
-          </button>
-        </div>
-      ) : (
-        <section className="ct-model-list" aria-label="模型连接列表">
-          {settings.connections.map((connection) => (
-            <ModelRow
-              key={connection.id}
-              connection={connection}
-              active={settings.activeConnectionId === connection.id}
-              busy={
-                (pendingAction?.kind === 'test' || pendingAction?.kind === 'discover') &&
-                pendingAction.connectionId === connection.id
-              }
-              confirmingDelete={confirmDeleteId === connection.id}
-              onSelect={() => onSelectConnection(connection.id)}
-              onTest={() => onTestConnection({ kind: 'saved', id: connection.id })}
-              onEdit={() => openEdit(connection)}
-              onAskDelete={() => setConfirmDeleteId(connection.id)}
-              onCancelDelete={() => setConfirmDeleteId(null)}
-              onDelete={() => {
-                onDeleteConnection(connection.id);
-                setConfirmDeleteId(null);
-                if (form?.id === connection.id) setForm(null);
-              }}
-            />
-          ))}
-        </section>
-      )}
-
       {form && (
         <section
+          ref={formPanelRef}
           className="ct-model-form"
           aria-label={form.mode === 'create' ? '添加模型连接' : '编辑模型连接'}
         >
@@ -549,6 +522,7 @@ export const ModelsModule = ({
             <label className="ct-field">
               <span className="ct-field-label">名称</span>
               <input
+                ref={nameRef}
                 className="ct-input"
                 value={form.name}
                 placeholder="例如：DeepSeek 主力"
@@ -739,6 +713,42 @@ export const ModelsModule = ({
           </footer>
         </section>
       )}
+      {settings.connections.length === 0 ? (!form && (
+        <div className="ct-empty-panel">
+          <span className="ct-empty-icon">
+            <CreatorIcon name="models" size={28} />
+          </span>
+          <h3>还没有模型连接</h3>
+          <p>添加 OpenAI 兼容或 Gemini 连接，首个连接会自动启用。</p>
+        </div>
+      )) : (
+        <section className="ct-model-list" aria-labelledby="ct-model-list-title">
+          <h3 className="ct-model-list-title" id="ct-model-list-title">连接列表</h3>
+          {settings.connections.map((connection) => (
+            <ModelRow
+              key={connection.id}
+              connection={connection}
+              active={settings.activeConnectionId === connection.id}
+              busy={
+                (pendingAction?.kind === 'test' || pendingAction?.kind === 'discover') &&
+                pendingAction.connectionId === connection.id
+              }
+              confirmingDelete={confirmDeleteId === connection.id}
+              onSelect={() => onSelectConnection(connection.id)}
+              onTest={() => onTestConnection({ kind: 'saved', id: connection.id })}
+              onEdit={() => openEdit(connection)}
+              onAskDelete={() => setConfirmDeleteId(connection.id)}
+              onCancelDelete={() => setConfirmDeleteId(null)}
+              onDelete={() => {
+                onDeleteConnection(connection.id);
+                setConfirmDeleteId(null);
+                if (form?.id === connection.id) setForm(null);
+              }}
+            />
+          ))}
+        </section>
+      )}
+
     </div>
   );
 };

@@ -23,7 +23,7 @@ const STAGE_LABEL: Record<DevtoStage, string> = {
   configured: '已配置 · 待存草稿',
   save_requested: '正在存未发布草稿…',
   saved_pending_verify: '已存草稿 · 待核对',
-  saved_verified: '已核对（未发布）',
+  saved_verified: '标题正文已核对（未发布）',
   failed: '保存失败'
 };
 
@@ -185,7 +185,11 @@ export const DevtoCard: React.FC<DevtoCardProps> = ({ project, authStatus, onSho
     try {
       const res = await window.gaoChuangApi.devtoExportBundle();
       onShowToast(res.message);
-      if (res.ok && res.bundleDir) {
+      if (!res.ok) {
+        setReadbackHint(res.message);
+        setReadbackHintTone('is-warn');
+      }
+      if ((res.ok || res.status === 'partial') && res.bundleDir) {
         void window.gaoChuangApi.openPathInExplorer(res.bundleDir);
       }
     } finally {

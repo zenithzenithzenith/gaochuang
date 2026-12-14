@@ -1,5 +1,6 @@
 /**
- * HTTP 入口。只开放两个草稿接口：
+ * HTTP 入口。提供两个草稿接口和一个只确认桥接访问令牌的探针：
+ *   GET /healthz
  *   POST /drafts/save
  *   POST /drafts/get
  * 其余路径一律 404。所有响应为 JSON，错误只包含固定文案。
@@ -71,7 +72,8 @@ export function createDraftBridgeServer({ service, accessToken, maxBodyBytes = D
     };
 
     try {
-      if (req.method !== 'POST' || !ALLOWED_PATHS.has(path)) {
+      const isHealthProbe = req.method === 'GET' && path === '/healthz';
+      if (!isHealthProbe && (req.method !== 'POST' || !ALLOWED_PATHS.has(path))) {
         // 未匹配路径不暴露任何路由信息
         sendJson(404, { error: { code: 'INVALID_REQUEST', message: '接口不存在', retryable: false } });
         return;
@@ -80,6 +82,11 @@ export function createDraftBridgeServer({ service, accessToken, maxBodyBytes = D
       const bearer = extractBearer(req.headers.authorization);
       if (!bearer || !safeEqual(bearer, accessToken)) {
         sendJson(401, { error: { code: 'UNAUTHORIZED', message: '访问令牌无效', retryable: false } });
+        return;
+      }
+
+      if (isHealthProbe) {
+        sendJson(200, { ok: true, service: 'gaochuang-wechat-draft-bridge' });
         return;
       }
 

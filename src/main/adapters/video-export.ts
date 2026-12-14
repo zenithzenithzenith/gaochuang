@@ -1,5 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { PublishBundleMissingAsset } from '../../shared/video-adapters';
+import {
+  createPublishBundleDirectory,
+  createBundleNameAllocator,
+  copyPublishBundleAsset,
+  describeMissingPublishAssets
+} from './publish-bundle-files';
 import {
   composeKuaishouCaption,
   composeTikTokCaption,
@@ -13,25 +20,12 @@ import {
   type VideoPlatformId
 } from '../../shared/types';
 
-function makeFolderTimestamp(date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
-}
-
-function sanitizeFileSegment(raw: string, fallback: string): string {
-  const cleaned = (raw || '')
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 48);
-  return cleaned || fallback;
-}
-
 function buildUtf8CaptionText(
   platform: VideoPlatformId,
   draft: PlatformDraft,
   videoFileName: string | null,
-  coverFileName: string | null
+  coverFileName: string | null,
+  missingAssets: PublishBundleMissingAsset[]
 ): string {
   const tags = Array.isArray(draft.topics)
     ? draft.topics.map((t) => t.replace(/^#+/, '').trim()).filter(Boolean)
@@ -40,8 +34,8 @@ function buildUtf8CaptionText(
   const lines: string[] = [
     `平台：${PLATFORM_DISPLAY_NAMES[platform]} (${platform})`,
     `官方创作页：${OFFICIAL_CREATOR_URLS[platform]}`,
-    `视频文件：${videoFileName || '（未绑定本地视频）'}`,
-    `封面文件：${coverFileName || '（未绑定自定义封面）'}`,
+    `视频文件：${videoFileName || (missingAssets.some(asset => asset.kind === 'video') ? '（已绑定，但文件缺失或不可用）' : '（未绑定本地视频）')}`,
+    `封面文件：${coverFileName || (missingAssets.some(asset => asset.kind === 'cover') ? '（已绑定，但文件缺失或不可用）' : '（未绑定自定义封面）')}`,
     ''
   ];
 
@@ -108,8 +102,8 @@ function buildUtf8CaptionText(
 }
 
 /**
- * Exports a self-contained fallback publish bundle (video + optional cover + UTF-8 caption + manifest.json)
- * so authors can complete publishing on the official creator page whenever embedded login or auto-fill is unavailable.
+ * Export a portable, manual-publish bundle. Referenced but unavailable assets
+ * leave a useful text package, explicitly marked partial in both UI and manifest.
  */
 export async function exportVideoPublishBundle(
   platform: VideoPlatformId,
@@ -118,45 +112,41 @@ export async function exportVideoPublishBundle(
   exportsRootDir: string
 ): Promise<VideoExportBundleResult> {
   try {
-    const titlePart = sanitizeFileSegment(draft.title, platform);
-    const bundleName = `${platform}-${makeFolderTimestamp()}-${titlePart}`;
-    const bundleDir = path.join(path.resolve(exportsRootDir), bundleName);
-    await fs.promises.mkdir(bundleDir, { recursive: true });
+    const bundleDir = await createPublishBundleDirectory(exportsRootDir, platform, draft.title);
+    const allocateName = createBundleNameAllocator(['caption.txt', 'manifest.json']);
+    const missingAssets: PublishBundleMissingAsset[] = [];
 
+    const videoId = draft.videoAssetId || media.videoAssetId;
+    const coverId = draft.coverAssetId || media.coverAssetId;
     let exportedVideoPath: string | undefined;
     let exportedVideoName: string | null = null;
-    if (media.videoPath && fs.existsSync(media.videoPath)) {
-      const targetName = sanitizeFileSegment(
-        media.videoName || path.basename(media.videoPath),
-        `video${path.extname(media.videoPath) || '.mp4'}`
-      );
-      const ext = path.extname(media.videoPath);
-      const finalName = ext && !targetName.toLowerCase().endsWith(ext.toLowerCase()) ? `${targetName}${ext}` : targetName;
-      exportedVideoPath = path.join(bundleDir, finalName);
-      await fs.promises.copyFile(media.videoPath, exportedVideoPath);
-      exportedVideoName = finalName;
-    }
-
     let exportedCoverPath: string | undefined;
     let exportedCoverName: string | null = null;
-    if (media.coverPath && fs.existsSync(media.coverPath)) {
-      const targetName = sanitizeFileSegment(
-        media.coverName || path.basename(media.coverPath),
-        `cover${path.extname(media.coverPath) || '.png'}`
-      );
-      const ext = path.extname(media.coverPath);
-      const finalName = ext && !targetName.toLowerCase().endsWith(ext.toLowerCase()) ? `${targetName}${ext}` : targetName;
-      exportedCoverPath = path.join(bundleDir, finalName);
-      await fs.promises.copyFile(media.coverPath, exportedCoverPath);
-      exportedCoverName = finalName;
+    if (videoId || media.videoPath) {
+      const copied = await copyPublishBundleAsset({
+        kind: 'video', id: videoId, name: media.videoName, source: media.videoPath
+      }, bundleDir, allocateName);
+      if ('reason' in copied) missingAssets.push(copied);
+      else { exportedVideoPath = copied.filePath; exportedVideoName = copied.name; }
+    }
+    if (coverId || media.coverPath) {
+      const copied = await copyPublishBundleAsset({
+        kind: 'cover', id: coverId, name: media.coverName, source: media.coverPath
+      }, bundleDir, allocateName);
+      if ('reason' in copied) missingAssets.push(copied);
+      else { exportedCoverPath = copied.filePath; exportedCoverName = copied.name; }
     }
 
+    const status = missingAssets.length ? 'partial' : 'complete';
+    const missingSummary = missingAssets.length ? describeMissingPublishAssets(missingAssets) : '';
     const captionFilePath = path.join(bundleDir, 'caption.txt');
-    const captionText = buildUtf8CaptionText(platform, draft, exportedVideoName, exportedCoverName);
-    await fs.promises.writeFile(captionFilePath, captionText, 'utf8');
+    const captionText = buildUtf8CaptionText(platform, draft, exportedVideoName, exportedCoverName, missingAssets);
+    await fs.promises.writeFile(captionFilePath, captionText + (missingSummary ? '\n' + missingSummary + '。\n' : ''), 'utf8');
 
     const manifestFilePath = path.join(bundleDir, 'manifest.json');
     const manifest = {
+      status,
+      missingAssets,
       platform,
       platformDisplayName: PLATFORM_DISPLAY_NAMES[platform],
       officialCreatorUrl: OFFICIAL_CREATOR_URLS[platform],
@@ -185,22 +175,31 @@ export async function exportVideoPublishBundle(
     };
     await fs.promises.writeFile(manifestFilePath, JSON.stringify(manifest, null, 2), 'utf8');
 
+    const platformName = PLATFORM_DISPLAY_NAMES[platform];
+    const included = [exportedVideoName ? '视频' : '', exportedCoverName ? '封面' : '', 'UTF-8 文案', '清单']
+      .filter(Boolean).join('、');
     return {
-      ok: true,
+      ok: status === 'complete',
+      status,
+      missingAssets,
       platform,
       bundleDir,
       captionFilePath,
       manifestFilePath,
       ...(exportedVideoPath ? { videoFilePath: exportedVideoPath } : {}),
       ...(exportedCoverPath ? { coverFilePath: exportedCoverPath } : {}),
-      message: `已导出${PLATFORM_DISPLAY_NAMES[platform]}发布包至 ${bundleDir}（含${exportedVideoName ? '视频、' : ''}${exportedCoverName ? '封面、' : ''}UTF-8 文案与清单）。`
+      ...(missingSummary ? { error: missingSummary } : {}),
+      message: missingSummary
+        ? platformName + '发布包不完整：' + missingSummary + '。已有文件保留在 ' + bundleDir + '（' + included + '）。'
+        : '已导出' + platformName + '发布包至 ' + bundleDir + '（' + included + (exportedVideoName ? '' : '；未绑定视频') + '）。'
     };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
+      status: 'failed',
       platform,
-      message: `导出${PLATFORM_DISPLAY_NAMES[platform]}发布包失败：${reason}`,
+      message: '导出' + PLATFORM_DISPLAY_NAMES[platform] + '发布包失败：' + reason,
       error: reason
     };
   }

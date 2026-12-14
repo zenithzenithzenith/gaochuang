@@ -349,7 +349,8 @@ export async function waitForUploadReadiness(
   wc: AdapterWebContentsLike,
   platform: WebVideoPlatformId,
   snapshotFn: (wc: AdapterWebContentsLike) => Promise<WebVideoDomSnapshot>,
-  options?: WebVideoFillOptions
+  options?: WebVideoFillOptions,
+  isPlatformReady?: (snapshot: WebVideoDomSnapshot) => boolean
 ): Promise<{ ok: boolean; snapshot: WebVideoDomSnapshot; status?: string; error?: string }> {
   const timeoutMs = options?.uploadTimeoutMs ?? 120_000;
   const pollIntervalMs = options?.pollIntervalMs ?? 1500;
@@ -384,10 +385,10 @@ export async function waitForUploadReadiness(
         error: `${PLATFORM_DISPLAY_NAMES[platform]}页面提示视频上传失败，未触发任何发布动作。`
       };
     }
-    const readyNow =
+    const readyNow = isPlatformReady?.(lastSnap) || (
       lastSnap.uploadState === 'completed' &&
       lastSnap.hasMediaPreview &&
-      lastSnap.publishButtonEnabled;
+      lastSnap.publishButtonEnabled);
     stable = readyNow ? stable + 1 : 0;
     if (stable >= requiredStable) {
       return { ok: true, snapshot: lastSnap };

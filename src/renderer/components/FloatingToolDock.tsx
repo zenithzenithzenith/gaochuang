@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { DockState } from '../../shared/types';
+import { PANEL_HOVER_LEAVE_DWELL_MS } from '../../shared/creator-prototype';
 
 export type { DockState };
 export type ToolId = 'note' | 'images' | 'xhs' | 'csdn' | 'facts' | 'settings' | 'ai';
@@ -93,7 +94,6 @@ function renderToolIcon(id: ToolId) {
 
 const TITLEBAR_HEIGHT = 36;
 const DOCK_EXPANDED_WIDTH = 524;
-const HOVER_LEAVE_DWELL_MS = 280;
 const EXPANDED_MOUNT_DELAY_MS = 240;
 const EXPANDED_DEFLATE_DELAY_MS = 120;
 const EXPANDED_UNMOUNT_DELAY_MS = 560;
@@ -248,7 +248,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
     hideTimerRef.current = window.setTimeout(() => {
       hideTimerRef.current = null;
       onChangeDockState('hidden');
-    }, HOVER_LEAVE_DWELL_MS);
+    }, PANEL_HOVER_LEAVE_DWELL_MS);
   };
 
   const handleToolClick = (toolId: ToolId) => {
@@ -328,7 +328,7 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                   {showDivider && <div className="dock-divider" role="separator" />}
                   <button
                     type="button"
-                    className={`dock-tool-btn ${tool.isAi ? 'is-ai' : ''} ${isSelected ? 'is-active' : ''}`}
+                    className={`dock-tool-btn ${tool.isAi ? 'is-ai gc-molten-hover' : ''} ${isSelected ? 'is-active' : ''}`}
                     title={tool.label}
                     aria-label={tool.label}
                     tabIndex={visualState === 'pill' ? 0 : -1}

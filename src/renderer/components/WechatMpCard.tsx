@@ -36,6 +36,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
   const [showConfig, setShowConfig] = useState(false);
   const [baseUrlInput, setBaseUrlInput] = useState('');
   const [tokenInput, setTokenInput] = useState('');
+  const [recoveredIdInput, setRecoveredIdInput] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [readbackHint, setReadbackHint] = useState<string | null>(null);
   const [readbackHintTone, setReadbackHintTone] = useState<'is-ok' | 'is-warn'>('is-ok');
@@ -59,8 +60,16 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
   );
 
   const bodyLength = draft ? Array.from(draft.body ?? '').length : 0;
-  const canSaveOnline = Boolean(authStatus?.configured && authStatus?.authorized);
-  const canSubmit = Boolean(canSaveOnline && draft?.title?.trim() && draft?.coverAssetId);
+  const firstCreateLocked = Boolean(mpStatus.firstCreatePendingAt && !mpStatus.mediaId);
+  // Older bridge deployments have no health endpoint. Keep author-confirmed writes available
+  // without presenting a successful configuration as proven connectivity or platform access.
+  const canSaveOnline = Boolean(authStatus?.configured && authStatus.connection !== 'invalid_token' && authStatus.connection !== 'unreachable');
+  const canSubmit = Boolean(canSaveOnline && !firstCreateLocked && draft?.title?.trim() && selectedCover);
+  const bridgeLabel = authStatus?.connection === 'authenticated' ? '桥接可达，访问令牌有效'
+    : authStatus?.connection === 'invalid_token' ? '桥接拒绝了访问令牌'
+      : authStatus?.connection === 'unreachable' ? '无法连接草稿桥接服务'
+        : authStatus?.connection === 'unsupported' ? '桥接未提供可识别的连接检测'
+          : authStatus?.configured ? '已配置桥接，尚未检测连接' : '尚未配置草稿桥接服务';
 
   const updateCoverBinding = async (coverAssetId: string | null) => {
     if (!project || !draft) return;
@@ -84,7 +93,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
       if (res.ok) {
         setTokenInput('');
         setShowConfig(false);
-        onShowToast('已保存草稿桥接配置（访问令牌经系统安全存储加密）。');
+        onShowToast(res.status.persistent ? '已加密保存桥接配置；尚未检测连接。' : '本次会话已配置桥接；尚未检测连接。');
       } else {
         onShowToast(res.error || '保存桥接配置失败');
       }
@@ -104,8 +113,60 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
     }
   };
 
-  const openSaveDialog = () => {
+  const handleProbeBridge = async () => {
     if (busy) return;
+    setBusy('probe-bridge');
+    try {
+      const status = await window.gaoChuangApi.probeWechatMpBridge();
+      const labels = {
+        authenticated: '桥接可达且令牌有效。公众号草稿权限尚未验证。',
+        invalid_token: '桥接拒绝了访问令牌。',
+        unreachable: '无法连接桥接服务，请检查地址、服务和网络。',
+        unsupported: '桥接未提供可识别的检测接口，旧版仍可手动提交草稿。',
+        unchecked: '尚未检测桥接连接。',
+        unconfigured: '请先配置桥接。'
+      };
+      onShowToast(labels[status.connection]);
+    } catch {
+      onShowToast('无法检测桥接连接。');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleResolveCreate = async (mediaId?: string) => {
+    if (busy || !firstCreateLocked) return;
+    setBusy('resolve-create');
+    try {
+      const result = await window.gaoChuangApi.resolveWechatMpCreate(mediaId);
+      setReadbackHint(result.message);
+      setReadbackHintTone(result.stage === 'idle' ? 'is-ok' : 'is-warn');
+      if (result.stage === 'idle' || result.mediaId) setRecoveredIdInput('');
+      onShowToast(result.message);
+    } catch {
+      onShowToast('无法解除锁定，请先在公众号草稿箱核对。');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleReadBack = async () => {
+    if (busy || !mpStatus.mediaId) return;
+    setBusy('readback');
+    try {
+      const result = await window.gaoChuangApi.wechatMpGetDraft(mpStatus.mediaId);
+      setReadbackHint(result.warning ?? result.message);
+      setReadbackHintTone(result.stage === 'saved_verified' && !result.warning && !result.errcode ? 'is-ok' : 'is-warn');
+      onShowToast(result.message);
+    } catch {
+      onShowToast('暂不能核对公众号草稿。');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const openSaveDialog = () => {
+    if (busy || !canSubmit) return;
     const dlg = confirmDialogRef.current;
     if (!dlg || dlg.open) return;
     dlg.returnValue = '';
@@ -117,7 +178,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
     if (!dlg) return;
     const choice = dlg.returnValue;
     dlg.returnValue = '';
-    if (choice !== 'confirm' || !draft || busy) return;
+    if (choice !== 'confirm' || !draft || busy || !canSubmit) return;
     if (!draft.title.trim()) {
       onShowToast('请先填写公众号标题');
       return;
@@ -146,6 +207,9 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
           `读回核对通过：草稿 ID ${res.mediaId ?? '—'}，封面素材 ID ${res.coverMediaId ?? '—'}。发布请由作者本人到官方后台操作。`
         );
         setReadbackHintTone('is-ok');
+      } else if (res.errcode === 'local_create_uncertain') {
+        setReadbackHint(res.message);
+        setReadbackHintTone('is-warn');
       } else if (res.pendingVerification) {
         setReadbackHint(
           `已保留已知草稿 ID ${res.mediaId ?? mpStatus.mediaId ?? '未知'}，当前标记为待核对。请先到公众号草稿箱核对，确认前不要重复新建。`
@@ -162,7 +226,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
   };
 
   const stage = mpStatus.stage;
-  const badgeText = STAGE_LABEL[stage] ?? '待确认';
+  const badgeText = firstCreateLocked && stage !== 'save_requested' ? '新建待人工核对' : STAGE_LABEL[stage] ?? '待确认';
   const tone = stageTone(stage);
 
   return (
@@ -249,11 +313,10 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
           <div className="wxmp-channel-row">
             <div className="wxmp-channel-info">
               <strong>
-                {authStatus?.configured
-                  ? `已连接桥接服务：${authStatus.baseUrl || authStatus.label || '—'}`
-                  : '尚未配置草稿桥接服务'}
+                {bridgeLabel}
               </strong>
               <span className="wxmp-muted">
+                {authStatus?.baseUrl ? `${authStatus.baseUrl} · ` : ''}
                 {authStatus?.notice ||
                   (authStatus?.persistent
                     ? '桥接令牌经 safeStorage 加密保存；AppID / AppSecret 只在桥接服务运行环境。'
@@ -262,6 +325,10 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
             </div>
             {authStatus?.configured && (
               <div className="wxmp-inline-btns">
+                <button type="button" className="wxmp-btn wxmp-btn-ghost" disabled={Boolean(busy)}
+                  onClick={() => void handleProbeBridge()}>
+                  {busy === 'probe-bridge' ? '检测中…' : '检测桥接'}
+                </button>
                 <button
                   type="button"
                   className="wxmp-btn wxmp-btn-ghost"
@@ -324,9 +391,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
         <section className="wxmp-section" aria-label="存入草稿箱">
           <div className="wxmp-section-head">
             <h4>存入草稿箱</h4>
-            <span className={`wxmp-perm-tag ${authStatus?.permissionEvidence === 'unverified' ? 'is-warn' : 'is-ok'}`}>
-              权限证据：{authStatus?.permissionEvidence === 'unverified' ? '待核实' : '已核实'}
-            </span>
+            <span className="wxmp-perm-tag is-warn">公众号权限：待核实</span>
           </div>
 
           {authStatus?.prerequisites && authStatus.prerequisites.length > 0 && (
@@ -339,7 +404,8 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
 
           {!canSaveOnline && (
             <div className="wxmp-inline-alert is-muted" role="status">
-              尚未连接草稿桥接服务：可继续在本机编辑与导出；联网存草稿需先配置服务地址与访问令牌。
+              {authStatus?.configured ? '请先检查桥接服务或令牌；仍可在本机编辑。'
+                : '可继续在本机编辑；联网存草稿需配置服务地址和访问令牌。'}
             </div>
           )}
 
@@ -349,7 +415,25 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
             </div>
           )}
 
-          {mpStatus.pendingVerification && (
+          {firstCreateLocked && busy !== 'save-draft' && (
+            <div className="wxmp-inline-alert is-warn" role="status">
+              上次新建结果未知，稿窗已锁定重复新建。请先在官方草稿箱核对。
+              <div className="wxmp-form-field">
+                <label>若找到了这条草稿，填入它的 ID
+                  <input type="text" value={recoveredIdInput} maxLength={512}
+                    autoComplete="off" spellCheck={false} onChange={(e) => setRecoveredIdInput(e.target.value)} />
+                </label>
+              </div>
+              <div className="wxmp-inline-btns">
+                <button type="button" className="wxmp-btn wxmp-btn-ghost" disabled={Boolean(busy) || !recoveredIdInput.trim()}
+                  onClick={() => void handleResolveCreate(recoveredIdInput.trim())}>核对并绑定现有草稿</button>
+                <button type="button" className="wxmp-btn wxmp-btn-ghost" disabled={Boolean(busy)}
+                  onClick={() => void handleResolveCreate()}>确认未创建，解除锁定</button>
+              </div>
+            </div>
+          )}
+
+          {mpStatus.pendingVerification && !firstCreateLocked && (
             <div className="wxmp-inline-alert is-warn" role="status">
               待核对：已知草稿 ID {mpStatus.mediaId || '未知'}，最近一次回读未通过或超时。请先到公众号草稿箱核对，确认前不要重复新建。
             </div>
@@ -386,6 +470,10 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
                   ? '更新同一公众号草稿'
                   : '存入公众号草稿箱'}
             </button>
+            {mpStatus.mediaId && (
+              <button type="button" className="wxmp-btn wxmp-btn-ghost" disabled={Boolean(busy) || !canSaveOnline}
+                onClick={() => void handleReadBack()}>{busy === 'readback' ? '核对中…' : '核对已存草稿'}</button>
+            )}
             <button
               type="button"
               className="wxmp-btn wxmp-btn-ghost"

@@ -1,5 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { PublishBundleMissingAsset, VideoDraftMedia } from '../../shared/video-adapters';
+import {
+  createPublishBundleDirectory,
+  createBundleNameAllocator,
+  copyPublishBundleAsset,
+  describeMissingPublishAssets
+} from './publish-bundle-files';
 import type {
   ArticleExportBundleResult,
   ImageAsset,
@@ -260,33 +267,18 @@ export function renderMarkdownToRichHtml(markdown: string): ParsedRichMarkdown {
   };
 }
 
-function sanitizeFileSegment(raw: string, fallback: string): string {
-  const cleaned = (raw || '')
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .replace(/\s+/g, '-')
-    .trim()
-    .slice(0, 48);
-  return cleaned || fallback;
-}
-
-function makeFolderTimestamp(date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
-}
-
 export async function exportArticlePublishBundle(
   platform: WebArticlePlatformId,
   draft: PlatformDraft,
   images: ImageAsset[],
-  exportsRootDir: string
+  exportsRootDir: string,
+  media?: Partial<VideoDraftMedia>
 ): Promise<ArticleExportBundleResult> {
   try {
-    const titlePart = sanitizeFileSegment(draft.title || `${platform}-article`, `${platform}-article`);
-    const bundleDir = path.join(path.resolve(exportsRootDir), `${platform}-${makeFolderTimestamp()}-${titlePart}`);
-    await fs.promises.mkdir(bundleDir, { recursive: true });
+    const bundleDir = await createPublishBundleDirectory(exportsRootDir, platform, draft.title);
 
     const markdownText = [
-      `# ${draft.title || '未命名文章'}`,
+      '# ' + (draft.title || '未命名文章'),
       '',
       draft.body || ''
     ].join('\n');
@@ -300,33 +292,56 @@ export async function exportArticlePublishBundle(
       const fullHtml = [
         '<!doctype html>',
         '<html lang="zh-CN"><head><meta charset="utf-8">',
-        `<title>${escapeHtml(draft.title || '知乎专栏文章')}</title>`,
+        '<title>' + escapeHtml(draft.title || '知乎专栏文章') + '</title>',
         '</head><body>',
-        `<h1>${escapeHtml(draft.title || '')}</h1>`,
+        '<h1>' + escapeHtml(draft.title || '') + '</h1>',
         parsed.html,
         '</body></html>'
       ].join('\n');
       await fs.promises.writeFile(htmlFilePath, fullHtml, 'utf8');
     }
 
-    const selectedIds = new Set(draft.imageIds ?? []);
-    const boundImages = images.filter((img) => selectedIds.has(img.id) && img.path && fs.existsSync(img.path));
+    const missingAssets: PublishBundleMissingAsset[] = [];
+    const imagesDir = path.join(bundleDir, 'images');
     const exportedImages: string[] = [];
-    if (boundImages.length > 0) {
-      const imagesDir = path.join(bundleDir, 'images');
-      await fs.promises.mkdir(imagesDir, { recursive: true });
-      for (let i = 0; i < boundImages.length; i += 1) {
-        const img = boundImages[i];
-        const ext = path.extname(img.path) || '.png';
-        const base = sanitizeFileSegment(path.basename(img.name || img.path, ext), `image-${i + 1}`);
-        const fileName = `${base}${ext}`;
-        await fs.promises.copyFile(img.path, path.join(imagesDir, fileName));
-        exportedImages.push(`images/${fileName}`);
-      }
+    const allocateImageName = createBundleNameAllocator();
+    const byId = new Map(images.map(img => [img.id, img]));
+    for (const id of new Set(draft.imageIds ?? [])) {
+      const img = byId.get(id);
+      const copied = await copyPublishBundleAsset({
+        kind: 'image', id, name: img?.name, source: img?.path
+      }, imagesDir, allocateImageName);
+      if ('reason' in copied) missingAssets.push(copied);
+      else exportedImages.push('images/' + copied.name);
     }
 
+    const allocateRootName = createBundleNameAllocator(['article.md', 'article.html', 'manifest.json', 'images']);
+    const videoId = draft.videoAssetId || media?.videoAssetId;
+    const coverId = draft.coverAssetId || media?.coverAssetId;
+    let exportedVideo: { name: string; filePath: string } | undefined;
+    let exportedCover: { name: string; filePath: string } | undefined;
+    if (videoId || media?.videoPath) {
+      const copied = await copyPublishBundleAsset({
+        kind: 'video', id: videoId, name: media?.videoName, source: media?.videoPath
+      }, bundleDir, allocateRootName);
+      if ('reason' in copied) missingAssets.push(copied);
+      else exportedVideo = copied;
+    }
+    if (coverId || media?.coverPath) {
+      const cover = coverId ? byId.get(coverId) : undefined;
+      const copied = await copyPublishBundleAsset({
+        kind: 'cover', id: coverId, name: media?.coverName || cover?.name, source: media?.coverPath || cover?.path
+      }, bundleDir, allocateRootName);
+      if ('reason' in copied) missingAssets.push(copied);
+      else exportedCover = copied;
+    }
+
+    const status = missingAssets.length ? 'partial' : 'complete';
+    const missingSummary = missingAssets.length ? describeMissingPublishAssets(missingAssets) : '';
     const manifestFilePath = path.join(bundleDir, 'manifest.json');
     const manifest = {
+      status,
+      missingAssets,
       platform,
       platformDisplayName: PLATFORM_DISPLAY_NAMES[platform],
       exportedAt: new Date().toISOString(),
@@ -335,30 +350,44 @@ export async function exportArticlePublishBundle(
       markdownFile: 'article.md',
       ...(htmlFilePath ? { htmlFile: 'article.html' } : {}),
       localImages: exportedImages,
+      videoFile: exportedVideo?.name ?? null,
+      coverFile: exportedCover?.name ?? null,
       complexWarnings: parsed.complexWarnings,
       manualNotes:
-        platform === 'juejin'
+        (platform === 'juejin'
           ? '封面、分类、标签与最终发布请在稀土掘金官方编辑页由作者手动完成。'
-          : '若复杂排版（表格/公式）或本地图片未能自动填入，可在知乎编辑页打开 article.html 或手动粘贴图片，发布由作者确认。'
+          : '若复杂排版（表格/公式）或本地图片未能自动填入，可在知乎编辑页使用 article.html 或手动插图，发布由作者确认。')
+        + (exportedVideo ? ' 并附带绑定的视频文件，可在编辑页手动插入。' : '')
     };
     await fs.promises.writeFile(manifestFilePath, JSON.stringify(manifest, null, 2), 'utf8');
 
+    const included = ['article.md', htmlFilePath ? 'article.html' : '',
+      exportedImages.length ? exportedImages.length + ' 张本地图片' : '', exportedVideo ? '视频' : '',
+      exportedCover ? '封面' : '', 'manifest.json'].filter(Boolean).join('、');
     return {
-      ok: true,
+      ok: status === 'complete',
+      status,
+      missingAssets,
       platform,
       bundleDir,
       markdownFilePath,
       ...(htmlFilePath ? { htmlFilePath } : {}),
+      ...(exportedVideo ? { videoFilePath: exportedVideo.filePath } : {}),
+      ...(exportedCover ? { coverFilePath: exportedCover.filePath } : {}),
       manifestFilePath,
       exportedImages,
-      message: `已导出${PLATFORM_DISPLAY_NAMES[platform]}发布包至 ${bundleDir}（含 article.md${htmlFilePath ? '、article.html' : ''}${exportedImages.length > 0 ? `、${exportedImages.length} 张本地图片` : ''}与 manifest.json）。`
+      ...(missingSummary ? { error: missingSummary } : {}),
+      message: missingSummary
+        ? PLATFORM_DISPLAY_NAMES[platform] + '发布包不完整：' + missingSummary + '。已有文件保留在 ' + bundleDir + '（' + included + '）。'
+        : '已导出' + PLATFORM_DISPLAY_NAMES[platform] + '发布包至 ' + bundleDir + '（含 ' + included + '）。'
     };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
+      status: 'failed',
       platform,
-      message: `导出${PLATFORM_DISPLAY_NAMES[platform]}发布包失败：${reason}`,
+      message: '导出' + PLATFORM_DISPLAY_NAMES[platform] + '发布包失败：' + reason,
       error: reason
     };
   }

@@ -12,7 +12,9 @@ import {
 } from '../../shared/wechat-mp';
 import type { SaveProjectResult } from '../project-disk-store';
 import type { WechatDraftBridgeManager } from './wechat-draft-bridge-config';
-import type { WechatDraftSaveInput } from './wechat-draft-client';
+import { WechatDraftClientError, type WechatDraftSaveInput } from './wechat-draft-client';
+
+const FIRST_CREATE_GUIDANCE = '上次新建公众号草稿的结果未知。请先打开官方草稿箱核对；找到就绑定该草稿，确认没有创建才解除新建锁定。';
 
 const BRIDGE_ERRCODES: readonly WechatMpBridgeErrcode[] = [
   'WECHAT_PERMISSION_DENIED',
@@ -51,6 +53,7 @@ export function hasRecordedWechatReceipt(status: WechatMpDeliveryStatus | null |
       (typeof status.coverMediaId === 'string' && status.coverMediaId.trim()) ||
       status.lastSavedAt ||
       status.lastVerifiedAt ||
+      status.firstCreatePendingAt ||
       status.pendingVerification ||
       status.stage !== 'idle'
   );
@@ -91,7 +94,8 @@ export function mergeRecordedWechatReceipt(
   const recordedMediaId = trimmedOrNull(base.mediaId);
   const candidateMediaId = trimmedOrNull(candidate.mediaId);
 
-  if (recordedMediaId && !candidateMediaId) {
+  if (base.firstCreatePendingAt && !recordedMediaId) return base;
+  if (recordedMediaId && candidateMediaId !== recordedMediaId) {
     return base;
   }
   if (!recordedMediaId && candidateMediaId) {
@@ -115,7 +119,7 @@ export function wechatBridgeErrorCode(
 }
 
 export function wechatContentHash(html: string): string {
-  return createHash('sha256').update(String(html ?? ''), 'utf8').digest('hex');
+  return createHash('sha256').update(String(html ?? '').replace(/\r\n?/g, '\n').trim(), 'utf8').digest('hex');
 }
 
 export interface WechatMpSessionControllerDeps {
@@ -146,6 +150,7 @@ export interface WechatMpSessionController {
   getKnownSessionReceipt(archivePath?: string): WechatMpDeliveryStatus | null;
   saveDraft(req: WechatMpSaveDraftRequest): Promise<WechatMpSaveDraftResponse>;
   getDraft(mediaId: string): Promise<WechatMpGetDraftResponse>;
+  resolveFirstCreate(mediaId?: string): Promise<WechatMpGetDraftResponse>;
 }
 
 export function createWechatMpSessionController(
@@ -294,7 +299,10 @@ export function createWechatMpSessionController(
       const curProj = deps.getCurrentProject();
       const ownerArchiveKey = getActiveArchiveKey(curProj);
       const prev = resolveKnownStatus(curProj, ownerArchiveKey);
-      const knownMediaId = trimmedOrNull(req.mediaId) ?? trimmedOrNull(prev.mediaId) ?? undefined;
+      const knownMediaId = trimmedOrNull(prev.mediaId) ?? undefined;
+      if (req.mediaId && trimmedOrNull(req.mediaId) !== knownMediaId) {
+        return { stage: 'failed', mediaId: knownMediaId, message: '待更新的草稿 ID 已改变，请重新打开本卡片核对后再保存。', errcode: 'local_readback_mismatch' };
+      }
 
       // 拦住同一项目存档上的并行保存（特别是并行首次保存，避免触发两次 draft/add 重复建稿）。
       const activeFlight = ownerArchiveKey ? inFlightSaves.get(ownerArchiveKey) : undefined;
@@ -314,6 +322,9 @@ export function createWechatMpSessionController(
         };
       }
 
+      if (!knownMediaId && prev.firstCreatePendingAt) {
+        return { stage: 'saved_pending_verify', message: FIRST_CREATE_GUIDANCE, pendingVerification: true, errcode: 'local_create_uncertain' };
+      }
       if (ownerArchiveKey) {
         inFlightSaves.set(ownerArchiveKey, {
           startedAt: nowIso(),
@@ -352,52 +363,64 @@ export function createWechatMpSessionController(
           };
         }
 
+        // Commit the guard before an operation that could create a draft. A crash after the
+        // bridge accepted the request but before its reply must not enable duplicate creation.
+        if (!knownMediaId) {
+          if (!ownerArchiveKey) return { stage: 'failed', message: '请先保存本地项目，再新建公众号草稿。', errcode: 'local_create_not_journaled' };
+          const marker = nowIso();
+          const journal = persistReceipt(ownerArchiveKey, (latestPrev) => ({
+            ...latestPrev, stage: 'save_requested', firstCreatePendingAt: marker,
+            pendingVerification: true, titleSnapshot: bridgeInput.title,
+            coverMediaId: null, contentHash: null, lastSummary: '正在新建公众号草稿，等待回执。'
+          }));
+          if (!journal.persistedToDisk) {
+            // The request hasn't started, so the guard can be cleared; no uncertain remote write.
+            persistReceipt(ownerArchiveKey, () => prev);
+            const message = '无法先记录本地防重建标记，未请求创建公众号草稿。请检查项目是否可写。';
+            return { stage: 'failed', message, warning: message, errcode: 'local_create_not_journaled' };
+          }
+        }
+
         let result: Awaited<ReturnType<WechatDraftBridgeManager['saveDraft']>>;
         try {
           result = await deps.wechatBridge.saveDraft(bridgeInput);
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          const persisted = persistReceipt(ownerArchiveKey, (latestPrev) => {
-            const mediaId = knownMediaId ?? latestPrev.mediaId ?? null;
-            return {
-              ...latestPrev,
-              stage: 'failed',
-              mediaId,
-              lastError: message,
-              lastSummary: `${message}；本地稿件已保留，未触发发布。`,
-              pendingVerification: Boolean(mediaId)
-            };
-          });
-          return {
-            stage: 'failed',
-            mediaId: persisted.status.mediaId ?? undefined,
-            coverMediaId: persisted.status.coverMediaId ?? undefined,
-            message: persisted.status.lastSummary,
-            pendingVerification: persisted.status.pendingVerification,
-            ...(persisted.persistWarning ? { warning: persisted.persistWarning } : {}),
-            errcode: 'local_no_config'
+          result = {
+            ok: false,
+            error: err instanceof WechatDraftClientError
+              ? err.info : { code: 'NETWORK_ERROR', message: '未能确认草稿桥接服务的响应。', retryable: true }
           };
         }
 
+        if (result.ok && (!trimmedOrNull(result.mediaId) || (knownMediaId && result.mediaId !== knownMediaId))) {
+          result = { ok: false, error: { code: 'INVALID_RESPONSE', message: '桥接返回的草稿 ID 无法确认，已保留原草稿编号。', retryable: false } };
+        }
         if (result.ok) {
-          const verified = result.pendingVerification !== true;
+          const expectation = result.expectation;
+          const evidence = expectation?.title === bridgeInput.title && /^[a-f0-9]{64}$/.test(expectation.contentHash)
+            && Boolean(trimmedOrNull(expectation.thumbMediaId)) ? expectation : null;
+          const verified = result.pendingVerification === false && !!evidence && result.title === evidence.title
+            && result.thumbMediaId === evidence.thumbMediaId && wechatContentHash(result.contentHtml) === evidence.contentHash;
+          const evidenceWarning = !evidence ? '桥接未提供本次提交的完整核对证据，请更新桥接后重试或到官方草稿箱核对。' : undefined;
           const savedTimestamp = nowIso();
           const persisted = persistReceipt(ownerArchiveKey, (latestPrev) => ({
             ...latestPrev,
             stage: verified ? 'saved_verified' : 'saved_pending_verify',
             mediaId: result.mediaId,
-            coverMediaId: result.thumbMediaId || latestPrev.coverMediaId,
-            titleSnapshot: result.title || bridgeInput.title,
-            contentHash: verified ? wechatContentHash(result.contentHtml) : latestPrev.contentHash,
+            // Never treat the observed response, or a preceding revision, as expected evidence.
+            coverMediaId: evidence?.thumbMediaId ?? null,
+            titleSnapshot: bridgeInput.title,
+            contentHash: evidence?.contentHash ?? null,
+            firstCreatePendingAt: null,
             lastSavedAt: savedTimestamp,
             lastVerifiedAt: verified ? savedTimestamp : latestPrev.lastVerifiedAt,
-            lastError: verified ? null : result.warning || '回读内容与提交内容不一致，待人工核对。',
+            lastError: verified ? null : combineWarnings(result.warning, evidenceWarning) || '回读内容与提交内容不一致，待人工核对。',
             lastSummary: verified
               ? `已存入公众号草稿箱并读回核对：草稿 ID ${result.mediaId}，封面素材 ID ${result.thumbMediaId || '未回传'}。`
-              : result.warning || `草稿已保存（ID ${result.mediaId}），但回读未通过，请到公众号草稿箱核对。`,
+              : combineWarnings(result.warning, evidenceWarning) || `草稿已保存（ID ${result.mediaId}），但回读未通过，请到公众号草稿箱核对。`,
             pendingVerification: !verified
           }));
-          const warning = combineWarnings(result.warning, persisted.persistWarning);
+          const warning = combineWarnings(result.warning, evidenceWarning, persisted.persistWarning);
           return {
             stage: persisted.status.stage,
             mediaId: persisted.status.mediaId ?? undefined,
@@ -409,19 +432,23 @@ export function createWechatMpSessionController(
           };
         }
 
+        const definiteRejection = ['INVALID_CONFIG', 'INSECURE_ENDPOINT', 'UNAUTHORIZED', 'BAD_REQUEST'].includes(result.error.code);
+        const unknownCreate = !knownMediaId && (!definiteRejection || result.manualCheckRequired || result.autoRetryDisabled);
         const persisted = persistReceipt(ownerArchiveKey, (latestPrev) => {
-          const mediaId = trimmedOrNull(result.mediaId) ?? knownMediaId ?? trimmedOrNull(latestPrev.mediaId) ?? null;
-          const pending = Boolean(mediaId);
+          const mediaId = knownMediaId ?? trimmedOrNull(latestPrev.mediaId);
+          const pending = Boolean(mediaId || unknownCreate);
           const stage: WechatMpStage = pending ? 'saved_pending_verify' : 'failed';
           const message = result.guidance || result.error.message;
           return {
             ...latestPrev,
             stage,
             mediaId,
+            firstCreatePendingAt: unknownCreate ? latestPrev.firstCreatePendingAt ?? nowIso() : null,
+            ...(mediaId && !definiteRejection ? { titleSnapshot: bridgeInput.title, contentHash: null, coverMediaId: null } : {}),
             lastError: message,
-            lastSummary: pending
-              ? `${message} 已知草稿 ID ${mediaId}，请先在公众号草稿箱核对，不要重复新建。`
-              : `${message} 本地稿件已保留，未触发发布。`,
+            lastSummary: unknownCreate ? FIRST_CREATE_GUIDANCE
+              : mediaId ? `${message} 已知草稿 ID ${mediaId}，请先在公众号草稿箱核对。`
+                : `${message} 本地稿件已保留，未触发发布。`,
             pendingVerification: pending
           };
         });
@@ -432,7 +459,7 @@ export function createWechatMpSessionController(
           message: persisted.status.lastSummary,
           pendingVerification: persisted.status.pendingVerification,
           ...(persisted.persistWarning ? { warning: persisted.persistWarning } : {}),
-          errcode: wechatBridgeErrorCode(result.error.code)
+          errcode: unknownCreate ? 'local_create_uncertain' : wechatBridgeErrorCode(result.error.serverCode || result.error.code)
         };
       } finally {
         if (ownerArchiveKey) {
@@ -442,89 +469,134 @@ export function createWechatMpSessionController(
     },
 
     async getDraft(mediaId: string): Promise<WechatMpGetDraftResponse> {
-      const trimmed = trimmedOrNull(mediaId) ?? '';
+      const trimmed = trimmedOrNull(mediaId);
       const curProj = deps.getCurrentProject();
       const ownerArchiveKey = getActiveArchiveKey(curProj);
-
-      if (!trimmed) {
-        const message = '缺少草稿 ID，无法读回核对。';
-        const persisted = persistReceipt(ownerArchiveKey, (latestPrev) => ({
-          ...latestPrev,
-          stage: latestPrev.mediaId ? 'saved_pending_verify' : 'failed',
-          lastError: message,
-          lastSummary: message,
-          pendingVerification: Boolean(latestPrev.mediaId)
-        }));
+      const expected = resolveKnownStatus(curProj, ownerArchiveKey);
+      if (!trimmed || trimmed !== trimmedOrNull(expected.mediaId)) {
         return {
-          stage: persisted.status.stage,
-          mediaId: persisted.status.mediaId ?? undefined,
-          coverMediaId: persisted.status.coverMediaId ?? undefined,
-          message: persisted.status.lastSummary,
-          pendingVerification: persisted.status.pendingVerification,
-          ...(persisted.persistWarning ? { warning: persisted.persistWarning } : {}),
-          errcode: 'local_no_config'
+          stage: expected.stage, mediaId: expected.mediaId ?? undefined,
+          pendingVerification: expected.pendingVerification,
+          message: '只能核对本项目已绑定的公众号草稿。', errcode: 'local_readback_mismatch'
         };
       }
+      if (inFlightSaves.has(ownerArchiveKey)) {
+        return { stage: 'save_requested', mediaId: trimmed, pendingVerification: true,
+          message: '公众号草稿正在保存，请等写入结束再核对。', errcode: 'local_save_in_flight' };
+      }
+      if (ownerArchiveKey) sessionReceipts.set(ownerArchiveKey, expected);
 
-      const result = await deps.wechatBridge.getDraft(trimmed);
-      if (!result.ok) {
-        const message = result.error.message;
-        const persisted = persistReceipt(ownerArchiveKey, (latestPrev) => {
-          const resolvedId = trimmedOrNull(latestPrev.mediaId) ?? trimmed;
-          const pending = Boolean(resolvedId);
-          return {
-            ...latestPrev,
-            stage: pending ? 'saved_pending_verify' : 'failed',
-            mediaId: resolvedId,
-            lastError: message,
-            lastSummary: `${message} 已知草稿 ID ${resolvedId}，请到公众号草稿箱核对。`,
-            pendingVerification: pending
-          };
-        });
-        return {
-          stage: persisted.status.stage,
-          mediaId: persisted.status.mediaId ?? undefined,
-          coverMediaId: persisted.status.coverMediaId ?? undefined,
-          message: persisted.status.lastSummary,
-          pendingVerification: persisted.status.pendingVerification,
-          ...(persisted.persistWarning ? { warning: persisted.persistWarning } : {}),
-          errcode: wechatBridgeErrorCode(result.error.code)
-        };
+      let detail: string | null = null;
+      let code: WechatMpGetDraftResponse['errcode'];
+      let observed: WechatMpGetDraftResponse['article'];
+      try {
+        const result = await deps.wechatBridge.getDraft(trimmed);
+        if (!result.ok) {
+          detail = result.error.message;
+          code = wechatBridgeErrorCode(result.error.serverCode || result.error.code);
+        } else {
+          observed = { title: result.title, content: result.contentHtml };
+          const mismatches: string[] = [];
+          const insufficient: string[] = [];
+          if (result.mediaId !== trimmed) mismatches.push('草稿 ID');
+          if (!expected.titleSnapshot) insufficient.push('标题');
+          else if (result.title !== expected.titleSnapshot) mismatches.push('标题');
+          if (!expected.contentHash) insufficient.push('正文');
+          else if (wechatContentHash(result.contentHtml) !== expected.contentHash) mismatches.push('正文');
+          if (!expected.coverMediaId) insufficient.push('封面');
+          else if (result.thumbMediaId !== expected.coverMediaId) mismatches.push('封面');
+          if (mismatches.length || insufficient.length) {
+            detail = [mismatches.length ? '不一致：' + mismatches.join('、') : '',
+              insufficient.length ? '缺少上次写入证据：' + insufficient.join('、') : ''].filter(Boolean).join('；');
+            code = 'local_readback_mismatch';
+          }
+        }
+      } catch (error) {
+        const mapped = error instanceof WechatDraftClientError ? error.info : null;
+        detail = mapped?.message || '无法连接公众号草稿桥接服务。';
+        code = mapped ? wechatBridgeErrorCode(mapped.code) : 'local_network_error';
       }
 
-      const readbackHash = wechatContentHash(result.contentHtml);
-      const verifiedAt = nowIso();
-      const persisted = persistReceipt(ownerArchiveKey, (latestPrev) => {
-        const mismatches: string[] = [];
-        if (result.mediaId !== trimmed) mismatches.push('草稿 ID');
-        if (latestPrev.titleSnapshot && result.title !== latestPrev.titleSnapshot) mismatches.push('标题');
-        if (latestPrev.contentHash && readbackHash !== latestPrev.contentHash) mismatches.push('正文');
-        if (latestPrev.coverMediaId && result.thumbMediaId !== latestPrev.coverMediaId) mismatches.push('封面素材 ID');
-        const verified = mismatches.length === 0;
-        return {
-          ...latestPrev,
-          stage: verified ? 'saved_verified' : 'saved_pending_verify',
-          mediaId: trimmed,
-          coverMediaId: result.thumbMediaId || latestPrev.coverMediaId,
-          titleSnapshot: result.title || latestPrev.titleSnapshot,
-          contentHash: verified ? readbackHash : latestPrev.contentHash,
-          lastVerifiedAt: verified ? verifiedAt : latestPrev.lastVerifiedAt,
-          lastError: verified ? null : `回读不一致：${mismatches.join('、')}`,
-          lastSummary: verified
-            ? `读回核对通过：草稿 ID ${trimmed}，标题、正文与封面素材 ID 均一致。`
-            : `草稿 ${trimmed} 已读回，但${mismatches.join('、')}与预期不一致；请到公众号草稿箱人工核对。`,
-          pendingVerification: !verified
-        };
-      });
+      const latest = deps.getCurrentProject();
+      const latestStatus = getActiveArchiveKey(latest) === ownerArchiveKey
+        ? resolveKnownStatus(latest, ownerArchiveKey) : sessionReceipts.get(ownerArchiveKey);
+      if (inFlightSaves.has(ownerArchiveKey) || !latestStatus || latestStatus.mediaId !== expected.mediaId ||
+        latestStatus.titleSnapshot !== expected.titleSnapshot || latestStatus.contentHash !== expected.contentHash ||
+        latestStatus.coverMediaId !== expected.coverMediaId || latestStatus.lastSavedAt !== expected.lastSavedAt) {
+        return { stage: latestStatus?.stage ?? 'saved_pending_verify', mediaId: latestStatus?.mediaId ?? undefined,
+          pendingVerification: true, message: '核对期间草稿回执已变化，请重新核对。', errcode: 'local_readback_mismatch' };
+      }
+
+      const verified = detail === null;
+      const persisted = persistReceipt(ownerArchiveKey, (latestPrev) => ({
+        ...latestPrev,
+        stage: verified ? 'saved_verified' : 'saved_pending_verify',
+        lastVerifiedAt: verified ? nowIso() : latestPrev.lastVerifiedAt,
+        lastError: detail,
+        lastSummary: verified
+          ? '读回核对通过：草稿 ID、标题、完整正文与封面素材 ID 均一致。'
+          : '草稿未通过核对：' + detail + '。请到公众号草稿箱核对。',
+        pendingVerification: !verified
+      }));
       return {
-        stage: persisted.status.stage,
-        mediaId: trimmed,
-        coverMediaId: persisted.status.coverMediaId ?? undefined,
-        article: { title: result.title, content: result.contentHtml },
-        message: persisted.status.lastSummary,
-        pendingVerification: persisted.status.pendingVerification,
-        ...(persisted.persistWarning ? { warning: persisted.persistWarning } : {})
+        stage: persisted.status.stage, mediaId: trimmed, coverMediaId: persisted.status.coverMediaId ?? undefined,
+        article: observed, message: persisted.status.lastSummary, pendingVerification: persisted.status.pendingVerification,
+        ...(persisted.persistWarning ? { warning: persisted.persistWarning } : {}), ...(code ? { errcode: code } : {})
       };
+    },
+
+    async resolveFirstCreate(inputId?: string): Promise<WechatMpGetDraftResponse> {
+      const mediaId = trimmedOrNull(inputId);
+      const current = deps.getCurrentProject();
+      const archive = getActiveArchiveKey(current);
+      const expected = resolveKnownStatus(current, archive);
+      if (!archive || !expected.firstCreatePendingAt || expected.mediaId || inFlightSaves.has(archive)) {
+        return { stage: expected.stage, message: '当前没有可解除的新建锁定，或正在等待草稿服务响应。',
+          mediaId: expected.mediaId ?? undefined, pendingVerification: expected.pendingVerification };
+      }
+      if (inputId !== undefined && (!mediaId || !/^[a-zA-Z0-9_-]{1,512}$/.test(mediaId))) {
+        return { stage: 'saved_pending_verify', message: '公众号草稿 ID 格式无效，仍保留新建锁定。',
+          pendingVerification: true, errcode: 'local_readback_mismatch' };
+      }
+      inFlightSaves.set(archive, { startedAt: nowIso(), isFirstCreate: false });
+      try {
+        if (mediaId) {
+          let matches = false;
+          try {
+            const result = await deps.wechatBridge.getDraft(mediaId);
+            matches = result.ok && result.mediaId === mediaId && Boolean(expected.titleSnapshot) &&
+              result.title === expected.titleSnapshot;
+          } catch {
+            // Do not release guard if the service is unreachable.
+          }
+          if (!matches || getActiveArchiveKey(deps.getCurrentProject()) !== archive) {
+            return { stage: 'saved_pending_verify', pendingVerification: true,
+              message: '无法核实该草稿 ID 与上次提交的标题一致，未绑定，仍保留新建锁定。', errcode: 'local_readback_mismatch' };
+          }
+        }
+        // Author explicitly confirmed the result in the official draft box. A checked ID is
+        // now safe to update, but the observed body and cover cannot become expected evidence.
+        const summary = mediaId ? '已绑定核实的现有公众号草稿 ID；正文和封面尚未核对。'
+          : '已按你的确认解除新建锁定，可再次发起新建。';
+        const persisted = persistReceipt(archive, (latestPrev) => ({
+          ...latestPrev,
+          stage: mediaId ? 'saved_pending_verify' : 'idle',
+          firstCreatePendingAt: null, mediaId,
+          contentHash: null, coverMediaId: null,
+          titleSnapshot: mediaId ? expected.titleSnapshot : '',
+          lastError: null, lastSummary: summary, pendingVerification: Boolean(mediaId)
+        }));
+        if (!persisted.persistedToDisk) {
+          // A manual release is never made effective only in memory.
+          persistReceipt(archive, () => expected);
+          return { stage: 'saved_pending_verify', pendingVerification: true,
+            message: '无法写入本地项目，仍保留新建锁定。', errcode: 'local_create_not_journaled' };
+        }
+        return { stage: persisted.status.stage, mediaId: mediaId ?? undefined, message: summary,
+          pendingVerification: persisted.status.pendingVerification };
+      } finally {
+        inFlightSaves.delete(archive);
+      }
     }
   };
 }

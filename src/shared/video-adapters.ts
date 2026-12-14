@@ -18,6 +18,7 @@ export const KUAISHOU_DRAFTBOX_URL = 'https://cp.kuaishou.com/article/manage/vid
 
 export const BILIBILI_UPLOAD_URL = 'https://member.bilibili.com/platform/upload/video/frame';
 export const BILIBILI_HOME_URL = 'https://member.bilibili.com/';
+export const BILIBILI_ARTICLE_URL = 'https://member.bilibili.com/platform/upload/text';
 export const BILIBILI_DRAFTBOX_URL = 'https://member.bilibili.com/platform/upload-manager/video';
 
 export const WECHAT_CHANNELS_UPLOAD_URL = 'https://channels.weixin.qq.com/platform/post/create';
@@ -32,6 +33,7 @@ export const JUEJIN_EDITOR_URL = 'https://juejin.cn/editor/drafts/new?v=2';
 export const JUEJIN_DRAFTBOX_URL = 'https://juejin.cn/creator/content/drafts';
 
 export const ZHIHU_EDITOR_URL = 'https://zhuanlan.zhihu.com/write';
+export const ZHIHU_CREATOR_HOME_URL = 'https://www.zhihu.com/creator';
 export const ZHIHU_DRAFTBOX_URL = 'https://www.zhihu.com/creator/manage/creation/article?status=draft';
 
 export const OFFICIAL_CREATOR_URLS: Record<VideoPlatformId, string> = {
@@ -523,12 +525,26 @@ export interface WebArticlePlatformStatus {
   lastError: string | null;
 }
 
+export interface PublishBundleMissingAsset {
+  kind: 'image' | 'video' | 'cover';
+  id: string | null;
+  /** Display name only; never store an absolute source path in a portable package. */
+  name: string | null;
+  reason: 'unlinked' | 'not_found' | 'invalid_file' | 'unreadable' | 'copy_failed';
+}
+
+export type PublishBundleStatus = 'complete' | 'partial' | 'failed';
+
 export interface ArticleExportBundleResult {
   ok: boolean;
+  status?: PublishBundleStatus;
+  missingAssets?: PublishBundleMissingAsset[];
   platform: WebArticlePlatformId;
   bundleDir?: string;
   markdownFilePath?: string;
   htmlFilePath?: string;
+  videoFilePath?: string;
+  coverFilePath?: string;
   manifestFilePath?: string;
   exportedImages?: string[];
   message: string;
@@ -563,6 +579,10 @@ export type YouTubeUploadStage =
 export type YouTubeVisibility = 'private' | 'unlisted' | 'public';
 
 export interface YouTubeDeliveryStatus {
+  draftDeliveryKey?: string | null;
+  videoTargetKey?: string | null;
+  videoContentHash?: string | null;
+  coverContentHash?: string | null;
   stage: YouTubeUploadStage;
   channelId: string | null;
   channelTitle: string | null;
@@ -612,6 +632,8 @@ export function createDefaultYouTubeStatus(): YouTubeDeliveryStatus {
 
 export interface VideoExportBundleResult {
   ok: boolean;
+  status?: PublishBundleStatus;
+  missingAssets?: PublishBundleMissingAsset[];
   platform: VideoPlatformId;
   bundleDir?: string;
   captionFilePath?: string;

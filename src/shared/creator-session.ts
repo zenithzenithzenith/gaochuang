@@ -1,5 +1,5 @@
-import { KNOWN_PLATFORM_IDS, type CreatorRunRequest, type CreatorRunSnapshot } from './creator-contract';
-import type { PlatformId } from './types';
+import { KNOWN_PLATFORM_IDS, type CreatorRunRequest, type CreatorRunSnapshot, type PendingDraftCandidate } from './creator-contract';
+import type { PlatformDraft, PlatformId } from './types';
 
 export interface CreatorComposerDraft {
   instruction: string;
@@ -8,9 +8,20 @@ export interface CreatorComposerDraft {
   materialIds: string[];
 }
 
+/** Canonical shared article and the context used to adapt it to every platform. Local only. */
+export interface CreatorSharedArticleCheckpoint {
+  draft: PlatformDraft;
+  modeUsed: 'llm' | 'structured-local';
+  modelLabel: string;
+  content: string;
+  notice?: string;
+}
+
 export interface CreatorSessionCheckpoint {
   snapshot: CreatorRunSnapshot;
   rewriteScope?: CreatorRunRequest['rewriteScope'];
+  pendingCandidates?: Partial<Record<PlatformId, PendingDraftCandidate>>;
+  sharedArticle?: CreatorSharedArticleCheckpoint;
 }
 
 export function normalizeComposerDraft(value: unknown): CreatorComposerDraft {

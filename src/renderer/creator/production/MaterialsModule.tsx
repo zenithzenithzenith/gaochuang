@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { CreatorIcon } from '../Icon';
+import { useUtilityContentMotion, useUtilitySelectionRail } from '../../components/utility-motion';
 import { PlatformBrandIcon } from '../../components/PlatformBrandIcon';
 import type { PlatformId } from '../../../shared/types';
 import type {
@@ -221,31 +222,22 @@ export const MaterialsModule = ({
     onNoteDragStart(dragEvent);
   };
 
+  const { railRef, indicatorRef } = useUtilitySelectionRail(filter, '[aria-pressed="true"]');
+  const resultRef = useUtilityContentMotion<HTMLDivElement>(filter);
+
   return (
     <div className="ct-materials">
       <div className="ct-material-topbar">
-        <span className="ct-material-count">{filtered.length} 张便签</span>
+        <span className="ct-material-count" aria-live="polite">{filtered.length} 张便签</span>
         <button type="button" className="ct-btn ct-btn-primary ct-btn-sm" onClick={openCreateForm}>
           <CreatorIcon name="plus" size={14} />
           新建便签
         </button>
       </div>
 
-      <label className="ct-material-target-field">
-        <span>快捷绑定目标</span>
-        <select
-          value={selectedPlatformId ?? ''}
-          onChange={(event) => onSelectTargetPlatform((event.target.value || null) as PlatformId | null)}
-        >
-          <option value="">不指定</option>
-          {platforms.map(({ platform, displayName }) => (
-            <option key={platform} value={platform}>{displayName}</option>
-          ))}
-        </select>
-      </label>
-
       <div className="ct-material-toolbar">
-        <div className="ct-material-filters" role="group" aria-label="素材类型筛选">
+        <div className="ct-material-filters" ref={railRef} data-utility-selection="filters" role="group" aria-label="素材类型筛选">
+          <span className="utility-selection-indicator" ref={indicatorRef} aria-hidden="true" />
           {FILTERS.map((item) => (
             <button
               key={item.id}
@@ -261,6 +253,18 @@ export const MaterialsModule = ({
             </button>
           ))}
         </div>
+        <label className="ct-material-target-field">
+          <span>键盘绑定目标</span>
+          <select
+            value={selectedPlatformId ?? ''}
+            onChange={(event) => onSelectTargetPlatform((event.target.value || null) as PlatformId | null)}
+          >
+            <option value="">不指定</option>
+            {platforms.map(({ platform, displayName }) => (
+              <option key={platform} value={platform}>{displayName}</option>
+            ))}
+          </select>
+        </label>
       </div>
 
       {form && (
@@ -364,19 +368,16 @@ export const MaterialsModule = ({
       )}
 
       {filtered.length === 0 ? (
-        <div className="ct-empty-panel">
+        <div className="ct-empty-panel" ref={resultRef}>
           <span className="ct-empty-icon">
             <CreatorIcon name="image" size={28} />
           </span>
           <h3>这个筛选下还没有便签</h3>
           <p>新建一条图文、链接或视频便签，再用拖放或键盘绑定到平台。</p>
-          <button type="button" className="ct-btn ct-btn-primary" onClick={openCreateForm}>
-            <CreatorIcon name="plus" size={15} />
-            新建便签
-          </button>
+
         </div>
       ) : (
-        <div className="ct-material-grid">
+        <div className="ct-material-grid" ref={resultRef}>
           {filtered.map((note) => {
             const bound = note.boundPlatformIds.length > 0;
             const imageAddress = note.kind === 'image' ? resolveImageAddress(note) : '';

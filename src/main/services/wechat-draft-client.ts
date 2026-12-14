@@ -59,6 +59,8 @@ export interface WechatDraftSaveSuccess extends WechatDraftSnapshot {
   ok: true;
   /** 保存成功但回读失败时为 true，mediaId 仍然有效，需要人工核对。 */
   pendingVerification: boolean;
+  /** Explicit submitted evidence of the exact article and cover sent to 微信 API. */
+  expectation?: { title: string; contentHash: string; thumbMediaId: string };
   warning?: string;
 }
 
@@ -92,6 +94,7 @@ export interface WechatDraftClientConfig {
 
 export interface WechatDraftClient {
   readonly baseUrl: string;
+  probe(): Promise<'authenticated' | 'invalid_token' | 'unreachable' | 'unsupported'>;
   saveDraft(input: WechatDraftSaveInput, options?: { signal?: AbortSignal }): Promise<WechatDraftSaveResult>;
   getDraft(mediaId: string, options?: { signal?: AbortSignal }): Promise<WechatDraftGetResult>;
 }
@@ -194,68 +197,95 @@ export function createWechatDraftClient(config: WechatDraftClientConfig): Wechat
     if (signal) signals.push(signal);
     const merged = AbortSignal.any(signals);
 
-    let response: Response;
     try {
-      response = await fetchImpl(`${baseUrl}${path}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json'
-        },
-        body: JSON.stringify(payload),
-        redirect: 'error',
-        credentials: 'omit',
-        signal: merged
-      });
-    } catch (error) {
-      if (signal?.aborted) throw new WechatDraftClientError('CANCELLED');
-      if (timeout.signal.aborted) throw new WechatDraftClientError('TIMEOUT');
-      throw new WechatDraftClientError('NETWORK_ERROR');
+      let response: Response;
+      try {
+        response = await fetchImpl(`${baseUrl}${path}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json'
+          },
+          body: JSON.stringify(payload),
+          redirect: 'error',
+          credentials: 'omit',
+          signal: merged
+        });
+      } catch (error) {
+        if (signal?.aborted) throw new WechatDraftClientError('CANCELLED');
+        if (timeout.signal.aborted) throw new WechatDraftClientError('TIMEOUT');
+        throw new WechatDraftClientError('NETWORK_ERROR');
+      }
+
+      let text: string;
+      try {
+        text = await readLimitedText(response, merged, timeout.signal, signal);
+      } catch (error) {
+        if (error instanceof WechatDraftClientError) throw error;
+        throw new WechatDraftClientError('INVALID_RESPONSE');
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = text.length === 0 ? null : JSON.parse(text);
+      } catch {
+        throw new WechatDraftClientError('INVALID_RESPONSE');
+      }
+
+      if (!response.ok) {
+        const serverError =
+          parsed && typeof parsed === 'object' && parsed !== null && 'error' in parsed
+            ? (parsed as { error?: { code?: unknown; message?: unknown; retryable?: unknown } }).error
+            : undefined;
+        const serverCode = typeof serverError?.code === 'string' ? serverError.code : undefined;
+        const code: WechatDraftErrorCode =
+          response.status === 401 ? 'UNAUTHORIZED' : response.status >= 500 ? 'SERVER_ERROR' : 'BAD_REQUEST';
+        throw new WechatDraftClientError(code, {
+          // 仅采用服务端固定文案，不接受任意长度内容
+          ...(typeof serverError?.message === 'string' ? { message: serverError.message.slice(0, 200) } : {}),
+          ...(serverCode ? { serverCode } : {}),
+          httpStatus: response.status,
+          retryable: typeof serverError?.retryable === 'boolean' ? serverError.retryable : undefined
+        } as Partial<WechatDraftError>);
+      }
+
+      if (!parsed || typeof parsed !== 'object') {
+        throw new WechatDraftClientError('INVALID_RESPONSE');
+      }
+      return parsed as T;
     } finally {
       clearTimeout(timer);
     }
-
-    let text: string;
-    try {
-      text = await readLimitedText(response, merged, timeout.signal, signal);
-    } catch (error) {
-      if (error instanceof WechatDraftClientError) throw error;
-      throw new WechatDraftClientError('INVALID_RESPONSE');
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = text.length === 0 ? null : JSON.parse(text);
-    } catch {
-      throw new WechatDraftClientError('INVALID_RESPONSE');
-    }
-
-    if (!response.ok) {
-      const serverError =
-        parsed && typeof parsed === 'object' && parsed !== null && 'error' in parsed
-          ? (parsed as { error?: { code?: unknown; message?: unknown; retryable?: unknown } }).error
-          : undefined;
-      const serverCode = typeof serverError?.code === 'string' ? serverError.code : undefined;
-      const code: WechatDraftErrorCode =
-        response.status === 401 ? 'UNAUTHORIZED' : response.status >= 500 ? 'SERVER_ERROR' : 'BAD_REQUEST';
-      throw new WechatDraftClientError(code, {
-        // 仅采用服务端固定文案，不接受任意长度内容
-        ...(typeof serverError?.message === 'string' ? { message: serverError.message.slice(0, 200) } : {}),
-        ...(serverCode ? { serverCode } : {}),
-        httpStatus: response.status,
-        retryable: typeof serverError?.retryable === 'boolean' ? serverError.retryable : undefined
-      } as Partial<WechatDraftError>);
-    }
-
-    if (!parsed || typeof parsed !== 'object') {
-      throw new WechatDraftClientError('INVALID_RESPONSE');
-    }
-    return parsed as T;
   }
 
   return {
     baseUrl,
+
+    async probe() {
+      const signal = AbortSignal.timeout(3000);
+      try {
+        const response = await fetchImpl(`${baseUrl}/healthz`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+          credentials: 'omit',
+          cache: 'no-store',
+          redirect: 'error',
+          signal
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          if (response.status === 401 || response.status === 403) return 'invalid_token';
+          if (response.status === 404 || response.status === 405) return 'unsupported';
+          return 'unreachable';
+        }
+        const payload = JSON.parse(await readLimitedText(response, signal, signal, undefined));
+        return payload?.ok === true && payload?.service === 'gaochuang-wechat-draft-bridge'
+          ? 'authenticated' : 'unsupported';
+      } catch {
+        return 'unreachable';
+      }
+    },
 
     async saveDraft(input, options = {}) {
       const mediaId = typeof input?.mediaId === 'string' && input.mediaId.trim() ? input.mediaId.trim() : undefined;
@@ -270,11 +300,14 @@ export function createWechatDraftClient(config: WechatDraftClientConfig): Wechat
       try {
         const body = await post<Record<string, unknown>>('/drafts/save', payload, options.signal);
         const snapshot = parseSnapshot(body);
-        if (!snapshot) throw new WechatDraftClientError('INVALID_RESPONSE');
+        if (!snapshot || body.ok !== true || typeof body.pendingVerification !== 'boolean') {
+          throw new WechatDraftClientError('INVALID_RESPONSE');
+        }
         return {
           ok: true,
           ...snapshot,
-          pendingVerification: body.pendingVerification === true,
+          pendingVerification: body.pendingVerification,
+          ...parseSubmissionExpectation(body.expectation),
           ...(typeof body.warning === 'string' ? { warning: body.warning.slice(0, 300) } : {})
         };
       } catch (error) {
@@ -313,13 +346,21 @@ export function createWechatDraftClient(config: WechatDraftClientConfig): Wechat
       try {
         const body = await post<Record<string, unknown>>('/drafts/get', { mediaId: trimmed }, options.signal);
         const snapshot = parseSnapshot(body);
-        if (!snapshot) throw new WechatDraftClientError('INVALID_RESPONSE');
+        if (!snapshot || body.ok !== true) throw new WechatDraftClientError('INVALID_RESPONSE');
         return { ok: true, ...snapshot };
       } catch (error) {
         return { ok: false, error: toErrorInfo(error) };
       }
     }
   };
+}
+
+function parseSubmissionExpectation(value: unknown): Pick<WechatDraftSaveSuccess, 'expectation'> {
+  if (!value || typeof value !== 'object') return {};
+  const { title, contentHash, thumbMediaId } = value as Record<string, unknown>;
+  if (typeof title !== 'string' || !title.trim() || typeof contentHash !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(contentHash) || typeof thumbMediaId !== 'string' || !thumbMediaId.trim()) return {};
+  return { expectation: { title, contentHash, thumbMediaId } };
 }
 
 function parseSnapshot(body: Record<string, unknown>): WechatDraftSnapshot | null {

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
+import { fingerprintRevisionMedia, revisionFingerprintMatches } from './revision-media-fingerprint';
 import path from 'node:path';
-import type { AgentSettings, PlatformId } from '../shared/types';
+import type { AgentSettings, PlatformId, RevisionMediaRecovery } from '../shared/types';
 import type { ProjectDocumentV3 } from '../shared/creator-contract';
 import {
   CURRENT_PROJECT_VERSION,
@@ -37,6 +38,7 @@ export interface RestoreRevisionResult {
   ok: boolean;
   project: ProjectDocumentV3;
   backupRevisionId?: string;
+  mediaRecovery?: RevisionMediaRecovery;
   readOnlyBlocked?: boolean;
   error?: string;
 }
@@ -382,7 +384,8 @@ export class ProjectDiskStore {
       this.projectFilePath,
       revisionReason,
       revisionPlatform,
-      formatLocalTimestamp()
+      formatLocalTimestamp(),
+      fingerprintRevisionMedia
     );
 
     atomicWriteFileSync(this.projectFilePath, JSON.stringify(serializable, null, 2));
@@ -422,7 +425,16 @@ export class ProjectDiskStore {
       project,
       revisionId,
       target,
-      formatLocalTimestamp()
+      formatLocalTimestamp(),
+      source => {
+        try {
+          if (!path.isAbsolute(source) || !fs.statSync(source).isFile()) return false;
+          fs.accessSync(source, fs.constants.R_OK);
+          return true;
+        } catch { return false; }
+      },
+      fingerprintRevisionMedia,
+      revisionFingerprintMatches
     );
     if (!restored.ok) {
       return {
@@ -434,7 +446,14 @@ export class ProjectDiskStore {
 
     // Save without adding a duplicate revision since restoreRevisionForPlatformPure already
     // prepended the pre-restore backup snapshot of current drafts.
-    const saved = this.saveProject(restored.project);
+    let saved: SaveProjectResult;
+    try {
+      const hydrated = this.hydrateImages && (restored.mediaRecovery?.restoredAssetCount ?? 0) > 0
+        ? this.hydrateImages(restored.project) : restored.project;
+      saved = this.saveProject(hydrated);
+    } catch (error) {
+      return { ok: false, project, error: '版本恢复未写入：' + (error instanceof Error ? error.message : String(error)) };
+    }
     if (!saved.ok) {
       return {
         ok: false,
@@ -447,7 +466,8 @@ export class ProjectDiskStore {
     return {
       ok: true,
       project: saved.project,
-      backupRevisionId: restored.backupRevision?.id
+      backupRevisionId: restored.backupRevision?.id,
+      mediaRecovery: restored.mediaRecovery
     };
   }
 

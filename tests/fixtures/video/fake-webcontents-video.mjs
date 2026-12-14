@@ -106,6 +106,20 @@ function createElement(tag, spec = {}) {
     get id() {
       return attrs.id || '';
     },
+    get childElementCount() {
+      return el.children.length;
+    },
+    matches(selector) {
+      return parseSelectorList(selector).some(chain => matchesChain(el, chain));
+    },
+    closest(selector) {
+      let cur = el;
+      while (cur) {
+        if (cur.matches(selector)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
     get nextElementSibling() {
       if (!el.parentElement) return null;
       const idx = el.parentElement.children.indexOf(el);
@@ -583,7 +597,8 @@ export function createVideoCreatorPage(platform, opts = {}) {
       const context = vm.createContext({
         window: sandboxWindow,
         document: doc,
-        location: { href: state.url },
+        location: new URL(state.url),
+        URL,
         getComputedStyle: (el) => el?.style || { display: 'block', visibility: 'visible', opacity: '1' },
         HTMLInputElement: { prototype: {} },
         HTMLTextAreaElement: { prototype: {} },

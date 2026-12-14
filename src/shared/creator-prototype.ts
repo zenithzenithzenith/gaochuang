@@ -3,11 +3,45 @@ import type {
   MaterialNoteKind,
   WorkspacePlatformCard
 } from './creator-contract';
-import type { PlatformId, PlatformPageStatus } from './types';
+import type { PlatformId, PlatformPageStatus, ProjectDocument } from './types';
 import { clampNoteToBoard, computeWorkflowBoardBounds } from './workspace-layout';
 
+export interface WorkflowLayoutRequest {
+  layoutId: string;
+  platformIds: PlatformId[];
+  dockWidth: number;
+}
+
+export interface WorkflowWriteUpdate {
+  requestId: string;
+  platformId: PlatformId;
+  state: 'queued' | 'writing' | 'written' | 'blocked';
+  draftKey: string;
+  message: string;
+}
+
+/** Local-only key. An earlier success applies only to the exact content and materials it sent. */
+export function workflowWriteDraftKey(project: ProjectDocument, platform: PlatformId): string {
+  const draft = project.drafts[platform];
+  const imageIds = draft.imageIds;
+  const image = (id: string) => {
+    const asset = project.material.images.find(entry => entry.id === id);
+    return [id, asset?.path ?? null, asset?.sizeBytes ?? null];
+  };
+  const video = draft.videoAssetId
+    ? project.notes.find(note => note.id === draft.videoAssetId && note.kind === 'video')
+    : undefined;
+  return JSON.stringify([draft.title, draft.body, draft.topics, imageIds.map(image),
+    draft.videoAssetId ?? null, video?.sourcePath ?? null,
+    draft.coverAssetId ? image(draft.coverAssetId) : null,
+    draft.canonicalUrl ?? null, draft.coverImageUrl ?? null]);
+}
+
 export const TITLEBAR_HEIGHT = 36;
-export const CREATOR_BOTTOM_MARGIN = 12;
+export const PANEL_HOVER_LEAVE_DWELL_MS = 280;
+// Extra paint space above and beside the panel, outside its hover target.
+export const CREATOR_SHADOW_INSET = 14;
+export const CREATOR_DROP = { width: 380, height: 18 } as const;
 
 export interface RectBounds {
   x: number;
@@ -51,6 +85,9 @@ export interface WorkspaceGeometrySnapshot {
 
 export interface CreatorPanelStatePayload {
   open: boolean;
+  /** A hover preview does not take keyboard focus or persist across launches. */
+  preview: boolean;
+  motionId?: number;
   bounds: CreatorPanelGeometry;
   windowBounds: RectBounds;
   dpiScale: number;
@@ -204,54 +241,61 @@ function clamp(v: number, lo: number, hi: number): number {
 export function computeCreatorPanelGeometry(
   contentBounds: { width: number; height: number },
   open: boolean,
-  dpiScale = 1
+  dpiScale = 1,
+  moving = false
 ): CreatorPanelGeometry {
   const safeW = Math.max(320, Math.round(contentBounds.width || 1280));
   const safeH = Math.max(360, Math.round(contentBounds.height || 720));
   const availH = Math.max(200, safeH - TITLEBAR_HEIGHT);
   const safeScale = Number.isFinite(dpiScale) && dpiScale > 0 ? dpiScale : 1;
 
-  if (!open) {
-    const width = Math.min(228, Math.max(156, safeW - 32));
-    const height = 42;
+  if (!open && !moving) {
+    const width = Math.min(CREATOR_DROP.width, safeW - 32);
+    const height = CREATOR_DROP.height;
     const x = Math.max(8, Math.round((safeW - width) / 2));
-    const y = Math.max(TITLEBAR_HEIGHT + 8, safeH - height - CREATOR_BOTTOM_MARGIN);
+    const y = safeH - height;
     return {
       x,
       y,
       width,
       height,
-      radius: 21,
+      radius: 0,
       compact: safeW < 920 || safeH < 660 || safeScale >= 1.4,
       dpiScale: safeScale
     };
   }
 
-  const sideMargin = safeW < 820 ? 14 : 24;
-  const maxAllowedW = Math.max(300, safeW - sideMargin * 2);
+  const sideMargin = safeW < 820 ? CREATOR_SHADOW_INSET : 24;
+  const maxAllowedW = safeW - sideMargin * 2;
   const preferredW = safeW < 980 ? Math.round(safeW * 0.84) : 640;
-  const width = Math.round(clamp(preferredW, Math.min(340, maxAllowedW), Math.min(660, maxAllowedW)));
+  const width = Math.round(clamp(preferredW, Math.min(CREATOR_DROP.width, maxAllowedW), Math.min(660, maxAllowedW)));
 
   const compact = width < 560 || safeH < 680 || safeScale >= 1.4;
   const topClearance = compact ? 44 : 64;
-  const maxAllowedH = Math.max(220, availH - CREATOR_BOTTOM_MARGIN - topClearance);
+  const maxAllowedH = Math.max(220, availH - topClearance);
   const preferredH = compact
     ? Math.min(388, Math.round(availH * 0.64))
     : Math.min(410, Math.round(availH * 0.54));
   const height = Math.round(clamp(preferredH, Math.min(256, maxAllowedH), maxAllowedH));
 
   const x = Math.max(sideMargin, Math.round((safeW - width) / 2));
-  const y = Math.max(TITLEBAR_HEIGHT + 8, safeH - height - CREATOR_BOTTOM_MARGIN);
+  const y = safeH - height;
 
   return {
     x,
     y,
     width,
     height,
-    radius: 16,
+    radius: 22,
     compact,
     dpiScale: safeScale
   };
+}
+
+/** Electron clips paint to the WebContentsView. Keep the sheet's bottom at the window edge. */
+export function creatorViewBounds({ x, y, width, height }: RectBounds): RectBounds {
+  const inset = CREATOR_SHADOW_INSET;
+  return { x: x - inset, y: y - inset, width: width + 2 * inset, height: height + inset };
 }
 
 function pointInRect(x: number, y: number, rect: RectBounds): boolean {

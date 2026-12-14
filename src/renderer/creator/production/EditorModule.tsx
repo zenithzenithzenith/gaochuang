@@ -3,6 +3,7 @@ import { DELIVERY_STEP_LABEL, getWebDraftNextAction, type EditorDeliveryFeedback
 import { useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { isVideoPlatformId } from '../../../shared/creator-contract';
+import { ZHIHU_CREATOR_HOME_URL } from '../../../shared/types';
 import { extractMaterialFacts, hasExactCommandInText } from '../../../shared/fact-check';
 import {
   composeKuaishouCaption,
@@ -158,17 +159,16 @@ const PlatformEditCard = ({
 }: PlatformEditCardProps) => {
   const [topicInput, setTopicInput] = useState('');
   const rewriteInputRef = useRef<HTMLInputElement | null>(null);
-  const isVideoPlatform = isVideoPlatformId(platform.platform);
+  const isPhotoOrArticle = (platform.platform === 'kuaishou' || platform.platform === 'bilibili') && !draft.videoAssetId;
+  const isVideoPlatform = isVideoPlatformId(platform.platform) && !isPhotoOrArticle;
   const isYouTube = platform.platform === 'youtube';
   const isTikTok = platform.platform === 'tiktok';
   const isDevto = platform.platform === 'devto';
   const isWechatMp = platform.platform === 'wechat-mp';
   const isNativeArticle = isDevto || isWechatMp;
-  const isWebVideo =
-    platform.platform === 'douyin' ||
-    platform.platform === 'kuaishou' ||
-    platform.platform === 'bilibili' ||
-    platform.platform === 'wechat-channels';
+  const isWebVideo = !isPhotoOrArticle && (
+    platform.platform === 'douyin' || platform.platform === 'kuaishou' ||
+    platform.platform === 'bilibili' || platform.platform === 'wechat-channels');
   const selectedVideoNote = draft.videoAssetId
     ? videoNotes.find((n) => n.id === draft.videoAssetId) ?? null
     : null;
@@ -190,7 +190,7 @@ const PlatformEditCard = ({
     coverAssetId: draft.coverAssetId ?? null,
     coverPath: selectedCoverImage?.path ?? null
   };
-  const videoValidation =
+  const videoValidation = isPhotoOrArticle ? null :
     platform.platform === 'douyin'
       ? validateDouyinDraft(draft, videoMedia)
       : platform.platform === 'kuaishou'
@@ -265,7 +265,7 @@ const PlatformEditCard = ({
     validationError: videoValidation && !videoValidation.valid ? videoValidation.errors[0] : undefined
   });
 
-  const titleFieldLabel =
+  const titleFieldLabel = isPhotoOrArticle ? (platform.platform === 'kuaishou' ? '快手图文标题' : 'B 站专栏标题') :
     platform.platform === 'xhs'
       ? '小红书标题'
       : platform.platform === 'csdn'
@@ -290,7 +290,7 @@ const PlatformEditCard = ({
                           ? 'TikTok 短视频标题 / 钩子'
                           : 'YouTube 视频标题';
 
-  const titlePlaceholder =
+  const titlePlaceholder = isPhotoOrArticle ? '输入图文标题' :
     platform.platform === 'xhs'
       ? '输入单行标题（≤ 20 字）'
       : platform.platform === 'douyin'
@@ -315,7 +315,7 @@ const PlatformEditCard = ({
                           ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
                           : '输入文章标题';
 
-  const bodyFieldLabel =
+  const bodyFieldLabel = isPhotoOrArticle ? (platform.platform === 'kuaishou' ? '图文正文（字数以当前图文编辑页为准）' : '专栏正文') :
     platform.platform === 'csdn'
       ? 'Markdown 正文'
       : platform.platform === 'devto'
@@ -587,6 +587,29 @@ const PlatformEditCard = ({
 
           <div className="ct-edit-columns">
             <div className="ct-edit-main">
+              {isPhotoOrArticle && (
+                <div className="ct-video-asset-box">
+                  <div className="ct-note-kind">{platform.platform === 'kuaishou' ? '快手图文 · 不上传视频' : 'B 站专栏 · 不上传视频'}</div>
+                  {platform.platform === 'kuaishou' && (
+                    <details>
+                      <summary>图文配图 · {draft.imageIds.length} 张</summary>
+                      {images.map(img => <label key={img.id} className="ct-field">
+                        <span><input type="checkbox" checked={draft.imageIds.includes(img.id)}
+                          onChange={event => patch({ imageIds: event.target.checked ? [...draft.imageIds, img.id] : draft.imageIds.filter(id => id !== img.id) })} /> {img.name}</span>
+                      </label>)}
+                      {onImportImages && <button type="button" className="ct-toolbar-ghost-btn" onClick={onImportImages}>导入图片</button>}
+                    </details>
+                  )}
+                  {videoNotes.length > 0 && <details>
+                    <summary>改为视频稿</summary>
+                    <select className="ct-select" aria-label="选择视频切换稿件类型" value=""
+                      onChange={event => { if (event.target.value) patch({ videoAssetId: event.target.value }); }}>
+                      <option value="">选择已导入的视频</option>
+                      {videoNotes.map(note => <option key={note.id} value={note.id}>{note.title}</option>)}
+                    </select>
+                  </details>}
+                </div>
+              )}
               {isVideoPlatform && (
                 <div className="ct-video-asset-box" aria-label={`${platform.displayName}视频与封面素材`}>
                   <div className="ct-video-asset-row">
@@ -651,7 +674,7 @@ const PlatformEditCard = ({
                   </span>
                 </span>
                 <input
-                  className={`ct-input ${titleOverLimit ? 'is-invalid' : ''}`}
+                  className={`ct-input gc-molten-hover gc-clay-input ${titleOverLimit ? 'is-invalid' : ''}`}
                   value={draft.title}
                   placeholder={titlePlaceholder}
                   aria-invalid={titleOverLimit}
@@ -666,7 +689,7 @@ const PlatformEditCard = ({
                 <span className="ct-field-label">
                   <span>{bodyFieldLabel}</span>
                   <span className="ct-char-count">
-                    {platform.platform === 'kuaishou'
+                    {platform.platform === 'kuaishou' && isWebVideo
                       ? `合并 ${kuaishouCombinedChars} / ${KUAISHOU_LIMITS.maxCaptionWithTagsChars} 字`
                       : platform.platform === 'wechat-channels'
                         ? `合并 ${wechatChannelsCombinedChars} / ${WECHAT_CHANNELS_LIMITS.maxDescriptionWithTagsChars} 字`
@@ -676,7 +699,7 @@ const PlatformEditCard = ({
                   </span>
                 </span>
                 <textarea
-                  className={`ct-textarea ${platform.platform === 'csdn' || platform.platform === 'devto' || platform.platform === 'juejin' || platform.platform === 'zhihu' ? 'is-mono' : ''}`}
+                  className={`ct-textarea gc-molten-hover gc-clay-input ${platform.platform === 'csdn' || platform.platform === 'devto' || platform.platform === 'juejin' || platform.platform === 'zhihu' ? 'is-mono' : ''}`}
                   rows={platform.platform === 'csdn' || platform.platform === 'devto' || platform.platform === 'juejin' || platform.platform === 'zhihu' ? 10 : 7}
                   value={draft.body}
                   placeholder={platform.platform === 'devto' ? 'Write or generate English Markdown content…' : '输入或由 AI 生成稿件正文…'}
@@ -752,7 +775,7 @@ const PlatformEditCard = ({
                 <h4>关联素材</h4>
                 <span className="ct-count-badge">{boundNotes.length} / {notes.length}</span>
                 {onOpenMaterials && (
-                  <button type="button" className="ct-quicklink-btn" onClick={onOpenMaterials}>
+                  <button type="button" className="ct-quicklink-btn gc-molten-hover" onClick={onOpenMaterials}>
                     <CreatorIcon name="image" size={12} />
                     <span>打开素材</span>
                   </button>
@@ -780,10 +803,10 @@ const PlatformEditCard = ({
                     {actions.verifyState === 'ok' ? '已核对通过' : '待重开核对'}
                   </span>
                 )}
-                <button className="ct-toolbar-ghost-btn" type="button" onClick={actions.onCopyBody}>
+                <button className="ct-toolbar-ghost-btn gc-molten-hover" type="button" onClick={actions.onCopyBody}>
                   复制正文
                 </button>
-                <button className="ct-toolbar-ghost-btn" type="button" onClick={actions.onOpenReview}>
+                <button className="ct-toolbar-ghost-btn gc-molten-hover" type="button" onClick={actions.onOpenReview}>
                   核对与版本
                 </button>
               </div>
@@ -874,6 +897,8 @@ const PlatformEditCard = ({
                       </button>
                     )}
                   </>
+                ) : isPhotoOrArticle ? (
+                  <span className="ct-inline-muted">写入后请在右侧图文编辑页核对和存稿，不走视频投稿。</span>
                 ) : isWebVideo ? (
                   <>
                     {actions.draftSupported && (
@@ -968,19 +993,25 @@ const PlatformEditCard = ({
                   </>
                 ) : (
                   <>
-                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled || !editorReady}
+                    <button className="ct-toolbar-btn gc-molten-hover" type="button" disabled={actions.disabled || !editorReady}
                       title="保存右侧网页当前内容，不会自动填入左侧稿件，也不会发布" onClick={actions.onSaveWorkspaceDraft}>
                       存网页草稿
                     </button>
-                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenDraftBox}>
+                    <button className="ct-toolbar-btn gc-molten-hover" type="button" disabled={actions.disabled} onClick={actions.onOpenDraftBox}>
                       打开草稿箱
                     </button>
-                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onVerifyReopened}>
+                    <button className="ct-toolbar-btn gc-molten-hover" type="button" disabled={actions.disabled} onClick={actions.onVerifyReopened}>
                       核对重开页
                     </button>
-                    <button className="ct-toolbar-btn" type="button" disabled={actions.disabled} onClick={actions.onOpenEditorPage}>
+                    <button className="ct-toolbar-btn gc-molten-hover" type="button" disabled={actions.disabled} onClick={actions.onOpenEditorPage}>
                       打开新编辑页
                     </button>
+                    {platform.platform === 'zhihu' && (
+                      <button className="ct-toolbar-btn gc-molten-hover" type="button"
+                        onClick={() => void window.gaoChuangApi.openExternalUrl(ZHIHU_CREATOR_HOME_URL)}>
+                        在浏览器打开创作中心
+                      </button>
+                    )}
                     {actions.onExportPublishBundle && (
                       <button
                         className="ct-toolbar-btn"
@@ -995,7 +1026,7 @@ const PlatformEditCard = ({
                 )}
               </div>
               <form
-                className="ct-rewrite-bar"
+                className="ct-rewrite-bar gc-molten-hover gc-clay-input"
                 onSubmit={(event) => {
                   event.preventDefault();
                   const formEl = event.currentTarget;
@@ -1026,7 +1057,7 @@ const PlatformEditCard = ({
                   title="段落序号（选填，留空改写全文）"
                   placeholder="段落"
                 />
-                <button className="ct-rewrite-submit" type="submit" disabled={actions.disabled}>
+                <button className="ct-rewrite-submit gc-molten-hover gc-neutral-button" type="submit" disabled={actions.disabled}>
                   改写
                 </button>
               </form>
@@ -1060,7 +1091,7 @@ const PlatformEditCard = ({
               )}
               <button
                 type="button"
-                className="ct-btn ct-btn-soft ct-btn-sm"
+                className="ct-btn ct-btn-soft ct-btn-sm gc-molten-hover gc-neutral-button"
                 disabled={anyBusy || Boolean(actions?.disabled) || !hasContent}
                 title="把左侧稿件存入稿窗的本地版本，不改右侧网页"
                 onClick={onSaveDraft}
@@ -1122,7 +1153,7 @@ const PlatformEditCard = ({
                   )}
                   <button
                     type="button"
-                    className="ct-btn ct-btn-primary ct-btn-sm"
+                    className="ct-btn ct-btn-primary ct-btn-sm gc-molten-hover gc-neutral-button"
                     disabled={nextWebAction.action !== 'fill' && nextWebAction.action !== 'open-editor'}
                     title={nextWebAction.hint}
                     onClick={nextWebAction.action === 'open-editor' ? actions?.onOpenEditorPage : onExplicitFillWebpage}

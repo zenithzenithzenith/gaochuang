@@ -344,6 +344,34 @@ test('YouTube private upload locks privacyStatus=private, deduplicates concurren
     assert.equal(thumbnailUploadCalls, beforeCoverCalls);
   }
 
+  // A changed binding during delayed privacy readback must not submit a cover to the old video.
+  observedPrivacy = 'private';
+  const noopCount = thumbnailUploadCalls;
+  const failed = await svc.retryThumbnailForVideo({
+    currentStatus: failedCoverStatus,
+    coverPath: media.coverPath,
+    expectedCoverHash: require('node:crypto').createHash('sha256').update(fs.readFileSync(media.coverPath)).digest('hex'),
+    allowCoverUpload: async () => false
+  });
+  assert.equal(failed.status, 'uploaded_cover_failed');
+  assert.equal(thumbnailUploadCalls, noopCount);
+  const replaced = await svc.retryThumbnailForVideo({
+    currentStatus: failedCoverStatus,
+    coverPath: media.coverPath,
+    expectedCoverHash: '0'.repeat(64),
+    allowCoverUpload: async () => true
+  });
+  assert.equal(replaced.status, 'uploaded_cover_failed');
+  assert.equal(thumbnailUploadCalls, noopCount);
+  const allowed = await svc.retryThumbnailForVideo({
+    currentStatus: failedCoverStatus,
+    coverPath: media.coverPath,
+    expectedCoverHash: require('node:crypto').createHash('sha256').update(fs.readFileSync(media.coverPath)).digest('hex'),
+    allowCoverUpload: async () => true
+  });
+  assert.equal(allowed.status, 'uploaded_private');
+  assert.equal(thumbnailUploadCalls, noopCount + 1);
+
   // 4. Upload timeout -> unknown_timeout, NO auto-retry, points user to YouTube Studio
   videoUploadCalls = 0;
   simulateTimeoutNext = true;

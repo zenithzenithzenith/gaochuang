@@ -9,15 +9,17 @@ import {
 } from '../shared/creator-contract';
 import { syncReleaseMaterialToNotes } from '../shared/project-migration';
 import { summarizeComposerRun } from '../shared/composer-progress';
-import type { CreatorPanelStatePayload } from '../shared/creator-prototype';
+import { CREATOR_DROP, type CreatorPanelStatePayload } from '../shared/creator-prototype';
 import type { AppMenuCommand, ImageAsset, PlatformId, ProjectDocument } from '../shared/types';
 import { CreatorBottomDock } from './creator/production';
+import { CreatorFlow } from './creator/production/CreatorFlow';
 import { toWorkbenchNote } from './creator/note-view';
 
 export const CreatorPanelApp: React.FC = () => {
   const [panelState, setPanelState] = useState<CreatorPanelStatePayload>({
     open: false,
-    bounds: { x: 0, y: 0, width: 220, height: 42, radius: 21, compact: false, dpiScale: 1 },
+    preview: false,
+    bounds: { x: 0, y: 0, ...CREATOR_DROP, radius: 0, compact: false, dpiScale: 1 },
     windowBounds: { x: 0, y: 0, width: 1520, height: 940 },
     dpiScale: 1,
     lastFocusTarget: 'ui',
@@ -58,19 +60,24 @@ export const CreatorPanelApp: React.FC = () => {
     });
   }, []);
 
+  useEffect(() => {
+    if (hydrated && panelState.open && !panelState.preview && document.activeElement === document.body) {
+      focusPromptInput();
+    }
+  }, [hydrated, panelState.open, panelState.preview, focusPromptInput]);
+
   const syncOpenPlatformSelection = useCallback((openPlatforms: WorkspacePlatformCard[]) => {
     const available = openPlatforms.map((p) => p.platform);
     setSelectedPlatforms((prev) => {
+      if (userTouchedPlatformSelectionRef.current) return prev;
       const kept = prev.filter((id) => available.includes(id));
-      if (userTouchedPlatformSelectionRef.current) {
-        return kept;
-      }
       return kept.length > 0 ? kept : available;
     });
   }, []);
 
   useEffect(() => {
     let active = true;
+    let latestPanel: CreatorPanelStatePayload | undefined;
 
     async function init() {
       const [info, initialPanel, loadedProject, runtime, draft] = await Promise.all([
@@ -82,11 +89,13 @@ export const CreatorPanelApp: React.FC = () => {
       ]);
       if (!active) return;
       document.documentElement.dataset.theme = info.theme;
-      setPanelState(initialPanel);
+      // A toggle may have arrived while the project and draft were loading.
+      const panel = latestPanel ?? initialPanel;
+      setPanelState(panel);
       const savedSelection = draft?.platformIds;
-      const available = initialPanel.openPlatforms.map((card) => card.platform);
+      const available = panel.openPlatforms.map((card) => card.platform);
       userTouchedPlatformSelectionRef.current = savedSelection != null;
-      setSelectedPlatforms(savedSelection == null ? available : savedSelection.filter((id) => available.includes(id)));
+      setSelectedPlatforms(savedSelection == null ? available : savedSelection.filter((id) => KNOWN_PLATFORM_IDS.includes(id)));
       const availableNotes = new Set((loadedProject.notes || []).map((note) => note.id));
       setSelectedNoteIds((draft?.materialIds ?? []).filter((id) => availableNotes.has(id)));
       setPromptText(draft?.instruction ?? '');
@@ -100,6 +109,7 @@ export const CreatorPanelApp: React.FC = () => {
     void init();
 
     const offPanel = window.gaoChuangApi.onCreatorPanelStateChanged((next) => {
+      latestPanel = next;
       setPanelState(next);
       syncOpenPlatformSelection(next.openPlatforms);
     });
@@ -165,13 +175,6 @@ export const CreatorPanelApp: React.FC = () => {
     );
   }, []);
 
-  const handleOpenPlatformCard = useCallback(async (platform: PlatformId) => {
-    userTouchedPlatformSelectionRef.current = true;
-    await window.gaoChuangApi.setPlatformCardOpen(platform, true);
-    setSelectedPlatforms((prev) => (prev.includes(platform) ? prev : [...prev, platform]));
-    setSubmitMessage(`已打开 ${PLATFORM_DISPLAY_NAMES[platform]} 卡片并加入本次生成目标。`);
-  }, []);
-
   const handleImportVideo = useCallback(async () => {
     const res = await window.gaoChuangApi.importVideoFiles();
     if (res.error) {
@@ -193,7 +196,7 @@ export const CreatorPanelApp: React.FC = () => {
   const handleSubmitRun = useCallback(async () => {
     if (readOnlyFutureVersion || submitLock.current || (summarizeComposerRun(activeRunRef.current)?.running ?? 0) > 0) return;
     if (selectedPlatforms.length === 0) {
-      setSubmitMessage('请至少选择一个工作区已打开平台。');
+      setSubmitMessage('请至少选择一个创作平台。');
       return;
     }
     const text = promptText.trim();
@@ -206,7 +209,7 @@ export const CreatorPanelApp: React.FC = () => {
     setSubmitting(true);
     setSubmitMessage(null);
     try {
-      const res = await window.gaoChuangApi.runCreator({
+      const res = await window.gaoChuangApi.runCreatorWorkflow({
         instruction: text, materialIds: selectedNoteIds, platformIds: selectedPlatforms
       });
       if (!res.accepted) {
@@ -274,7 +277,7 @@ export const CreatorPanelApp: React.FC = () => {
     ])]);
   };
 
-  if (!panelState.open || !hydrated) {
+  if (!hydrated) {
     return null;
   }
 
@@ -283,42 +286,51 @@ export const CreatorPanelApp: React.FC = () => {
   );
 
   return (
-    <div className="creator-root creator-native-view">
-      {panelState.open && (readOnlyFutureVersion || submitMessage) && (
-        <div className="creator-native-notice" role="status">
-          {readOnlyFutureVersion ? '当前项目为只读，创作与保存暂不可用。' : submitMessage}
-        </div>
-      )}
-      <CreatorBottomDock
-        open={panelState.open}
-        compact={panelState.bounds.compact}
-        openPlatforms={panelState.openPlatforms}
-        unopenedVideoPlatforms={unopenedVideoPlatforms}
-        selectedPlatformIds={selectedPlatforms}
-        availableNotes={notes.map((note) => toWorkbenchNote(note, images))}
-        selectedMaterialIds={selectedNoteIds}
-        instruction={promptText}
-        attachments={notes.filter((note) => selectedNoteIds.includes(note.id)).map((note) => ({
-          id: note.id, name: note.title, kind: note.kind === 'text' ? 'note' : note.kind
-        }))}
-        activeRun={activeRun}
-        submitting={submitting}
-        readOnly={readOnlyFutureVersion}
-        onReviewDraft={(platformId) => window.gaoChuangApi.openDockForPlatformReview(platformId)}
-        onToggleOpen={(open) => window.gaoChuangApi.setCreatorPanelOpen(open, 'pill-click')}
-        onChangeInstruction={setPromptText}
-        onTogglePlatform={handleTogglePlatform}
-        onRefreshPlatformStatus={window.gaoChuangApi.refreshCreatorPlatformStatus}
-        onOpenPlatformCard={(platform) => { void handleOpenPlatformCard(platform); }}
-        onToggleMaterial={handleToggleMaterial}
-        onAddAttachment={() => { if (!readOnlyFutureVersion) void importAttachments(); }}
-        onImportVideo={() => { if (!readOnlyFutureVersion) void handleImportVideo(); }}
-        onRemoveAttachment={handleToggleMaterial}
-        onSubmitRun={() => { if (!readOnlyFutureVersion) void handleSubmitRun(); }}
-        onCancelRun={(platform) => void handleCancelRun(platform)}
-        onRetryPlatform={(platform) => void handleRetryPlatform(platform)}
-        onClose={(reason) => window.gaoChuangApi.setCreatorPanelOpen(false, reason)}
-      />
-    </div>
+    <CreatorFlow
+      open={panelState.open}
+      preview={panelState.preview}
+      motionId={panelState.motionId}
+      onExpand={() => window.gaoChuangApi.setCreatorPanelOpen(true, 'pill-click')}
+      onPreview={(open) => window.gaoChuangApi.setCreatorPanelOpen(open, 'preview')}
+      onPin={() => window.gaoChuangApi.setCreatorPanelOpen(true, 'pin')}
+    >
+      <div className="creator-root creator-native-view">
+        {(readOnlyFutureVersion || submitMessage) && (
+          <div className="creator-native-notice" role="status">
+            {readOnlyFutureVersion ? '当前项目为只读，创作与保存暂不可用。' : submitMessage}
+          </div>
+        )}
+        <CreatorBottomDock
+          open
+          compact={panelState.bounds.compact}
+          openPlatforms={panelState.openPlatforms}
+          unopenedVideoPlatforms={unopenedVideoPlatforms}
+          selectedPlatformIds={selectedPlatforms}
+          availableNotes={notes.map((note) => toWorkbenchNote(note, images))}
+          selectedMaterialIds={selectedNoteIds}
+          instruction={promptText}
+          attachments={notes.filter((note) => selectedNoteIds.includes(note.id)).map((note) => ({
+            id: note.id, name: note.title, kind: note.kind === 'text' ? 'note' : note.kind
+          }))}
+          activeRun={activeRun}
+          submitting={submitting}
+          readOnly={readOnlyFutureVersion}
+          onReviewDraft={(platformId) => window.gaoChuangApi.openDockForPlatformReview(platformId)}
+          onToggleOpen={(open) => window.gaoChuangApi.setCreatorPanelOpen(open, 'pill-click')}
+          onChangeInstruction={setPromptText}
+          onTogglePlatform={handleTogglePlatform}
+          onRefreshPlatformStatus={window.gaoChuangApi.refreshCreatorPlatformStatus}
+          onOpenPlatformCard={handleTogglePlatform}
+          onToggleMaterial={handleToggleMaterial}
+          onAddAttachment={() => { if (!readOnlyFutureVersion) void importAttachments(); }}
+          onImportVideo={() => { if (!readOnlyFutureVersion) void handleImportVideo(); }}
+          onRemoveAttachment={handleToggleMaterial}
+          onSubmitRun={() => { if (!readOnlyFutureVersion) void handleSubmitRun(); }}
+          onCancelRun={(platform) => void handleCancelRun(platform)}
+          onRetryPlatform={(platform) => void handleRetryPlatform(platform)}
+          onClose={(reason) => window.gaoChuangApi.setCreatorPanelOpen(false, reason)}
+        />
+      </div>
+    </CreatorFlow>
   );
 };

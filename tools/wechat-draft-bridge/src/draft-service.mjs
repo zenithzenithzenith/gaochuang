@@ -7,6 +7,7 @@
  * images: [{ id, mime, dataBase64 }]，按顺序携带本地图片。
  */
 
+import { createHash } from 'node:crypto';
 import { BridgeError } from './errors.mjs';
 import {
   LIMITS,
@@ -89,12 +90,10 @@ function safeFileName(id, mime) {
   return `${base}.${ext}`;
 }
 
-/** 回读比对用的 HTML 归一化：只消除空白与标签间空隙，不改写内容。 */
+/** Preserve markup, inline whitespace and preformatted text. */
 function normalizeHtml(value) {
   return String(value ?? '')
     .replace(/\r\n?/g, '\n')
-    .replace(/>\s+</g, '><')
-    .replace(/[ \t]+/g, ' ')
     .trim();
 }
 
@@ -238,6 +237,11 @@ export function createDraftService({ api, log = () => {} }) {
       only_fans_can_comment: 0
     };
 
+    const expectation = {
+      title,
+      contentHash: createHash('sha256').update(normalizeHtml(content), 'utf8').digest('hex'),
+      thumbMediaId
+    };
     const saved = await api.saveDraft({ mediaId, article });
     log('info', mediaId ? 'draft.update.ok' : 'draft.add.ok', { mediaId: saved.mediaId });
 
@@ -249,6 +253,7 @@ export function createDraftService({ api, log = () => {} }) {
         title,
         contentHtml: content,
         thumbMediaId,
+        expectation,
         pendingVerification: true,
         warning: '保存已成功，但回读校验失败。草稿可能已在公众号草稿箱，请人工核对后再继续。'
       };
@@ -267,6 +272,7 @@ export function createDraftService({ api, log = () => {} }) {
         title,
         contentHtml: content,
         thumbMediaId,
+        expectation,
         pendingVerification: true,
         warning: `草稿已保存，但回读的${mismatches.join('、')}与提交内容不一致，请到公众号草稿箱人工核对。`
       };
@@ -278,6 +284,7 @@ export function createDraftService({ api, log = () => {} }) {
       title: draft.title,
       contentHtml: draft.contentHtml,
       thumbMediaId: draft.thumbMediaId,
+      expectation,
       pendingVerification: false
     };
   }

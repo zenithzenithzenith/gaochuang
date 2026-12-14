@@ -62,7 +62,8 @@ test('配置：地址与桥接令牌加密落盘，明文令牌不出现；状�
 
   const status = await manager.saveConfig(config({ label: '主号' }));
   assert.equal(status.configured, true);
-  assert.equal(status.authorized, true);
+  assert.equal(status.authorized, false);
+  assert.equal(status.connection, 'unchecked');
   assert.equal(status.hasBaseUrl, true);
   assert.equal(status.hasAccessToken, true);
   assert.equal(status.persistent, true);
@@ -209,4 +210,44 @@ test('闭环：管理器经桥接服务新建草稿，再用同一草稿 ID 更�
 
   const paths = fake.state.requests.map((r) => r.path);
   assert.ok(!paths.some((p) => /publish|freepublish|message\/send/i.test(p)), '绝不调用发布/群发接口');
+});
+
+
+test('桥接状态：配置、旧版接口、令牌错误、可达与真实账号权限分别显示', async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fake = await startFakeWechatApi();
+  const bridge = createBridge({
+    env: {
+      WECHAT_MP_APPID: FAKE_APPID,
+      WECHAT_MP_APPSECRET: FAKE_APPSECRET,
+      WECHAT_DRAFT_BRIDGE_TOKEN: CLIENT_TOKEN,
+      WECHAT_DRAFT_BRIDGE_API_BASE: fake.apiBase
+    }, fetchImpl: fetch
+  });
+  await new Promise((resolve) => bridge.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise((resolve) => bridge.server.close(resolve)); await fake.close(); });
+  const baseUrl = 'http://127.0.0.1:' + bridge.server.address().port;
+  const manager = createWechatDraftBridgeManager({ storageDir: dir, cipher: makeCipher(), fetchImpl: fetch });
+  assert.equal((await manager.getStatus()).connection, 'unconfigured');
+  assert.equal((await manager.saveConfig({ baseUrl, accessToken: CLIENT_TOKEN })).connection, 'unchecked');
+  const ready = await manager.probeStatus();
+  assert.equal(ready.connection, 'authenticated');
+  assert.equal(ready.authorized, true);
+  assert.equal(ready.permissionEvidence, 'unverified');
+  assert.equal(fake.state.requests.length, 0);
+  await manager.saveConfig({ baseUrl, accessToken: 'deliberately-wrong-local-fixture' });
+  assert.equal((await manager.probeStatus()).connection, 'invalid_token');
+  const legacy = createWechatDraftBridgeManager({
+    storageDir: dir, cipher: null,
+    fetchImpl: async (url, options) => {
+      assert.ok(url.endsWith('/healthz'));
+      assert.equal(options.method, 'GET');
+      return new Response('{}', { status: 404 });
+    }
+  });
+  await legacy.saveConfig({ baseUrl, accessToken: CLIENT_TOKEN });
+  assert.equal((await legacy.probeStatus()).connection, 'unsupported');
+  await manager.saveConfig({ baseUrl: 'http://127.0.0.1:65532', accessToken: CLIENT_TOKEN });
+  assert.equal((await manager.probeStatus()).authorized, false);
 });

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   computeCreatorPanelGeometry,
+  creatorViewBounds,
+  CREATOR_SHADOW_INSET,
   formatStrictDropOutput,
   resolveNoteDropTarget,
   TITLEBAR_HEIGHT
@@ -40,13 +42,15 @@ function makeWorkspaceSnapshot(overrides = {}) {
   };
 }
 
-test('computeCreatorPanelGeometry centers bottom pill and expands upward cleanly across 100%, 150% DPI, and narrow windows', () => {
+test('creator remains flush with the bottom edge when resting and open', () => {
   // Standard desktop 1520x940 @ 100% DPI
   const collapsed = computeCreatorPanelGeometry({ width: 1520, height: 940 }, false, 1);
   const expanded = computeCreatorPanelGeometry({ width: 1520, height: 940 }, true, 1);
   assert.equal(Math.abs(collapsed.x + collapsed.width / 2 - 760) <= 1, true);
   assert.equal(Math.abs(expanded.x + expanded.width / 2 - 760) <= 1, true);
-  assert.equal(expanded.y + expanded.height, collapsed.y + collapsed.height); // grows upward from same bottom anchor
+  assert.deepEqual([collapsed.width, collapsed.height], [380, 18]);
+  assert.equal(collapsed.y + collapsed.height, 940);
+  assert.equal(expanded.y + expanded.height, 940);
   assert.ok(expanded.y >= TITLEBAR_HEIGHT + 8);
   assert.equal(expanded.compact, false);
 
@@ -57,7 +61,7 @@ test('computeCreatorPanelGeometry centers bottom pill and expands upward cleanly
   assert.ok(dpi150.x >= 14);
   assert.ok(dpi150.x + dpi150.width <= 1280 - 14);
   assert.ok(dpi150.y >= TITLEBAR_HEIGHT + 8);
-  assert.ok(dpi150.y + dpi150.height <= 680 - 12);
+  assert.equal(dpi150.y + dpi150.height, 680);
 
   // Narrow window 740x560 @ 150% DPI
   const narrow = computeCreatorPanelGeometry({ width: 740, height: 560 }, true, 1.5);
@@ -65,7 +69,35 @@ test('computeCreatorPanelGeometry centers bottom pill and expands upward cleanly
   assert.ok(narrow.width <= 740 - 28);
   assert.ok(narrow.x >= 14);
   assert.ok(narrow.y >= TITLEBAR_HEIGHT + 8);
-  assert.ok(narrow.y + narrow.height <= 560 - 12);
+  assert.equal(narrow.y + narrow.height, 560);
+});
+
+test('creator shadow fits outside the active area without lifting the base or crossing window edges', () => {
+  for (const size of [{ width: 320, height: 360 }, { width: 720, height: 540 }, { width: 1520, height: 940 }]) {
+    for (const open of [false, true]) {
+      const panel = computeCreatorPanelGeometry(size, open);
+      const view = creatorViewBounds(panel);
+      assert.ok(view.x >= 0 && view.x + view.width <= size.width);
+      assert.ok(view.y >= TITLEBAR_HEIGHT);
+      assert.equal(view.y + view.height, size.height);
+      assert.equal(panel.x - view.x, CREATOR_SHADOW_INSET);
+      assert.equal(panel.y - view.y, CREATOR_SHADOW_INSET);
+      assert.equal(view.width, panel.width + 2 * CREATOR_SHADOW_INSET);
+    }
+  }
+});
+
+test('both motion directions cover the editor and the entire resting drop', () => {
+  for (const size of [{ width: 1520, height: 940 }, { width: 761, height: 560 }, { width: 320, height: 360 }]) {
+    const drop = computeCreatorPanelGeometry(size, false, 1.5);
+    const editor = computeCreatorPanelGeometry(size, true, 1.5);
+    const motion = computeCreatorPanelGeometry(size, false, 1.5, true);
+    assert.deepEqual(motion, computeCreatorPanelGeometry(size, true, 1.5, true));
+    assert.equal(motion.y, editor.y);
+    assert.equal(motion.y + motion.height, size.height);
+    assert.equal(drop.y + drop.height, size.height);
+    assert.ok(motion.x <= drop.x && motion.x + motion.width >= drop.x + drop.width);
+  }
 });
 
 test('resolveNoteDropTarget hits blank canvas with camera transform, topmost overlapping card, ignores collapsed cards, and handles outside/dock', () => {

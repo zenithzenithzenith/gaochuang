@@ -309,3 +309,21 @@ test('Douyin & Kuaishou failure scenarios (login expired, verification, layout c
   assert.equal(manifest.title, ksDraft.title);
   assert.equal(manifest.mergedCaption, composeKuaishouCaption(ksDraft.title, ksDraft.body));
 });
+
+
+test('Kuaishou uses the current video from an existing preview and never overwrites another caption', async () => {
+  const draft = makeDraft('kuaishou');
+  const page = createVideoCreatorPage('kuaishou', { initialUploadState:'completed' });
+  const media = { videoPath:null, coverPath:null };
+  const result = await fillKuaishouDraft(page.wc,draft,media,FAST_OPTS);
+  assert.ok(result.ok,result.message);
+  assert.match(result.message,/沿用已上传/);
+  assert.equal(page.state.descriptionValue, composeKuaishouCaption(draft.title,draft.body)+' #视频创作 #效率工具');
+  assert.equal(page.state.attachedVideoFiles.length,0);
+  assert.equal(page.state.publishClickCount,0);
+  const other = createVideoCreatorPage('kuaishou', { initialUploadState:'completed',initialDescription:'作者自己的描述' });
+  const refused = await fillKuaishouDraft(other.wc,draft,media,FAST_OPTS);
+  assert.equal(refused.status,'existing_content');
+  assert.equal(other.state.descriptionValue,'作者自己的描述');
+  assert.equal(other.state.attachedVideoFiles.length,0);
+});

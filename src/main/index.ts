@@ -1,3 +1,7 @@
+import { nativeVideoDeliveryKey, nativeVideoReceiptMatches, youtubeVideoTargetKey } from '../shared/native-video-delivery';
+import { hashNativeDeliveryFile } from './native-video-delivery-file';
+import { assertRevisionRelinkTarget, relinkRevisionMedia } from './relink-revision-media';
+import { observeEditorOperations, trackEditorDocument } from './editor-document';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -30,6 +34,7 @@ import {
 } from '../shared/navigation';
 import type {
   AppMenuCommand,
+  AdapterResult,
   BootstrapInfo,
   CardBoundsPayload,
   CreatorCancelRequest,
@@ -53,6 +58,7 @@ import type {
   ThemeMode,
   TikTokAuthStatusView,
   TikTokBridgeConfigInput,
+  TikTokUploadResponse,
   TitleMenuId,
   VideoDraftMedia,
   VideoPlatformId,
@@ -101,6 +107,7 @@ import {
 } from '../shared/workspace-layout';
 import {
   computeCreatorPanelGeometry,
+  creatorViewBounds,
   resolveNoteDropTarget,
   type CreatorPanelStatePayload,
   type FocusRestoreTarget,
@@ -112,7 +119,9 @@ import {
   type NoteDropResult,
   type RectBounds,
   type ResolvedDropTarget,
-  type WorkspaceGeometrySnapshot
+  type WorkspaceGeometrySnapshot,
+  workflowWriteDraftKey,
+  type WorkflowWriteUpdate
 } from '../shared/creator-prototype';
 import { CreatorSessionStore } from './creator-session-store';
 import { resolveXhsDeliveryDraft } from '../shared/xhs-image-bindings';
@@ -154,6 +163,7 @@ import {
   verifyDouyinReopenedDraft
 } from './adapters/douyin';
 import {
+  canResumeKuaishouVideo,
   fillKuaishouDraft,
   inspectKuaishouPage,
   KUAISHOU_UPLOAD_URL,
@@ -191,6 +201,7 @@ import {
   snapshotZhihuDom,
   verifyZhihuReopenedDraft
 } from './adapters/zhihu';
+import { fillSocialArticleDraft } from './adapters/social-article';
 import { exportArticlePublishBundle } from './adapters/article-export';
 import { exportVideoPublishBundle } from './adapters/video-export';
 import { YouTubeDesktopService } from './services/youtube-service';
@@ -556,7 +567,6 @@ let uiView: WebContentsView | null = null;
 let canvasClipView: View | null = null;
 let dockBackdropView: View | null = null;
 let dockView: WebContentsView | null = null;
-let creatorBackdropView: View | null = null;
 let creatorPanelView: WebContentsView | null = null;
 let dragOverlayView: WebContentsView | null = null;
 let shieldView: WebContentsView | null = null;
@@ -568,8 +578,36 @@ let shiftHoldTimer: NodeJS.Timeout | null = null;
 let currentDockState: DockState = 'hidden';
 const creatorSession = new CreatorSessionStore(options.workspaceStoreDir);
 let creatorPanelOpen = creatorSession.open;
-let topOverlayLayer: 'dock' | 'creator' = creatorPanelOpen ? 'creator' : 'dock';
+let creatorPreview = false;
+let creatorMotionSequence = 0;
+let workflowLayout: { id: string; finish: (ready: boolean) => void } | null = null;
+let workflowWriting = false;
+type PageFillReceipt = { draftKey: string; pageKey: string; requestId: string };
+let workflowWritten: { requestId: string; keys: Map<PlatformId, PageFillReceipt> } | null = null;
+const lastPageFills = new Map<PlatformId, PageFillReceipt>();
+const activePageWrites = new Set<PlatformId>();
+let candidateCheckpointWarning: string | undefined;
+
+function invalidatePageFill(platform: PlatformId): void {
+  const receipts = new Set([lastPageFills.get(platform), workflowWritten?.keys.get(platform)]);
+  lastPageFills.delete(platform);
+  workflowWritten?.keys.delete(platform);
+  for (const previous of receipts) {
+    if (!previous) continue;
+    broadcastToUiViews('workflow:write-update', {
+      requestId: previous.requestId, platformId: platform, draftKey: previous.draftKey,
+      state: 'blocked', message: '网页已变化，旧写入结果不再有效。可核对右侧并重新写入。'
+    } satisfies WorkflowWriteUpdate);
+  }
+}
+
+function verifiedWorkflowPage(platform: PlatformId, receipt: PageFillReceipt | undefined, draftKey: string): boolean {
+  return Boolean(receipt && receipt.draftKey === draftKey && receipt.pageKey === platforms.get(platform)?.editorDocument.key());
+}
+let workflowPreparing = false;
+let creatorMotion: { id: number; timeout: NodeJS.Timeout } | undefined;
 let lastNonCreatorFocus: FocusRestoreTarget = 'ui';
+let workspaceGeometryReceived = false;
 let workspaceGeometry: WorkspaceGeometrySnapshot = {
   canvasRect: { x: 0, y: 0, width: 1520, height: 940 },
   camera: { panX: 0, panY: 0, zoom: 1 },
@@ -617,10 +655,16 @@ function getCurrentWindowDpiScale(): number {
 
 interface PlatformRuntime {
   view: WebContentsView;
+  editorDocument: ReturnType<typeof trackEditorDocument>;
+  requestedZoom?: number;
   domVisibleReported: boolean;
   inputEchoReported: boolean;
   pollTimer: NodeJS.Timeout | null;
   pollInFlight: boolean;
+  statusVisible: boolean;
+  authPopups: Set<Electron.WebContents>;
+  reloadPending: boolean;
+  verificationActive: boolean;
   lastStatus: PlatformPageStatus;
 }
 
@@ -689,6 +733,7 @@ function applyZoom(
   const wc = runtime.view.webContents;
   const oldZoom = wc.getZoomFactor() || 1;
   wc.setZoomFactor(clamped);
+  runtime.requestedZoom = clamped;
   runtime.lastStatus = { ...runtime.lastStatus, zoomFactor: clamped };
 
   if (
@@ -774,25 +819,14 @@ function raiseTopmostViews(): void {
   };
 
   const raiseCreator = () => {
-    if (creatorBackdropView) {
-      mainWindow!.contentView.addChildView(creatorBackdropView);
-    }
     if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
       mainWindow!.contentView.addChildView(creatorPanelView);
     }
   };
 
-  if (creatorPanelOpen) {
-    if (topOverlayLayer === 'creator') {
-      raiseDock();
-      raiseCreator();
-    } else {
-      raiseCreator();
-      raiseDock();
-    }
-  } else {
-    raiseDock();
-  }
+  // Keep the bottom handle reachable even when a narrow window's sidebar crosses the center.
+  raiseDock();
+  raiseCreator();
 
   if (shieldAboveDock && shieldView && !shieldView.webContents.isDestroyed()) {
     mainWindow.contentView.addChildView(shieldView);
@@ -873,8 +907,11 @@ const creatorOrchestrator = new CreatorOrchestrator({
     broadcastToUiViews('project:updated', project);
   },
   onRuntimeStateChanged: (state) => {
-    if (state.activeRun) creatorSession.setRun(creatorOrchestrator.getSessionCheckpoint(state.activeRun));
-    broadcastToUiViews('creator:runtime-state', state);
+    if (state.activeRun) {
+      const durable = creatorSession.setRun(creatorOrchestrator.getSessionCheckpoint(state.activeRun));
+      candidateCheckpointWarning = durable ? undefined : '候选稿恢复记录未能写入磁盘。退出前请复制候选稿，或等磁盘可写后再采纳；目前只能在本次运行查看。';
+    }
+    broadcastToUiViews('creator:runtime-state', { ...state, candidateCheckpointWarning });
   }
 });
 
@@ -888,9 +925,11 @@ function buildCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | null =
       ? mainWindow.getContentBounds()
       : { x: 0, y: 0, width: 1520, height: 940 };
   const dpiScale = getCurrentWindowDpiScale();
-  const bounds = computeCreatorPanelGeometry(windowBounds, creatorPanelOpen, dpiScale);
+  const bounds = computeCreatorPanelGeometry(windowBounds, creatorPanelOpen, dpiScale, !!creatorMotion);
   return {
     open: creatorPanelOpen,
+    preview: creatorPreview,
+    motionId: creatorMotion?.id,
     bounds,
     windowBounds,
     dpiScale,
@@ -906,60 +945,15 @@ function broadcastCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | nu
 
 const LIGHT_PILL_BACKDROP = 'rgba(238, 241, 246, 0.20)';
 
-function applyCreatorGlassSurface(): void {
-  if (!creatorBackdropView) return;
-  if (!creatorPanelOpen) {
-    creatorBackdropView.setVisible(false);
-    return;
-  }
-  try {
-    creatorBackdropView.setBackgroundColor(
-      currentTheme === 'dark'
-        ? 'rgba(22, 22, 26, 0.72)'
-        : LIGHT_PILL_BACKDROP
-    );
-    creatorBackdropView.setBackgroundBlur(currentTheme === 'dark' ? 24 : 22);
-    creatorBackdropView.setVisible(true);
-  } catch {
-    // Graceful fallback if compositor ignores blur
-  }
-  raiseTopmostViews();
-}
-
 function syncCreatorPanelGeometry(broadcast = true, restoredFocusTarget: FocusRestoreTarget | null = null): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const state = buildCreatorPanelState(restoredFocusTarget);
 
-  if (!creatorPanelOpen) {
-    if (creatorBackdropView) {
-      creatorBackdropView.setVisible(false);
-      creatorBackdropView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-    }
-    if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
-      creatorPanelView.setVisible(false);
-      creatorPanelView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-    }
-    if (broadcast) {
-      broadcastToUiViews('creator:state-changed', state);
-    }
-    return;
-  }
-
-  const { x, y, width, height, radius } = state.bounds;
-
-  if (creatorBackdropView) {
-    creatorBackdropView.setBounds({ x, y, width, height });
-    try {
-      creatorBackdropView.setBorderRadius(radius);
-    } catch {
-      // Ignore if border radius unsupported
-    }
-  }
   if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
-    creatorPanelView.setBounds({ x, y, width, height });
+    creatorPanelView.setBounds(creatorViewBounds(state.bounds));
     creatorPanelView.setVisible(true);
   }
-  applyCreatorGlassSurface();
+  raiseTopmostViews();
   if (broadcast) {
     broadcastToUiViews('creator:state-changed', state);
   }
@@ -1001,25 +995,44 @@ function restoreFocusAfterCreatorClose(): FocusRestoreTarget {
   return 'ui';
 }
 
-function setCreatorPanelOpen(nextOpen: boolean): void {
+function finishCreatorMotion(id: number): void {
+  if (!creatorMotion || creatorMotion.id !== id) return;
+  clearTimeout(creatorMotion.timeout);
+  creatorMotion = undefined;
+  syncCreatorPanelGeometry();
+}
+
+function setCreatorPanelOpen(nextOpen: boolean, intent: 'explicit' | 'preview' | 'pin' = 'explicit'): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const wasOpen = creatorPanelOpen;
+  const wasPreview = creatorPreview;
+  // An old mouse leave must never dismiss a click or keyboard activation.
+  if (intent === 'preview' && (nextOpen ? wasOpen : !wasPreview)) return;
+  if (intent === 'pin' && !wasPreview) return;
   creatorPanelOpen = nextOpen;
-  if (wasOpen !== nextOpen) creatorSession.setOpen(nextOpen);
+  creatorPreview = nextOpen && intent === 'preview';
+  const persistOpen = nextOpen && !creatorPreview;
+  if (creatorSession.open !== persistOpen) creatorSession.setOpen(persistOpen);
+  if (wasOpen !== nextOpen) {
+    if (creatorMotion) clearTimeout(creatorMotion.timeout);
+    const id = ++creatorMotionSequence;
+    // Release the expanded hit area even if the renderer reloads or stops painting.
+    creatorMotion = { id, timeout: setTimeout(() => finishCreatorMotion(id), 1200) };
+  }
 
   if (nextOpen) {
-    topOverlayLayer = 'creator';
     syncCreatorPanelGeometry(true, null);
-    if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
+    // Hover leaves the current editor alone. A click should focus the actual control.
+    if (intent === 'explicit' && creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
       creatorPanelView.webContents.focus();
       creatorPanelView.webContents.send('creator:focus-input');
     }
     return;
   }
 
-  // Shrink & restack creatorPanelView BEFORE restoring focus so addChildView/setBounds never steals focus back
+  // Return keyboard control immediately, even while the panel is draining.
   syncCreatorPanelGeometry(false, null);
-  const restoredTarget = wasOpen ? restoreFocusAfterCreatorClose() : null;
+  const restoredTarget = wasOpen && !wasPreview ? restoreFocusAfterCreatorClose() : null;
   broadcastCreatorPanelState(restoredTarget);
 }
 
@@ -1837,200 +1850,139 @@ function setShieldState(
   }
 }
 
-function startDomVisibilityPolling(platform: PlatformId, runtime: PlatformRuntime): void {
-  if (runtime.pollTimer) return;
-  const startedAt = Date.now();
+/** A folded or off-canvas card keeps its document (including any login state), but is never refreshed. */
+function canRefreshPlatformCard(platform: PlatformId, runtime = platforms.get(platform)): runtime is PlatformRuntime {
+  if (!runtime || platforms.get(platform) !== runtime || runtime.view.webContents.isDestroyed() || !runtime.view.getVisible()) {
+    return false;
+  }
+  if (!workspaceGeometryReceived) return false;
+  const card = workspaceGeometry.cards.find((entry) => entry.platform === platform);
+  return Boolean(card?.visible && !card.collapsed);
+}
 
-  runtime.pollTimer = setInterval(async () => {
-    if (runtime.view.webContents.isDestroyed() || Date.now() - startedAt > 25000) {
-      if (runtime.pollTimer) clearInterval(runtime.pollTimer);
-      runtime.pollTimer = null;
+function stopDomVisibilityPolling(runtime: PlatformRuntime): void {
+  if (runtime.pollTimer) clearInterval(runtime.pollTimer);
+  runtime.pollTimer = null;
+}
+
+function startDomVisibilityPolling(platform: PlatformId, runtime: PlatformRuntime): void {
+  if (runtime.pollTimer || !canRefreshPlatformCard(platform, runtime)) return;
+  const startedAt = Date.now();
+  let lastProbeAt = 0;
+  const timer = setInterval(() => void poll(), 350);
+  const poll = async () => {
+    if (runtime.pollTimer !== timer) return;
+    const waitingForWechat = platform === 'wechat-channels' && runtime.lastStatus.state === 'login_required' &&
+      !runtime.verificationActive;
+    const now = Date.now();
+    if (!canRefreshPlatformCard(platform, runtime) || now - startedAt > (waitingForWechat ? 180000 : 25000)) {
+      stopDomVisibilityPolling(runtime);
       return;
     }
-    if (runtime.pollInFlight) return;
-    runtime.pollInFlight = true;
-
+    // The QR panel may update in place. Read it at low frequency while visible, without navigation.
+    if (waitingForWechat && now - lastProbeAt < 1200) return;
+    lastProbeAt = now;
     try {
-      const wc = runtime.view.webContents;
-      if (platform === 'xhs') {
-        const snap = await snapshotXhsDom(wc);
-        runtime.lastStatus = {
-          platform: 'xhs',
-          url: snap.url,
-          state: snap.state,
-          zoomFactor: wc.getZoomFactor(),
-          bannerObserved: snap.bannerObserved,
-          bannerText: snap.bannerText
-        };
-        sendCardStatus(runtime.lastStatus);
-
-        if (!runtime.domVisibleReported && (snap.state === 'editor_ready' || snap.state === 'login_required')) {
-          runtime.domVisibleReported = true;
-          emitPerfEvent({
-            event: 'editor_dom_visible',
-            host: 'gaochuang-electron',
-            platform: 'xhs',
-            state: snap.state,
-            elapsed_ms: Math.max(0, Date.now() - options.launchEpochMs),
-            url: snap.url,
-            timestamp_ms: Date.now()
-          });
-          if (runtime.pollTimer) {
-            clearInterval(runtime.pollTimer);
-            runtime.pollTimer = null;
-          }
+      if (!await refreshPlatformStatusOnce(platform) || runtime.pollTimer !== timer) return;
+      const { state, url } = runtime.lastStatus;
+      if (state === 'editor_ready' || state === 'login_required' || state === 'draftbox' || runtime.verificationActive) {
+        if (platform !== 'wechat-channels' || state !== 'login_required' || runtime.verificationActive) {
+          stopDomVisibilityPolling(runtime);
         }
-      } else if (platform === 'csdn') {
-        const snap = await snapshotCsdnDom(wc);
-        runtime.lastStatus = {
-          platform: 'csdn',
-          url: snap.url,
-          state: snap.state,
-          zoomFactor: wc.getZoomFactor()
-        };
-        sendCardStatus(runtime.lastStatus);
-
-        if (!runtime.domVisibleReported && (snap.state === 'editor_ready' || snap.state === 'login_required')) {
-          runtime.domVisibleReported = true;
-          emitPerfEvent({
-            event: 'editor_dom_visible',
-            host: 'gaochuang-electron',
-            platform: 'csdn',
-            state: snap.state,
-            elapsed_ms: Math.max(0, Date.now() - options.launchEpochMs),
-            url: snap.url,
-            timestamp_ms: Date.now()
-          });
-          if (runtime.pollTimer) {
-            clearInterval(runtime.pollTimer);
-            runtime.pollTimer = null;
-          }
-        }
-      } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili' || platform === 'wechat-channels') {
-        const snap =
-          platform === 'douyin'
-            ? await snapshotDouyinDom(wc)
-            : platform === 'kuaishou'
-              ? await snapshotKuaishouDom(wc)
-              : platform === 'bilibili'
-                ? await snapshotBilibiliDom(wc)
-                : await snapshotWechatChannelsDom(wc);
-        runtime.lastStatus = {
-          platform,
-          url: snap.url,
-          state: snap.state,
-          zoomFactor: wc.getZoomFactor(),
-          draftSupported: snap.hasDraftButton,
-          uploadState: snap.uploadState
-        };
-        sendCardStatus(runtime.lastStatus);
-
-        if (!runtime.domVisibleReported && (snap.state === 'editor_ready' || snap.state === 'login_required')) {
+        if (!runtime.domVisibleReported && (state === 'editor_ready' || state === 'login_required')) {
           runtime.domVisibleReported = true;
           emitPerfEvent({
             event: 'editor_dom_visible',
             host: 'gaochuang-electron',
             platform,
-            state: snap.state,
+            state,
             elapsed_ms: Math.max(0, Date.now() - options.launchEpochMs),
-            url: snap.url,
+            url,
             timestamp_ms: Date.now()
           });
-          if (runtime.pollTimer) {
-            clearInterval(runtime.pollTimer);
-            runtime.pollTimer = null;
-          }
-        }
-      } else if (platform === 'juejin' || platform === 'zhihu') {
-        const snap = platform === 'juejin' ? await snapshotJuejinDom(wc) : await snapshotZhihuDom(wc);
-        runtime.lastStatus = {
-          platform,
-          url: snap.url,
-          state: snap.state,
-          zoomFactor: wc.getZoomFactor(),
-          draftSupported: true
-        };
-        sendCardStatus(runtime.lastStatus);
-        if (!runtime.domVisibleReported && (snap.state === 'editor_ready' || snap.state === 'login_required')) {
-          runtime.domVisibleReported = true;
-          emitPerfEvent({
-            event: 'editor_dom_visible',
-            host: 'gaochuang-electron',
-            platform,
-            state: snap.state,
-            elapsed_ms: Math.max(0, Date.now() - options.launchEpochMs),
-            url: snap.url,
-            timestamp_ms: Date.now()
-          });
-          if (runtime.pollTimer) {
-            clearInterval(runtime.pollTimer);
-            runtime.pollTimer = null;
-          }
         }
       }
     } catch {
-      // Ignore transient navigation errors
-    } finally {
-      runtime.pollInFlight = false;
+      // A transient navigation will be inspected again only while the card is expanded.
     }
-  }, 350);
+  };
+  runtime.pollTimer = timer;
+  void poll();
 }
 
 async function refreshPlatformStatusOnce(platform: PlatformId): Promise<boolean> {
   const runtime = platforms.get(platform);
-  if (!runtime || runtime.view.webContents.isDestroyed()) return false;
+  if (!canRefreshPlatformCard(platform, runtime) || runtime.pollInFlight) return false;
   const wc = runtime.view.webContents;
-  const url = wc.getURL();
-  let status: Omit<PlatformPageStatus, 'zoomFactor'>;
-  if (platform === 'xhs') {
-    const snap = await snapshotXhsDom(wc);
-    status = {
-      platform: 'xhs',
-      url: snap.url,
-      state: snap.state,
-      bannerObserved: snap.bannerObserved,
-      bannerText: snap.bannerText
-    };
-  } else if (platform === 'csdn') {
-    const snap = await snapshotCsdnDom(wc);
-    status = {
-      platform: 'csdn',
-      url: snap.url,
-      state: snap.state
-    };
-  } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili' || platform === 'wechat-channels') {
-    const snap =
-      platform === 'douyin'
-        ? await snapshotDouyinDom(wc)
-        : platform === 'kuaishou'
-          ? await snapshotKuaishouDom(wc)
-          : platform === 'bilibili'
-            ? await snapshotBilibiliDom(wc)
-            : await snapshotWechatChannelsDom(wc);
-    status = {
-      platform,
-      url: snap.url,
-      state: snap.state,
-      draftSupported: snap.hasDraftButton,
-      uploadState: snap.uploadState
-    };
-  } else if (platform === 'juejin' || platform === 'zhihu') {
-    const snap = platform === 'juejin' ? await snapshotJuejinDom(wc) : await snapshotZhihuDom(wc);
-    status = {
-      platform,
-      url: snap.url,
-      state: snap.state,
-      draftSupported: true
-    };
-  } else {
-    return false;
+  if (wc.isLoadingMainFrame()) return false;
+  const documentKey = runtime.editorDocument.key();
+  if (!documentKey) return false;
+  runtime.pollInFlight = true;
+  try {
+    const receipt = lastPageFills.get(platform);
+    if (receipt && receipt.pageKey !== runtime.editorDocument.key()) invalidatePageFill(platform);
+    const url = wc.getURL();
+    let status: Omit<PlatformPageStatus, 'zoomFactor'>;
+    let verificationActive = false;
+    if (platform === 'xhs') {
+      const snap = await snapshotXhsDom(wc);
+      status = {
+        platform: 'xhs',
+        url: snap.url,
+        state: snap.state,
+        bannerObserved: snap.bannerObserved,
+        bannerText: snap.bannerText
+      };
+    } else if (platform === 'csdn') {
+      const snap = await snapshotCsdnDom(wc);
+      status = {
+        platform: 'csdn',
+        url: snap.url,
+        state: snap.state
+      };
+    } else if (platform === 'douyin' || platform === 'kuaishou' || platform === 'bilibili' || platform === 'wechat-channels') {
+      const snap =
+        platform === 'douyin'
+          ? await snapshotDouyinDom(wc)
+          : platform === 'kuaishou'
+            ? await snapshotKuaishouDom(wc)
+            : platform === 'bilibili'
+              ? await snapshotBilibiliDom(wc)
+              : await snapshotWechatChannelsDom(wc);
+      verificationActive = snap.manualVerificationRequired;
+      const loginPhase = platform === 'wechat-channels' && snap.state === 'login_required' && 'qrScanned' in snap
+        ? ('qrExpired' in snap && snap.qrExpired ? 'expired' : snap.qrScanned ? 'phone-confirmation' : 'scan')
+        : undefined;
+      status = {
+        platform,
+        url: snap.url,
+        state: snap.state,
+        loginPhase,
+        draftSupported: snap.hasDraftButton,
+        uploadState: snap.uploadState
+      };
+    } else if (platform === 'juejin' || platform === 'zhihu') {
+      const snap = platform === 'juejin' ? await snapshotJuejinDom(wc) : await snapshotZhihuDom(wc);
+      status = {
+        platform,
+        url: snap.url,
+        state: snap.state,
+        draftSupported: true
+      };
+    } else {
+      return false;
+    }
+    if (!canRefreshPlatformCard(platform, runtime) || runtime.editorDocument.key() !== documentKey || wc.getURL() !== url) {
+      return false;
+    }
+    runtime.verificationActive = verificationActive;
+    const previous = runtime.lastStatus;
+    runtime.lastStatus = { ...status, zoomFactor: wc.getZoomFactor() };
+    if (JSON.stringify(previous) !== JSON.stringify(runtime.lastStatus)) sendCardStatus(runtime.lastStatus);
+    return true;
+  } finally {
+    runtime.pollInFlight = false;
   }
-  if (platforms.get(platform) !== runtime || wc.isDestroyed() || wc.getURL() !== url) {
-    return false;
-  }
-  runtime.lastStatus = { ...status, zoomFactor: wc.getZoomFactor() };
-  sendCardStatus(runtime.lastStatus);
-  return true;
 }
 
 function installCsdnEditorBackBridge(wc: Electron.WebContents): void {
@@ -2078,7 +2030,7 @@ function installCsdnEditorBackBridge(wc: Electron.WebContents): void {
   })()`, true).catch(() => null);
 }
 
-function createPlatformView(platform: WebViewPlatformId): WebContentsView {
+function createPlatformView(platform: WebViewPlatformId, waitForLayout = false): WebContentsView {
   const existing = platforms.get(platform);
   if (existing && !existing.view.webContents.isDestroyed()) {
     return existing.view;
@@ -2105,10 +2057,15 @@ function createPlatformView(platform: WebViewPlatformId): WebContentsView {
 
   const runtime: PlatformRuntime = {
     view,
+    editorDocument: trackEditorDocument(view.webContents, platform === 'bilibili', () => { if (platforms.get(platform)?.view === view) invalidatePageFill(platform); }),
     domVisibleReported: false,
     inputEchoReported: false,
     pollTimer: null,
     pollInFlight: false,
+    statusVisible: false,
+    authPopups: new Set(),
+    reloadPending: false,
+    verificationActive: false,
     lastStatus: {
       platform,
       url: PLATFORM_INITIAL_URLS[platform],
@@ -2149,6 +2106,12 @@ function createPlatformView(platform: WebViewPlatformId): WebContentsView {
     };
   });
 
+  // Protect the opener when OAuth/QR has moved to a child sharing the card's session.
+  wc.on('did-create-window', (child) => {
+    runtime.authPopups.add(child.webContents);
+    child.once('closed', () => runtime.authPopups.delete(child.webContents));
+  });
+
   // Keep card zoom independent; while holding Ctrl, Ctrl+Wheel controls the canvas camera instead
   wc.setVisualZoomLevelLimits(1, 3).catch(() => null);
   attachCtrlCameraListener(wc);
@@ -2165,6 +2128,14 @@ function createPlatformView(platform: WebViewPlatformId): WebContentsView {
 
   wc.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt) {
+      if (!input.shift && input.key.toLowerCase() === 'z') {
+        if (workflowWriting || activePageWrites.has(platform)) {
+          event.preventDefault();
+          return;
+        }
+        // Keep the page's own Ctrl+Z path (including richer editors) and retire the old write receipt.
+        invalidatePageFill(platform);
+      }
       if (input.key === '=' || input.key === '+') {
         event.preventDefault();
         applyZoom(platform, wc.getZoomFactor() + 0.1);
@@ -2210,25 +2181,75 @@ function createPlatformView(platform: WebViewPlatformId): WebContentsView {
     if (platform === 'csdn') {
       installCsdnEditorBackBridge(wc);
     }
-    setTimeout(() => void refreshPlatformStatusOnce(platform), 500);
   });
-  wc.on('did-navigate-in-page', (_e, url) => {
+  wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (!isMainFrame) return;
     runtime.lastStatus = { ...runtime.lastStatus, url };
     sendCardStatus(runtime.lastStatus);
+    startDomVisibilityPolling(platform, runtime);
   });
   wc.on('did-finish-load', () => {
+    if (runtime.requestedZoom != null) wc.setZoomFactor(runtime.requestedZoom);
     if (platform === 'csdn') {
       installCsdnEditorBackBridge(wc);
     }
     startDomVisibilityPolling(platform, runtime);
-    void refreshPlatformStatusOnce(platform);
   });
 
+  if (waitForLayout) view.setVisible(false);
   (canvasClipView || mainWindow!.contentView).addChildView(view);
   view.setBounds({ x: 380, y: 24, width: 480, height: 620 });
   wc.loadURL(PLATFORM_INITIAL_URLS[platform]).catch(() => null);
   raiseTopmostViews();
   return view;
+}
+
+/** Web-only edits are not stored in the left-hand local draft. Ask before discarding them. */
+async function allowDiscardingCardPage(platform: PlatformId, action: '刷新' | '关闭'): Promise<boolean> {
+  const runtime = platforms.get(platform);
+  if (!runtime || runtime.view.webContents.isDestroyed()) return true;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (workflowWriting || activePageWrites.has(platform)) {
+    await dialog.showMessageBox(mainWindow, { type:'info', buttons:['知道了'],
+      message:'正在写入编辑页', detail:'请等写入结束，再刷新或关闭平台卡片。' });
+    return false;
+  }
+  const wc = runtime.view.webContents;
+  let protectLogin = action === '刷新' && (runtime.lastStatus.state === 'login_required' ||
+    runtime.verificationActive || runtime.authPopups.size > 0 || wc.isLoadingMainFrame());
+  const observedPage = runtime.editorDocument.key();
+  if (action === '刷新' && platform === 'wechat-channels' && !protectLogin) {
+    // Cover clicks immediately after the QR screen appears, before the scheduled probe arrives.
+    const snap = await snapshotWechatChannelsDom(wc);
+    protectLogin = snap.state === 'login_required' || snap.manualVerificationRequired;
+  }
+  let hasEditorContent = lastPageFills.has(platform);
+  if (!hasEditorContent) {
+    const sources = [wc, ...(platform === 'bilibili'
+      ? wc.mainFrame.framesInSubtree.filter(f => !f.detached && /^https:\/\/member\.bilibili\.com\/york\/read-editor(?:[/?#]|$)/.test(f.url)) : [])];
+    const observed = await Promise.all(sources.map(source => source.executeJavaScript(
+      `(() => [...document.querySelectorAll('input[placeholder*="标题"],textarea,[contenteditable="true"],.CodeMirror,.cm-content,video,[class*="upload-preview"] img')].some(el => {
+  if (!el.getClientRects().length || el.closest('header,nav,aside,[role="dialog"]')) return false;
+  if (/搜索|评论|话题/.test(el.getAttribute('placeholder') || '')) return false;
+  if (el.tagName === 'VIDEO' || el.tagName === 'IMG') return Boolean(el.currentSrc || el.getAttribute('src'));
+  return Boolean(String(el.CodeMirror?.getValue?.() ?? ('value' in el ? el.value : el.innerText || '')).trim());
+}))()`, true).catch(() => null)));
+    hasEditorContent = observed.some(value => value === true);
+    // Failure to inspect a known open editor isn't proof that the page is empty.
+    if (observed.every(value => value === null) && runtime.lastStatus.state === 'editor_ready') hasEditorContent = true;
+  }
+  if (!observedPage || platforms.get(platform) !== runtime || wc.isDestroyed() ||
+    runtime.editorDocument.key() !== observedPage) return false;
+  if (!hasEditorContent && !protectLogin) return true;
+  const confirmation = await dialog.showMessageBox(mainWindow, {
+    type:'warning', buttons:['取消', '仍然'+action], defaultId:0, cancelId:0, noLink:true,
+    message: '要'+action+PLATFORM_DISPLAY_NAMES[platform]+'网页吗？',
+    detail:protectLogin
+      ? '平台可能正在加载、扫码登录或安全验证。刷新可能中断当前会话，建议先完成后再刷新。'
+      : '右侧网页里未保存的文字或素材可能丢失。左侧本地稿件仍会保留；刚才的网页写入回执将失效。'
+  });
+  return confirmation.response === 1 && !workflowWriting && !activePageWrites.has(platform) &&
+    platforms.get(platform) === runtime && !wc.isDestroyed() && runtime.editorDocument.key() === observedPage;
 }
 
 function destroyPlatformView(platform: PlatformId): void {
@@ -2238,6 +2259,7 @@ function destroyPlatformView(platform: PlatformId): void {
     clearInterval(runtime.pollTimer);
     runtime.pollTimer = null;
   }
+  invalidatePageFill(platform);
   platforms.delete(platform);
   try {
     runtime.view.setVisible(false);
@@ -2358,10 +2380,47 @@ function registerIpcHandlers(
         ok: restored.ok,
         project: restored.project,
         backupRevisionId: restored.backupRevisionId,
+        mediaRecovery: restored.mediaRecovery,
         error: restored.error
       };
     }
   );
+
+  ipcMain.handle('project:relink-revision-media', async (event, item: import('../shared/types').RevisionMediaRecovery['missing'][number]) => {
+    if (event.sender !== dockView?.webContents || event.senderFrame !== event.sender.mainFrame ||
+      !item || !['image','cover','video'].includes(item.kind) || typeof item.id !== 'string' ||
+      !Array.isArray(item.platformIds) || !item.platformIds.every(id => isPlatformId(id))) {
+      return { ok:false, error:'素材或操作窗口无效。' };
+    }
+    try { assertRevisionRelinkTarget(ensureProjectLoaded(), item); } catch (error) {
+      return { ok:false, error:error instanceof Error ? error.message : '失联素材记录已失效。' };
+    }
+    const optionsForFile: Electron.OpenDialogOptions = {
+      title:'选择替代的本地素材文件', properties:['openFile'],
+      filters: item.kind === 'video' ? [{ name:'视频', extensions:['mp4','mov','webm','m4v'] }] :
+        [{ name:'图片', extensions:['png','jpg','jpeg','webp','gif'] }]
+    };
+    const picked = mainWindow ? await dialog.showOpenDialog(mainWindow, optionsForFile) : await dialog.showOpenDialog(optionsForFile);
+    if (picked.canceled || !picked.filePaths.length) return {ok:false,canceled:true};
+    try {
+      const current = ensureProjectLoaded();
+      const result = await relinkRevisionMedia(current, item, picked.filePaths[0], path.join(options.workspaceStoreDir,'assets'));
+      if (current !== ensureProjectLoaded()) {
+        await fs.promises.unlink(result.createdFilePath).catch(() => null);
+        return {ok:false,error:'选文件期间项目发生变化，请重新关联。'};
+      }
+      const saved = saveProjectPreservingWechatReceipt(result.project, '重新关联恢复稿素材');
+      if (!saved.ok) {
+        await fs.promises.unlink(result.createdFilePath).catch(() => null);
+        return {ok:false,error:saved.error};
+      }
+      currentProject = saved.project;
+      broadcastToUiViews('project:updated', currentProject);
+      return {ok:true,project:currentProject};
+    } catch (error) {
+      return {ok:false,error:error instanceof Error ? error.message : '无法重新关联素材。'};
+    }
+  });
 
   ipcMain.handle('notes:upsert', (_event, payload: { note: MaterialNote }) => {
     const cur = ensureProjectLoaded();
@@ -2662,13 +2721,16 @@ function registerIpcHandlers(
     };
   });
 
-  ipcMain.handle('cards:set-open', (_event, payload: { platform: PlatformId; open: boolean }) => {
+  ipcMain.handle('cards:set-open', async (_event, payload: { platform: PlatformId; open: boolean }) => {
     flushPendingCanvasPersistence(false);
     if (!isPlatformId(payload?.platform)) {
       return { ok: false, openPlatforms: ensureProjectLoaded().openPlatforms };
     }
     const platform = payload.platform;
     const open = Boolean(payload.open);
+    if (!open && isWebViewPlatform(platform) && !await allowDiscardingCardPage(platform, '关闭')) {
+      return { ok:false, openPlatforms:ensureProjectLoaded().openPlatforms };
+    }
     const cur = ensureProjectLoaded();
 
     if (open) {
@@ -2798,8 +2860,16 @@ function registerIpcHandlers(
   ipcMain.on('workspace:sync-geometry', (_event, snapshot: WorkspaceGeometrySnapshot) => {
     if (!snapshot || !Array.isArray(snapshot.cards)) return;
     workspaceGeometry = snapshot;
+    workspaceGeometryReceived = true;
+    for (const [platform, runtime] of platforms) {
+      const visible = canRefreshPlatformCard(platform, runtime);
+      if (visible === runtime.statusVisible) continue;
+      runtime.statusVisible = visible;
+      if (visible) startDomVisibilityPolling(platform, runtime);
+      else stopDomVisibilityPolling(runtime);
+    }
     const openCards = getOpenPlatformCards();
-    if (currentProject) {
+    if (currentProject && !workflowLayout) {
       currentProject = {
         ...currentProject,
         openPlatforms: openCards.map((c) => c.platform)
@@ -2814,10 +2884,8 @@ function registerIpcHandlers(
   });
 
   ipcMain.on('dock:set-state', (_event, state: DockState) => {
+    if (state === 'hidden' && workflowPreparing) return;
     if (state === 'hidden' || state === 'pill' || state === 'expanded') {
-      if (state === 'expanded' && !creatorPanelOpen) {
-        topOverlayLayer = 'dock';
-      }
       animateDockToState(state, false);
     }
   });
@@ -2825,7 +2893,7 @@ function registerIpcHandlers(
   ipcMain.handle('creator:get-state', () => buildCreatorPanelState(null));
   ipcMain.handle('creator:refresh-platform-status', async (event, platform: unknown) => {
     if (event.sender !== creatorPanelView?.webContents || !isPlatformId(platform) ||
-      !getOpenPlatformCards().some((card) => card.platform === platform)) return false;
+      !getOpenPlatformCards().some((card) => card.platform === platform && !card.collapsed && card.visible)) return false;
 
     let authorized: boolean;
     switch (platform) {
@@ -2836,10 +2904,17 @@ function registerIpcHandlers(
         break;
       }
       case 'wechat-mp': {
-        const status = await wechatBridge.getStatus();
+        const status = await wechatBridge.probeStatus();
         broadcastToUiViews('wechat-mp:auth-changed', status);
-        authorized = status.authorized;
-        break;
+        // A successful bridge handshake is not proof of公众号 draft permissions.
+        workspaceGeometry = {
+          ...workspaceGeometry,
+          cards: workspaceGeometry.cards.map((card) => card.platform === platform ?
+            { ...card, pageState: status.configured ? 'unknown' : 'login_required' } : card)
+        };
+        broadcastCreatorRuntimeState();
+        broadcastCreatorPanelState();
+        return true;
       }
       case 'devto': {
         const status = await devtoService.getStatus();
@@ -2872,14 +2947,88 @@ function registerIpcHandlers(
     if (event.sender === creatorPanelView?.webContents) creatorSession.setDraft(input);
   });
 
-  ipcMain.on('creator:set-open', (_event, payload: { open: boolean; source?: string }) => {
+  ipcMain.on('creator:set-open', (event, payload: { open: boolean; source?: string }) => {
+    if (payload?.source === 'preview' || payload?.source === 'pin') {
+      if (event.sender === creatorPanelView?.webContents) {
+        if (payload.source === 'preview' && payload.open && workflowPreparing) return;
+        setCreatorPanelOpen(payload.source === 'pin' || payload.open, payload.source);
+      }
+      return;
+    }
     setCreatorPanelOpen(Boolean(payload?.open));
   });
 
-  ipcMain.handle('creator:get-runtime-state', () => creatorOrchestrator.getRuntimeState());
+  ipcMain.on('creator:motion-finished', (event, id: number) => {
+    if (event.sender === creatorPanelView?.webContents) finishCreatorMotion(id);
+  });
+
+  ipcMain.handle('creator:get-runtime-state', () => ({ ...creatorOrchestrator.getRuntimeState(), candidateCheckpointWarning }));
 
   ipcMain.handle('creator:run', (_event, req: CreatorRunSubmitInput) => {
-    return creatorOrchestrator.submitRun(req);
+    return creatorOrchestrator.submitRun({ ...req, workspaceWorkflow: false });
+  });
+
+  ipcMain.on('workflow:layout-ready', (event, layoutId: string) => {
+    if (event.sender === uiView?.webContents && workflowLayout?.id === layoutId) workflowLayout.finish(true);
+  });
+
+  ipcMain.handle('workflow:run', async (event, req: CreatorRunSubmitInput) => {
+    const reject = (message: string) => ({ accepted: false, requestId: req?.requestId ?? '', message });
+    if (event.sender !== creatorPanelView?.webContents || !uiView || uiView.webContents.isDestroyed()) return reject('工作区没有准备好。');
+    const run = creatorOrchestrator.getRuntimeState().activeRun;
+    if (workflowPreparing || workflowWriting || (run && !run.finishedAt)) return reject('已有任务正在执行，请等它完成。');
+    if (store.getMigrationMeta().readOnlyFutureVersion) return reject('当前项目只读，无法写入稿件。');
+    if (!req || !Array.isArray(req.platformIds) || !Array.isArray(req.materialIds) || typeof req.instruction !== 'string') return reject('创作输入不完整。');
+    const targetIds = [...new Set(req.platformIds.filter(isPlatformId))];
+    if (!targetIds.length || (!req.instruction.trim() && !req.materialIds.length)) return reject('请选择平台并输入指令或选择素材。');
+    if (options.pages !== 'dual' && targetIds.some(id => id !== options.pages)) return reject('当前为单平台启动模式，请在完整工作台执行多平台创作。');
+    workflowPreparing = true;
+    try {
+      const pauseStage = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+      setCreatorPanelOpen(false);
+      // Wait for the sheet's actual animation acknowledgement, including its bounded fallback.
+      while (creatorMotion && mainWindow && !mainWindow.isDestroyed()) await pauseStage(25);
+      await pauseStage(150);
+      if (!mainWindow || mainWindow.isDestroyed()) return reject('窗口已关闭，未调用模型。');
+      if (currentDockState === 'hidden') {
+        animateDockToState('pill', false);
+        await pauseStage(620);
+      }
+      if (currentDockState !== 'expanded') {
+        animateDockToState('expanded', false);
+        await pauseStage(590);
+      }
+      if (!mainWindow || mainWindow.isDestroyed()) return reject('窗口已关闭，未调用模型。');
+
+      flushPendingCanvasPersistence(false);
+      const current = ensureProjectLoaded();
+      const next = { ...current, openPlatforms: [...new Set([...current.openPlatforms, ...targetIds])] };
+    const saved = saveProjectPreservingWechatReceipt(next);
+      if (!saved.ok) {
+        setCreatorPanelOpen(true);
+        return reject(saved.error || '无法保存工作区，未调用模型。');
+      }
+      currentProject = saved.project;
+      for (const platform of targetIds) if (isWebViewPlatform(platform)) createPlatformView(platform, true);
+      broadcastToUiViews('project:updated', currentProject);
+      const id = randomUUID();
+      const ready = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), 5000);
+        workflowLayout = { id, finish: (value) => { clearTimeout(timer); resolve(value); } };
+        uiView?.webContents.send('workflow:arrange', {
+          layoutId: id, platformIds: targetIds, dockWidth: getDockWebViewGeometry('expanded').width
+        });
+      }).finally(() => { if (workflowLayout?.id === id) workflowLayout = null; });
+      if (!ready || targetIds.some(pid => !workspaceGeometry.cards.some(card => card.platform === pid && !card.collapsed && card.visible))) {
+        setCreatorPanelOpen(true);
+        return reject('工作区未能摆齐所选平台，未调用模型，可重试。');
+      }
+      const result = creatorOrchestrator.submitRun({ ...req, platformIds: targetIds, workspaceWorkflow: true });
+      if (!result.accepted) setCreatorPanelOpen(true);
+      return result;
+    } finally {
+      workflowPreparing = false;
+    }
   });
 
   ipcMain.handle('creator:cancel', (_event, req?: CreatorCancelRequest) => {
@@ -2924,9 +3073,6 @@ function registerIpcHandlers(
   ipcMain.on('creator:open-dock-review', (event, payload: { platformId: PlatformId }) => {
     if (!isPlatformId(payload?.platformId)) return;
     if (event.sender === creatorPanelView?.webContents) setCreatorPanelOpen(false);
-    if (!creatorPanelOpen) {
-      topOverlayLayer = 'dock';
-    }
     animateDockToState('expanded', false);
     broadcastToUiViews('creator:open-platform-review', payload.platformId);
     if (event.sender === creatorPanelView?.webContents) dockView?.webContents.focus();
@@ -3091,6 +3237,22 @@ function registerIpcHandlers(
     }
   });
 
+  ipcMain.handle('cards:undo-edit', (event, platform: unknown): boolean => {
+    if (event.sender !== uiView?.webContents || event.senderFrame !== event.sender.mainFrame ||
+      !isPlatformId(platform) || workflowWriting || activePageWrites.has(platform) ||
+      !workspaceGeometry.cards.some(card => card.platform === platform && !card.collapsed && card.visible)) return false;
+    const view = platforms.get(platform)?.view;
+    if (!view?.getVisible() || view.webContents.isDestroyed()) return false;
+    // Use the actual shortcut so custom web editors can run their own undo history.
+    const wc = view.webContents;
+    wc.focus();
+    const modifiers: NonNullable<Electron.KeyboardInputEvent['modifiers']> = [process.platform === 'darwin' ? 'meta' : 'control'];
+    wc.sendInputEvent({ type: 'rawKeyDown', keyCode: 'Z', modifiers });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Z', modifiers });
+    invalidatePageFill(platform);
+    return true;
+  });
+
   ipcMain.on('cards:go-back', (_event, platform: PlatformId) => {
     const runtime = platforms.get(platform);
     if (!runtime || runtime.view.webContents.isDestroyed()) return;
@@ -3107,10 +3269,17 @@ function registerIpcHandlers(
     }
   });
 
-  ipcMain.on('cards:reload', (_event, platform: PlatformId) => {
+  ipcMain.on('cards:reload', async (_event, platform: PlatformId) => {
     const runtime = platforms.get(platform);
-    if (runtime && !runtime.view.webContents.isDestroyed()) {
-      runtime.view.webContents.reload();
+    if (!canRefreshPlatformCard(platform, runtime) || runtime.reloadPending) return;
+    runtime.reloadPending = true;
+    try {
+      if (await allowDiscardingCardPage(platform, '刷新') && canRefreshPlatformCard(platform, runtime)) {
+        invalidatePageFill(platform);
+        runtime.view.webContents.reload();
+      }
+    } finally {
+      runtime.reloadPending = false;
     }
   });
 
@@ -3183,9 +3352,7 @@ function registerIpcHandlers(
     return res;
   });
 
-  ipcMain.handle(
-    'adapter:fill',
-    async (_event, payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }) => {
+  const fillEditorPage = async (payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }): Promise<AdapterResult & { editorKey?: string }> => {
       if (payload.platform === 'youtube') {
         return {
           ok: false,
@@ -3206,23 +3373,43 @@ function registerIpcHandlers(
       if (!runtime || runtime.view.webContents.isDestroyed()) {
         return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
       }
+      const observer = observeEditorOperations(runtime.view.webContents, runtime.editorDocument.key);
+      const editor = observer.wc;
+      const finalize = async (result: AdapterResult): Promise<AdapterResult & { editorKey?: string }> => {
+        await refreshPlatformStatusOnce(payload.platform).catch(() => false);
+        if (!result.ok) return result;
+        const editorKey = observer.verifiedKey();
+        return editorKey ? { ...result, editorKey } : { ok:false, platform:payload.platform, status:'editor_changed',
+          message:'写入期间网页已变化，不能确认当前页已写入；请核对右侧，再重试。' };
+      };
       const curProj = ensureProjectLoaded();
+      const resumeManualKuaishou = payload.platform === 'kuaishou' && !workflowWriting &&
+        canResumeKuaishouVideo(await snapshotKuaishouDom(editor));
+      if (!resumeManualKuaishou && (payload.platform === 'kuaishou' || payload.platform === 'bilibili') && !payload.draft.videoAssetId) {
+        const photoDraft = payload.platform === 'kuaishou' && !workflowWriting ? {
+          ...payload.draft,
+          imageIds: [...new Set([...payload.draft.imageIds, ...curProj.notes.flatMap(note =>
+            note.kind === 'image' && note.imageAssetId && note.boundPlatformIds.includes('kuaishou') ? [note.imageAssetId] : [])])]
+        } : payload.draft;
+        const article = await fillSocialArticleDraft(editor, payload.platform, photoDraft, curProj.material.images);
+        return finalize(article);
+      }
       const res =
         payload.platform === 'xhs'
-          ? await fillXhsDraft(runtime.view.webContents, resolveXhsDeliveryDraft(curProj, payload.draft), curProj.material.images)
+          ? await fillXhsDraft(editor, (workflowWriting ? payload.draft : resolveXhsDeliveryDraft(curProj, payload.draft)), curProj.material.images, resolveVideoDraftMedia(curProj, payload.draft).videoPath)
           : payload.platform === 'csdn'
-            ? await fillCsdnDraft(runtime.view.webContents, payload.draft, payload.images)
+            ? await fillCsdnDraft(editor, payload.draft, payload.images)
             : payload.platform === 'douyin'
-              ? await fillDouyinDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              ? await fillDouyinDraft(editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
               : payload.platform === 'kuaishou'
-                ? await fillKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+                ? await fillKuaishouDraft(editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'
-                  ? await fillBilibiliDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+                  ? await fillBilibiliDraft(editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                   : payload.platform === 'juejin'
-                    ? await fillJuejinDraft(runtime.view.webContents, payload.draft)
+                    ? await fillJuejinDraft(editor, payload.draft, curProj.material.images)
                     : payload.platform === 'zhihu'
-                      ? await fillZhihuDraft(runtime.view.webContents, payload.draft, payload.images)
-                      : await fillWechatChannelsDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+                      ? await fillZhihuDraft(editor, payload.draft, payload.images)
+                      : await fillWechatChannelsDraft(editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
       if (res.ok && !runtime.inputEchoReported) {
         runtime.inputEchoReported = true;
         emitPerfEvent({
@@ -3235,10 +3422,127 @@ function registerIpcHandlers(
           timestamp_ms: Date.now()
         });
       }
-      await refreshPlatformStatusOnce(payload.platform);
-      return res;
+      if (res.ok && payload.draft.videoAssetId && (payload.platform === 'zhihu' || payload.platform === 'juejin')) {
+        return { ...res, ok:false, status:'manual_video_pending',
+          message: payload.platform === 'zhihu'
+            ? '知乎文字和已验证的图片已填入；视频尚未插入正文，请在右侧「视频」入口完成封面与插入。本地视频仍在。'
+            : '掘金文字和已验证的图片已填入；视频尚未插入正文，请在右侧视频入口选择上传或视频链接。本地视频仍在。' };
+      }
+      return finalize(res);
+  };
+
+  ipcMain.handle('adapter:fill', async (_event, payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }) => {
+    if (!isPlatformId(payload?.platform) || workflowWriting || activePageWrites.has(payload.platform)) {
+      return { ok:false, platform:payload?.platform, status:'busy', message:'正在写入或工作卡无效。' };
     }
-  );
+    const platform = payload.platform;
+    activePageWrites.add(platform);
+    try {
+      const draftKey = workflowWriteDraftKey(ensureProjectLoaded(), platform);
+      const result = await fillEditorPage(payload);
+      if (result.ok && result.editorKey) {
+        lastPageFills.set(platform, { draftKey, pageKey: result.editorKey, requestId:'' });
+      }
+      return result;
+    } finally { activePageWrites.delete(platform); }
+  });
+
+  const workflowPageAlreadyHasDraft = async (platform: PlatformId): Promise<boolean> => {
+    const wc = platforms.get(platform)?.view.webContents;
+    if (!wc || wc.isDestroyed()) return false;
+    if (platform === 'juejin') {
+      const page = await snapshotJuejinDom(wc);
+      return Boolean(page.titleValue.trim() || page.markdownText.trim());
+    }
+    if (platform === 'zhihu') {
+      const page = await snapshotZhihuDom(wc);
+      return Boolean(page.titleValue.trim() || page.bodyText.trim() || page.imageCount);
+    }
+    const page = platform === 'douyin' ? await snapshotDouyinDom(wc) :
+      platform === 'kuaishou' ? await snapshotKuaishouDom(wc) :
+      platform === 'bilibili' ? await snapshotBilibiliDom(wc) :
+      platform === 'wechat-channels' ? await snapshotWechatChannelsDom(wc) : null;
+    // CSDN and XHS already guard manual drafts inside their own fill adapters.
+    return Boolean(page && (page.titleValue.trim() || page.descriptionText.trim() ||
+      page.tags.length || page.hasMediaPreview || page.uploadState === 'uploading' || page.uploadState === 'completed'));
+  };
+
+  ipcMain.handle('workflow:write', async (event, requestId: string) => {
+    const runtime = creatorOrchestrator.getRuntimeState();
+    const run = runtime.activeRun;
+    if (event.sender !== dockView?.webContents || workflowWriting || activePageWrites.size > 0 || workflowPreparing || !run?.workspaceWorkflow ||
+        !run.finishedAt || run.requestId !== requestId || runtime.readOnlyFutureVersion) {
+      return { ok: false, message: '本次任务尚不可写入，或已有写入正在执行。' };
+    }
+    workflowWriting = true;
+    if (workflowWritten?.requestId !== requestId) workflowWritten = { requestId, keys: new Map() };
+    const written = workflowWritten.keys;
+    const send = (platformId: PlatformId, state: WorkflowWriteUpdate['state'], message: string,
+      draftKey = workflowWriteDraftKey(ensureProjectLoaded(), platformId)) =>
+      broadcastToUiViews('workflow:write-update', { requestId, platformId, state, message, draftKey } satisfies WorkflowWriteUpdate);
+    const initial = ensureProjectLoaded();
+    const eligible = run.platformIds.filter(platform => !verifiedWorkflowPage(platform, written.get(platform), workflowWriteDraftKey(initial, platform)));
+    for (const platform of eligible) written.delete(platform);
+    const queued: Array<{ platform: PlatformId; draft: PlatformDraft; draftKey: string }> = [];
+    try {
+      for (const platform of eligible) {
+        const item = run.results[platform];
+        if (item?.status !== 'succeeded' || item.conflictWithManualEdit || runtime.pendingCandidatesByPlatform[platform]) {
+          send(platform, 'blocked', item?.error?.message ?? '本次没有可写入的已采纳草稿。');
+        } else if (!isWebViewPlatform(platform)) {
+          send(platform, 'blocked', '该平台没有内嵌编辑页，请在原生卡片核对、导出或按平台流程交付。没有自动上传。');
+        } else {
+          send(platform, 'queued', '等待写入');
+          queued.push({ platform, draft: structuredClone(initial.drafts[platform]), draftKey: workflowWriteDraftKey(initial, platform) });
+        }
+      }
+      if (queued.length) {
+        flushPendingCanvasPersistence(false);
+        const saved = saveProjectPreservingWechatReceipt(ensureProjectLoaded());
+        if (!saved.ok) {
+          for (const { platform } of queued) send(platform, 'blocked', '本地保存失败，未写入网页。');
+          return { ok: false, message: saved.error || '本地保存失败，未写入网页。' };
+        }
+        currentProject = saved.project;
+        broadcastToUiViews('project:updated', currentProject);
+      }
+      for (const { platform, draft, draftKey } of queued) {
+        const current = ensureProjectLoaded();
+        if (!current.openPlatforms.includes(platform) || workflowWriteDraftKey(current, platform) !== draftKey) {
+          send(platform, 'blocked', '卡片已关闭或本地稿已变化，请确认后再写入。');
+          continue;
+        }
+        send(platform, 'writing', '正在写入编辑页，不会发布。', draftKey);
+        try {
+          const photoOrArticle = (platform === 'kuaishou' || platform === 'bilibili') && !draft.videoAssetId;
+          if (!photoOrArticle && await workflowPageAlreadyHasDraft(platform)) {
+            send(platform, 'blocked', '该编辑页已有稿件或素材，未覆盖。请先处理现有稿件并打开空白编辑页，再重试。');
+            continue;
+          }
+          const result = await fillEditorPage({ platform, draft, images: current.material.images });
+          if (workflowWriteDraftKey(ensureProjectLoaded(), platform) !== draftKey) {
+            send(platform, 'blocked', '写入期间本地稿已修改，网页回执只对应旧版。请先核对右侧，再重试；不会覆盖旧稿。');
+          } else if (result.ok && result.editorKey && result.editorKey === platforms.get(platform)?.editorDocument.key()) {
+            const receipt = { draftKey, pageKey: result.editorKey, requestId };
+            written.set(platform, receipt);
+            lastPageFills.set(platform, receipt);
+            send(platform, 'written', result.message, draftKey);
+          } else {
+            send(platform, 'blocked', result.ok ? '网页已变化，请重新核对并写入。' : [result.message, ...(result.manualSteps ?? [])].join(' '));
+          }
+        } catch {
+          send(platform, 'blocked', '写入中断，请检查对应编辑页后重试；不会自动发布。');
+        }
+      }
+      const current = ensureProjectLoaded();
+      const confirmed = run.platformIds.filter(platform => verifiedWorkflowPage(platform, written.get(platform), workflowWriteDraftKey(current, platform))).length;
+      const pending = run.platformIds.length - confirmed;
+      return { ok: pending === 0, message: '已写入 '+confirmed+'/'+run.platformIds.length+' 个编辑页'+
+        (pending ? '；'+pending+' 个需处理，见各卡片提示' : '')+'。未发布。' };
+    } finally {
+      workflowWriting = false;
+    }
+  });
 
   ipcMain.handle(
     'adapter:save-draft',
@@ -3367,9 +3671,16 @@ function registerIpcHandlers(
       const curProj = ensureProjectLoaded();
       const res =
         payload.platform === 'xhs'
-          ? await verifyXhsReopenedDraft(runtime.view.webContents, resolveXhsDeliveryDraft(curProj, payload.draft), curProj.material.images)
+          ? await verifyXhsReopenedDraft(runtime.view.webContents, payload.draft, curProj.material.images, {
+              draftId: curProj.status.xhsDraftId,
+              draftEditUrl: curProj.status.xhsSavedDraftUrl,
+              imageSources: curProj.status.xhsSavedImageSources
+            })
           : payload.platform === 'csdn'
-            ? await verifyCsdnReopenedDraft(runtime.view.webContents, payload.draft, payload.images)
+            ? await verifyCsdnReopenedDraft(runtime.view.webContents, payload.draft, payload.images, {
+                draftEditUrl: curProj.status.csdnDraftUrl,
+                imageSources: curProj.status.csdnSavedImageSources
+              })
             : payload.platform === 'douyin'
               ? await verifyDouyinReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
               : payload.platform === 'kuaishou'
@@ -3480,7 +3791,7 @@ function registerIpcHandlers(
     }
     const cur = ensureProjectLoaded();
     const exportsDir = path.join(options.workspaceStoreDir, 'exports');
-    const res = await exportArticlePublishBundle(target, cur.drafts[target], cur.material.images, exportsDir);
+    const res = await exportArticlePublishBundle(target, cur.drafts[target], cur.material.images, exportsDir, resolveVideoDraftMedia(cur, cur.drafts[target]));
     if (res.ok && res.bundleDir) {
       const latest = ensureProjectLoaded();
       const prev = latest.status[target] ?? createDefaultWebArticleStatus();
@@ -3598,52 +3909,91 @@ function registerIpcHandlers(
 
   ipcMain.handle('youtube:disconnect', () => youtubeService.disconnect());
 
-  ipcMain.handle('youtube:upload-private', async (_event, payload: { confirmed: boolean }) => {
-    const curProj = ensureProjectLoaded();
-    const draft = curProj.drafts.youtube;
-    const media = resolveVideoDraftMedia(curProj, draft);
+  const captureNativeVideoDelivery = async (platform: 'youtube' | 'tiktok') => {
+    const archive = store.projectFilePath;
+    const project = ensureProjectLoaded();
+    const draft = project.drafts[platform];
+    const media = resolveVideoDraftMedia(project, draft);
+    const key = nativeVideoDeliveryKey(project, platform);
+    const archiveStillOpen = () => store.projectFilePath === archive;
+    const draftStillCurrent = () =>
+      archiveStillOpen() && key === nativeVideoDeliveryKey(ensureProjectLoaded(), platform);
+    if (!key) return null;
+    const [videoContentHash, coverContentHash] = await Promise.all([
+      hashNativeDeliveryFile(media.videoPath),
+      platform === 'youtube' ? hashNativeDeliveryFile(media.coverPath) : Promise.resolve(null)
+    ]);
+    if (!videoContentHash || (platform === 'youtube' && media.coverPath && !coverContentHash) ||
+        !draftStillCurrent()) return null;
+    return {
+      draft, media, project, archiveStillOpen, draftStillCurrent,
+      binding: { draftDeliveryKey: key, videoTargetKey: platform === 'youtube' ? youtubeVideoTargetKey(project) : null,
+        videoContentHash, coverContentHash },
+      videoStillMatches: async () => draftStillCurrent() &&
+        await hashNativeDeliveryFile(media.videoPath) === videoContentHash && draftStillCurrent()
+    };
+  };
+
+  ipcMain.handle('youtube:upload-private', async (_event, payload: { confirmed: boolean; draftDeliveryKey?: string }) => {
+    if (!payload?.confirmed) {
+      return { ok: false, status: 'invalid_draft', message: '请先确认频道、标题和私密上传。' };
+    }
+    const context = await captureNativeVideoDelivery('youtube');
+    if (!context || context.binding.draftDeliveryKey !== payload.draftDeliveryKey) {
+      return { ok: false, status: 'invalid_draft', message: '稿件或素材已变化，或文件不可读取。请重新核对后上传。' };
+    }
+    const { draft, media, binding } = context;
     return youtubeService.uploadPrivateVideo({
-      confirmed: Boolean(payload?.confirmed),
+      confirmed: true,
       draft,
       media,
-      onStatusUpdate: async (nextYtStatus) => {
+      expectedCoverHash: binding.coverContentHash,
+      canStart: context.draftStillCurrent,
+      allowCoverUpload: context.videoStillMatches,
+      onStatusUpdate: (status) => {
+        if (!context.archiveStillOpen()) return;
         const latest = ensureProjectLoaded();
-        const nextProj: ProjectDocument = {
-          ...latest,
-          status: {
-            ...latest.status,
-            youtube: nextYtStatus
-          }
-        };
-        const saved = saveProjectPreservingWechatReceipt(nextProj);
-        currentProject = saved.ok ? saved.project : nextProj;
+        const nextProject = { ...latest, status: { ...latest.status, youtube: { ...status, ...binding } } };
+        const saved = saveProjectPreservingWechatReceipt(nextProject);
+        currentProject = saved.ok ? saved.project : nextProject;
         broadcastToUiViews('project:updated', currentProject);
       }
     });
   });
 
   ipcMain.handle('youtube:retry-thumbnail', async () => {
-    const curProj = ensureProjectLoaded();
-    const draft = curProj.drafts.youtube;
-    const media = resolveVideoDraftMedia(curProj, draft);
-    const currentStatus = curProj.status.youtube ?? createDefaultYouTubeStatus();
-    return youtubeService.retryThumbnailForVideo({
-      currentStatus,
-      coverPath: media.coverPath,
-      onStatusUpdate: async (nextYtStatus) => {
+    const initialStatus = ensureProjectLoaded().status.youtube;
+    const targetKey = youtubeVideoTargetKey(ensureProjectLoaded());
+    const rejected = { ok: false, status: 'invalid_draft' as const,
+      message: '封面重试无法确认这条上传回执属于当前稿件和素材。请在 YouTube Studio 核对历史视频。' };
+    if (!initialStatus?.videoId || !initialStatus.channelId || !targetKey ||
+        initialStatus.videoTargetKey !== targetKey || !initialStatus.videoContentHash) return rejected;
+    const context = await captureNativeVideoDelivery('youtube');
+    if (!context?.binding.coverContentHash || context.binding.videoTargetKey !== targetKey ||
+        context.binding.videoContentHash !== initialStatus.videoContentHash) return rejected;
+    const sameReceipt = () => {
+      if (!context.draftStillCurrent()) return false;
+      const current = ensureProjectLoaded().status.youtube;
+      return current?.videoId === initialStatus.videoId &&
+        current.videoTargetKey === initialStatus.videoTargetKey &&
+        current.videoContentHash === initialStatus.videoContentHash && current.channelId === initialStatus.channelId;
+    };
+    if (!sameReceipt()) return rejected;
+    const result = await youtubeService.retryThumbnailForVideo({
+      currentStatus: { ...initialStatus, thumbnailApplied: false },
+      coverPath: context.media.coverPath,
+      expectedCoverHash: context.binding.coverContentHash,
+      allowCoverUpload: async () => await context.videoStillMatches() && sameReceipt(),
+      onStatusUpdate: (status) => {
+        if (!sameReceipt()) return;
         const latest = ensureProjectLoaded();
-        const nextProj: ProjectDocument = {
-          ...latest,
-          status: {
-            ...latest.status,
-            youtube: nextYtStatus
-          }
-        };
-        const saved = saveProjectPreservingWechatReceipt(nextProj);
-        currentProject = saved.ok ? saved.project : nextProj;
+        const nextProject = { ...latest, status: { ...latest.status, youtube: { ...status, ...context.binding } } };
+        const saved = saveProjectPreservingWechatReceipt(nextProject);
+        currentProject = saved.ok ? saved.project : nextProject;
         broadcastToUiViews('project:updated', currentProject);
       }
     });
+    return context.draftStillCurrent() ? result : rejected;
   });
 
   // WeChat MP (公众号) draft bridge — desktop never holds AppID/AppSecret or access_token.
@@ -3771,6 +4121,31 @@ function registerIpcHandlers(
       return { ok: true, status };
     }
   );
+
+  ipcMain.handle('wechat-mp:probe-status', async (event) => {
+    if (event.sender !== uiView?.webContents || event.senderFrame !== event.sender.mainFrame) return wechatBridge.getStatus();
+    const status = await wechatBridge.probeStatus();
+    broadcastToUiViews('wechat-mp:auth-changed', status);
+    return status;
+  });
+
+  ipcMain.handle('wechat-mp:resolve-create', async (event, mediaId?: unknown) => {
+    const pending = () => ({ stage: 'saved_pending_verify' as const, pendingVerification: true, message: '未解除新建锁定。' });
+    if (event.sender !== uiView?.webContents || event.senderFrame !== event.sender.mainFrame ||
+      !mainWindow || mainWindow.isDestroyed() || (mediaId !== undefined && typeof mediaId !== 'string')) return pending();
+    const archivePath = store.projectFilePath;
+    const marker = ensureProjectLoaded().status.wechatMp?.firstCreatePendingAt;
+    if (!marker) return pending();
+    const replayMessage = mediaId === undefined ? '确认官方草稿箱里没有刚才新建的草稿？'
+      : '确认已在官方草稿箱核对并找到这一条草稿？';
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning', buttons: ['取消', mediaId === undefined ? '确认未创建' : '确认核对并绑定'],
+      defaultId: 0, cancelId: 0, message: replayMessage,
+      detail: mediaId === undefined ? '如果稿件已在官方草稿箱，解除后再次新建会产生重复草稿。' : '稿窗将回读这个 ID 核对标题，不会上传或发布。'
+    });
+    if (response !== 1 || store.projectFilePath !== archivePath || ensureProjectLoaded().status.wechatMp?.firstCreatePendingAt !== marker) return pending();
+    return wechatSession!.resolveFirstCreate(typeof mediaId === 'string' ? mediaId : undefined);
+  });
 
   ipcMain.handle('wechat-mp:save-draft', async (_event, req: WechatMpSaveDraftRequest) => {
     return wechatSession!.saveDraft(req);
@@ -3917,7 +4292,10 @@ function registerIpcHandlers(
     const res = await devtoService.verifyUnpublishedDraft({
       articleId: prevDevto.articleId,
       title: draft.title,
-      bodyMarkdown: draft.body
+      bodyMarkdown: draft.body,
+      tags: draft.topics,
+      canonicalUrl: draft.canonicalUrl,
+      coverImageUrl: draft.coverImageUrl
     });
     if (store.projectFilePath === startArchivePath) {
       const latest = ensureProjectLoaded();
@@ -4084,131 +4462,118 @@ function registerIpcHandlers(
     }
   );
 
-  ipcMain.handle('tiktok:upload-inbox', async (_event, payload: { confirmed: boolean }) => {
+  ipcMain.handle('tiktok:upload-inbox', async (_event, payload: { confirmed: boolean; draftDeliveryKey?: string }) => {
+    const reject = (errorCode: string, message: string): TikTokUploadResponse => ({
+      ok: false, stage: 'failed', publishId: null, uploadStatus: null, deliveredToInbox: false, message, errorCode
+    });
     if (!payload?.confirmed) {
-      return {
-        ok: false,
-        stage: 'failed' as const,
-        publishId: null,
-        uploadStatus: null,
-        deliveredToInbox: false,
-        message: '需作者在确认弹窗点击确认后才会把视频上传至 TikTok 收件箱。',
-        errorCode: 'CONFIRMATION_REQUIRED'
-      };
+      return reject('CONFIRMATION_REQUIRED', '需作者在确认弹窗点击确认后才会把视频上传至 TikTok 收件箱。');
     }
-    const startArchivePath = store.projectFilePath;
-    const initialProj = ensureProjectLoaded();
-    const draft = initialProj.drafts.tiktok;
-    const media = resolveVideoDraftMedia(initialProj, draft);
-    if (!media.videoPath) {
-      return {
-        ok: false,
-        stage: 'failed' as const,
-        publishId: initialProj.status.tiktok?.publishId ?? null,
-        uploadStatus: initialProj.status.tiktok?.uploadStatus ?? null,
-        deliveredToInbox: false,
-        message: '请先在 TikTok 卡片绑定本地视频文件，再上传至 TikTok 收件箱。',
-        errorCode: 'MISSING_VIDEO'
-      };
+    if (!resolveVideoDraftMedia(ensureProjectLoaded(), ensureProjectLoaded().drafts.tiktok).videoPath) {
+      return reject('MISSING_VIDEO', '请先在 TikTok 卡片绑定本地视频文件，再上传至 TikTok 收件箱。');
+    }
+    const context = await captureNativeVideoDelivery('tiktok');
+    if (!context?.media.videoPath || context.binding.draftDeliveryKey !== payload.draftDeliveryKey) {
+      return reject('DRAFT_CHANGED', '稿件确认后素材已变化，或未找到本地视频。请重新核对再上传。');
+    }
+    const { media, binding } = context;
+    const original = ensureProjectLoaded().status.tiktok ?? createDefaultTikTokStatus();
+    const matching = nativeVideoReceiptMatches(binding.draftDeliveryKey, original) &&
+      original.videoContentHash === binding.videoContentHash;
+    if (!matching && original.publishId && original.videoAssetId === media.videoAssetId &&
+        (!original.draftDeliveryKey || original.draftDeliveryKey === binding.draftDeliveryKey) &&
+        ['uploading', 'processing_inbox', 'timeout_pending_status'].includes(original.stage)) {
+      return reject('HISTORICAL_UPLOAD_PENDING', '这条历史任务的素材无法核实，未重复提交。请先在 TikTok 核对原任务。');
     }
 
+    let currentOperationId = original.publishId;
     const res = await tiktokService.uploadToInbox({
-      videoPath: media.videoPath,
+      videoPath: context.media.videoPath,
       videoAssetId: media.videoAssetId,
-      existingStatus: initialProj.status.tiktok ?? createDefaultTikTokStatus(),
-      onPersistPublishId: async ({ publishId, videoAssetId, videoFileFingerprint }) => {
-        if (store.projectFilePath !== startArchivePath) return;
+      existingStatus: matching ? original : null,
+      contentFingerprint: binding.videoContentHash,
+      canStart: context.draftStillCurrent,
+      onPersistPublishId: ({ publishId, videoAssetId, videoFileFingerprint }) => {
+        if (!context.archiveStillOpen()) throw new Error('当前项目已切换，未继续上传分块。');
         const latest = ensureProjectLoaded();
         const prev = latest.status.tiktok ?? createDefaultTikTokStatus();
-        const now = formatLocalTimestamp();
+        currentOperationId = publishId;
         const nextTikTok = {
-          ...prev,
-          stage: 'uploading' as const,
-          publishId,
-          uploadStatus: 'PROCESSING_UPLOAD',
-          videoAssetId,
-          videoFileFingerprint,
-          uploadedAt: now,
-          failReason: null,
-          lastError: null,
-          lastSummary: `已拿到 publish_id（${publishId}），正在分块上传视频至 TikTok 官方上传地址…`
+          ...createDefaultTikTokStatus(), ...binding,
+          ...{ lastExportDir: prev.lastExportDir },
+          stage: 'uploading' as const, publishId, uploadStatus: 'PROCESSING_UPLOAD',
+          videoAssetId, videoFileFingerprint, uploadedAt: formatLocalTimestamp(),
+          lastSummary: `已取得任务编号（${publishId}），等待 TikTok 收件箱回执。`
         };
-        const saved = saveProjectPreservingWechatReceipt({
-          ...latest,
-          status: { ...latest.status, tiktok: nextTikTok }
-        });
-        currentProject = saved.ok ? saved.project : { ...latest, status: { ...latest.status, tiktok: nextTikTok } };
+        const next = { ...latest, status: { ...latest.status, tiktok: nextTikTok } };
+        const saved = saveProjectPreservingWechatReceipt(next);
+        currentProject = saved.ok ? saved.project : next;
         broadcastToUiViews('project:updated', currentProject);
+        if (!saved.ok) throw new Error('TikTok 任务编号尚未保存到本地，已暂停上传以防重复。');
+        if (!context.draftStillCurrent()) throw new Error('稿件已变化，未继续上传分块；已保留原任务编号。');
       }
-    });
+    }).catch((err) => reject('UPLOAD_INTERRUPTED', err instanceof Error ? err.message : '上传中断。'));
 
-    if (store.projectFilePath === startArchivePath) {
+    if (context.archiveStillOpen() && res.publishId && res.errorCode !== 'UPLOAD_IN_PROGRESS') {
       const latest = ensureProjectLoaded();
       const prev = latest.status.tiktok ?? createDefaultTikTokStatus();
-      const now = formatLocalTimestamp();
-      const delivered = res.deliveredToInbox && res.uploadStatus === 'SEND_TO_USER_INBOX';
-      const nextTikTok = {
-        ...prev,
-        stage: delivered ? ('sent_to_inbox' as const) : res.stage === 'sent_to_inbox' ? ('processing_inbox' as const) : res.stage,
-        publishId: res.publishId ?? prev.publishId,
-        uploadStatus: res.uploadStatus ?? prev.uploadStatus,
-        videoAssetId: media.videoAssetId,
-        uploadedAt: prev.uploadedAt ?? now,
-        inboxDeliveredAt: delivered ? now : prev.inboxDeliveredAt,
-        failReason: res.failReason ?? (delivered ? null : prev.failReason),
-        lastError: res.ok ? null : res.message,
-        lastSummary: res.message
-      };
-      const saved = saveProjectPreservingWechatReceipt({
-        ...latest,
-        status: { ...latest.status, tiktok: nextTikTok }
-      });
-      currentProject = saved.ok ? saved.project : { ...latest, status: { ...latest.status, tiktok: nextTikTok } };
-      broadcastToUiViews('project:updated', currentProject);
+      if (prev.publishId === currentOperationId && res.publishId === currentOperationId) {
+        const now = formatLocalTimestamp();
+        const delivered = res.deliveredToInbox && res.uploadStatus === 'SEND_TO_USER_INBOX';
+        const nextTikTok = {
+          ...prev, ...binding,
+          stage: delivered ? ('sent_to_inbox' as const) : res.stage === 'sent_to_inbox' ? ('processing_inbox' as const) : res.stage,
+          publishId: res.publishId, uploadStatus: res.uploadStatus ?? prev.uploadStatus,
+          videoAssetId: media.videoAssetId, uploadedAt: prev.uploadedAt ?? now,
+          inboxDeliveredAt: delivered ? now : prev.inboxDeliveredAt,
+          failReason: res.failReason ?? (delivered ? null : prev.failReason),
+          lastError: res.ok ? null : res.message, lastSummary: res.message
+        };
+        const next = { ...latest, status: { ...latest.status, tiktok: nextTikTok } };
+        const saved = saveProjectPreservingWechatReceipt(next);
+        currentProject = saved.ok ? saved.project : next;
+        broadcastToUiViews('project:updated', currentProject);
+      }
     }
-
-    return res;
+    return context.draftStillCurrent() ? res : reject('DRAFT_CHANGED', '原任务结果只对应旧视频；当前选择尚未上传。');
   });
 
   ipcMain.handle('tiktok:check-status', async () => {
-    const startArchivePath = store.projectFilePath;
-    const proj = ensureProjectLoaded();
-    const prev = proj.status.tiktok ?? createDefaultTikTokStatus();
-    if (!prev.publishId) {
-      return {
-        ok: false,
-        stage: prev.stage,
-        publishId: null,
-        uploadStatus: prev.uploadStatus,
-        deliveredToInbox: false,
-        message: '尚未记录 TikTok 上传任务 publish_id，请先上传视频到 TikTok 收件箱。',
-        errorCode: 'MISSING_PUBLISH_ID'
-      };
-    }
-
-    const res = await tiktokService.checkStatus(prev.publishId);
-    if (store.projectFilePath === startArchivePath) {
-      const latest = ensureProjectLoaded();
-      const cur = latest.status.tiktok ?? createDefaultTikTokStatus();
-      const now = formatLocalTimestamp();
-      const delivered = res.deliveredToInbox && res.uploadStatus === 'SEND_TO_USER_INBOX';
-      const nextTikTok = {
-        ...cur,
-        stage: delivered ? ('sent_to_inbox' as const) : res.stage === 'sent_to_inbox' ? ('processing_inbox' as const) : res.stage,
-        publishId: res.publishId ?? cur.publishId,
-        uploadStatus: res.uploadStatus ?? cur.uploadStatus,
-        inboxDeliveredAt: delivered ? now : cur.inboxDeliveredAt,
-        failReason: res.failReason ?? (delivered ? null : cur.failReason),
-        lastError: res.ok ? null : res.message,
-        lastSummary: res.message
-      };
-      const saved = saveProjectPreservingWechatReceipt({
-        ...latest,
-        status: { ...latest.status, tiktok: nextTikTok }
-      });
-      currentProject = saved.ok ? saved.project : { ...latest, status: { ...latest.status, tiktok: nextTikTok } };
-      broadcastToUiViews('project:updated', currentProject);
-    }
+    const previous = ensureProjectLoaded().status.tiktok;
+    const historical = {
+      ok: false, stage: 'failed' as const, publishId: null, uploadStatus: null, deliveredToInbox: false,
+      message: '无法确认原任务属于当前视频，未将旧回执用于当前稿件。请在 TikTok 核对选中的视频。',
+      errorCode: 'DRAFT_CHANGED'
+    };
+    if (!previous?.publishId) return { ...historical, errorCode: 'MISSING_PUBLISH_ID', message: '尚未记录 TikTok 上传任务编号。' };
+    const context = await captureNativeVideoDelivery('tiktok');
+    if (!context || !nativeVideoReceiptMatches(context.binding.draftDeliveryKey, previous) ||
+        context.binding.videoContentHash !== previous.videoContentHash) return historical;
+    const id = previous.publishId;
+    const sameTask = () => {
+      if (!context.draftStillCurrent()) return false;
+      const status = ensureProjectLoaded().status.tiktok;
+      return status?.publishId === id && nativeVideoReceiptMatches(context.binding.draftDeliveryKey, status) &&
+        status.videoContentHash === context.binding.videoContentHash;
+    };
+    if (!sameTask()) return historical;
+    const res = await tiktokService.checkStatus(id);
+    if (!sameTask()) return historical;
+    const latest = ensureProjectLoaded();
+    const cur = latest.status.tiktok ?? createDefaultTikTokStatus();
+    const delivered = res.deliveredToInbox && res.uploadStatus === 'SEND_TO_USER_INBOX';
+    const nextTikTok = {
+      ...cur,
+      stage: delivered ? ('sent_to_inbox' as const) : res.stage === 'sent_to_inbox' ? ('processing_inbox' as const) : res.stage,
+      publishId: id, uploadStatus: res.uploadStatus ?? cur.uploadStatus,
+      inboxDeliveredAt: delivered ? formatLocalTimestamp() : cur.inboxDeliveredAt,
+      failReason: res.failReason ?? (delivered ? null : cur.failReason),
+      lastError: res.ok ? null : res.message, lastSummary: res.message
+    };
+    const next = { ...latest, status: { ...latest.status, tiktok: nextTikTok } };
+    const saved = saveProjectPreservingWechatReceipt(next);
+    currentProject = saved.ok ? saved.project : next;
+    broadcastToUiViews('project:updated', currentProject);
     return res;
   });
 
@@ -4281,39 +4646,6 @@ function registerIpcHandlers(
           { label: '切换到「稿件与交付」', click: () => sendMenuCommand('tab-draft') },
           { label: '切换到「设置与自检」', click: () => sendMenuCommand('tab-settings') },
           { type: 'separator' },
-          { label: '刷新小红书页面', click: () => sendMenuCommand('reload-xhs') },
-          { label: '刷新 CSDN 页面', click: () => sendMenuCommand('reload-csdn') },
-          { label: '刷新抖音页面', click: () => sendMenuCommand('reload-douyin') },
-          { label: '刷新快手页面', click: () => sendMenuCommand('reload-kuaishou') },
-          { label: '刷新哔哩哔哩页面', click: () => sendMenuCommand('reload-bilibili') },
-          { label: '刷新视频号页面', click: () => sendMenuCommand('reload-wechat-channels') },
-          { label: '刷新稀土掘金页面', click: () => sendMenuCommand('reload-juejin') },
-          { label: '刷新知乎专栏页面', click: () => sendMenuCommand('reload-zhihu') },
-          { type: 'separator' },
-          ...(() => {
-            const openSet = new Set(ensureProjectLoaded().openPlatforms);
-            const items: Array<{ id: PlatformId; label: string }> = [
-              { id: 'xhs', label: '切换「小红书」创作卡片' },
-              { id: 'csdn', label: '切换「CSDN」创作卡片' },
-              { id: 'douyin', label: '切换「抖音」视频卡片' },
-              { id: 'youtube', label: '切换「YouTube」视频卡片' },
-              { id: 'kuaishou', label: '切换「快手」视频卡片' },
-              { id: 'bilibili', label: '切换「哔哩哔哩」视频卡片' },
-              { id: 'wechat-channels', label: '切换「视频号」视频卡片' },
-              { id: 'wechat-mp', label: '切换「公众号」图文卡片' },
-              { id: 'devto', label: '切换「DEV」图文卡片' },
-              { id: 'juejin', label: '切换「稀土掘金」创作卡片' },
-              { id: 'zhihu', label: '切换「知乎专栏」创作卡片' },
-              { id: 'tiktok', label: '切换「TikTok」视频卡片' }
-            ];
-            return items.map((item) => ({
-              label: item.label,
-              type: 'checkbox' as const,
-              checked: openSet.has(item.id),
-              click: () => sendMenuCommand(`toggle-platform-${item.id}` as AppMenuCommand)
-            }));
-          })(),
-          { type: 'separator' },
           {
             label: '浅色主题',
             type: 'radio',
@@ -4349,6 +4681,46 @@ function registerIpcHandlers(
               }
             }
           }
+        ];
+      } else if (menuId === 'platform') {
+        template = [
+          {
+            label: '刷新平台页面',
+            submenu: [
+              { label: '刷新小红书页面', enabled: canRefreshPlatformCard('xhs'), click: () => sendMenuCommand('reload-xhs') },
+              { label: '刷新 CSDN 页面', enabled: canRefreshPlatformCard('csdn'), click: () => sendMenuCommand('reload-csdn') },
+              { label: '刷新抖音页面', enabled: canRefreshPlatformCard('douyin'), click: () => sendMenuCommand('reload-douyin') },
+              { label: '刷新快手页面', enabled: canRefreshPlatformCard('kuaishou'), click: () => sendMenuCommand('reload-kuaishou') },
+              { label: '刷新哔哩哔哩页面', enabled: canRefreshPlatformCard('bilibili'), click: () => sendMenuCommand('reload-bilibili') },
+              { label: '刷新视频号页面', enabled: canRefreshPlatformCard('wechat-channels'), click: () => sendMenuCommand('reload-wechat-channels') },
+              { label: '刷新稀土掘金页面', enabled: canRefreshPlatformCard('juejin'), click: () => sendMenuCommand('reload-juejin') },
+              { label: '刷新知乎专栏页面', enabled: canRefreshPlatformCard('zhihu'), click: () => sendMenuCommand('reload-zhihu') }
+            ]
+          },
+          { type: 'separator' },
+          ...(() => {
+            const openSet = new Set(ensureProjectLoaded().openPlatforms);
+            const items: Array<{ id: PlatformId; label: string }> = [
+              { id: 'xhs', label: '切换「小红书」创作卡片' },
+              { id: 'csdn', label: '切换「CSDN」创作卡片' },
+              { id: 'douyin', label: '切换「抖音」视频卡片' },
+              { id: 'youtube', label: '切换「YouTube」视频卡片' },
+              { id: 'kuaishou', label: '切换「快手」视频卡片' },
+              { id: 'bilibili', label: '切换「哔哩哔哩」视频卡片' },
+              { id: 'wechat-channels', label: '切换「视频号」视频卡片' },
+              { id: 'wechat-mp', label: '切换「公众号」图文卡片' },
+              { id: 'devto', label: '切换「DEV」图文卡片' },
+              { id: 'juejin', label: '切换「稀土掘金」创作卡片' },
+              { id: 'zhihu', label: '切换「知乎专栏」创作卡片' },
+              { id: 'tiktok', label: '切换「TikTok」视频卡片' }
+            ];
+            return items.map((item) => ({
+              label: item.label,
+              type: 'checkbox' as const,
+              checked: openSet.has(item.id),
+              click: () => sendMenuCommand(`toggle-platform-${item.id}` as AppMenuCommand)
+            }));
+          })()
         ];
       } else if (menuId === 'window') {
       template = [
@@ -4416,23 +4788,9 @@ function applyWindowTheme(theme: ThemeMode): void {
     }
   }
   applyDockGlassSurface(currentDockState);
-  applyCreatorGlassSurface();
 }
 
 function createCreatorPanelView(): WebContentsView {
-  creatorBackdropView = new View();
-  try {
-    creatorBackdropView.setBackgroundColor(
-      currentTheme === 'dark' ? 'rgba(28, 28, 32, 0.56)' : LIGHT_PILL_BACKDROP
-    );
-    creatorBackdropView.setBackgroundBlur(currentTheme === 'dark' ? 18 : 22);
-    creatorBackdropView.setBorderRadius(21);
-  } catch {
-    // Graceful fallback
-  }
-  creatorBackdropView.setVisible(false);
-  mainWindow!.contentView.addChildView(creatorBackdropView);
-
   creatorPanelView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -4670,6 +5028,7 @@ function createMainWindow(): void {
   });
 
   mainWindow.on('blur', () => {
+    if (creatorPreview) setCreatorPanelOpen(false, 'preview');
     setCtrlCameraMode(false);
     setShiftZoomMode(false);
     if (activeNoteDrag) {
@@ -4734,15 +5093,19 @@ function createMainWindow(): void {
       clearInterval(activeNoteDrag.pollTimer);
     }
     activeNoteDrag = null;
+    if (creatorMotion) clearTimeout(creatorMotion.timeout);
+    creatorMotion = undefined;
     creatorPanelOpen = false;
+    creatorPreview = false;
     for (const rt of platforms.values()) {
       if (rt.pollTimer) clearInterval(rt.pollTimer);
     }
     platforms.clear();
+    workspaceGeometry = { ...workspaceGeometry, cards: [] };
+    workspaceGeometryReceived = false;
     canvasClipView = null;
     dockBackdropView = null;
     dockView = null;
-    creatorBackdropView = null;
     creatorPanelView = null;
     dragOverlayView = null;
     shieldView = null;

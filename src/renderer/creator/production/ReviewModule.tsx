@@ -4,6 +4,7 @@ import { compareRevisionContent, formatRevisionTime as formatTime, getHistoryFor
 import { extractMaterialFacts, hasExactCommandInText, hasExactVersionInText } from '../../../shared/fact-check';
 import { CreatorIcon } from '../Icon';
 import { EditorPlatformStrip } from '../../components/EditorPlatformStrip';
+import { useUtilityContentMotion } from '../../components/utility-motion';
 import { diffTextLines, summarizeDiff } from './diff';
 import type { ReviewModuleProps, WorkspacePlatformCard } from './types';
 import type { DraftRevision, PlatformDraft, PlatformId } from '../../../shared/types';
@@ -61,6 +62,7 @@ export const ReviewModule = ({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const restoreLock = useRef(false);
   const cancelRestoreRef = useRef<HTMLButtonElement>(null);
+  const diffPanelRef = useRef<HTMLElement>(null);
 
   const activeRevision =
     history.find((revision) => revision.id === selectedRevisionId) ?? history[0] ?? null;
@@ -78,6 +80,9 @@ export const ReviewModule = ({
     setRestoreError(null);
     onSelectRevision(id);
     setSelectedRestore(prepareRestore && platformId ? { revisionId: id, platformId } : null);
+    if (!prepareRestore) {
+      requestAnimationFrame(() => diffPanelRef.current?.scrollIntoView({ block: 'start' }));
+    }
   };
   const confirmRestore = async () => {
     if (restoreLock.current || !confirming || !selectedRestore || !changes || changes.identical) return;
@@ -138,6 +143,8 @@ export const ReviewModule = ({
     };
   }, [boundNotes, currentDraft, latestResult, materialContent, platformId]);
 
+  const summaryRef = useUtilityContentMotion<HTMLDivElement>(platformId ?? null);
+
   return (
     <div className="ct-review">
       {platforms.length === 0 ? (
@@ -165,7 +172,7 @@ export const ReviewModule = ({
                 }}
               />
             )}
-            <div className="ct-review-action-line">
+            <div className="ct-review-action-line" ref={summaryRef}>
               {activePlatform && (
                 <div className="ct-review-current-platform">
                   <strong>{activePlatform.displayName}</strong>
@@ -296,7 +303,71 @@ export const ReviewModule = ({
             </section>
           )}
 
-          <section className="ct-review-card ct-review-diff" aria-label="正文差异">
+          <section className="ct-review-card ct-review-history" aria-label="平台版本历史">
+            <header className="ct-review-card-head">
+              <h3>{activePlatform?.displayName} 版本历史</h3>
+            </header>
+
+            {history.length === 0 ? (
+              <div className="ct-review-empty">
+                <CreatorIcon name="versions" size={20} />
+                <span>这个平台还没有历史快照</span>
+              </div>
+            ) : (
+              <ol className="ct-review-timeline">
+                {history.map((revision, index) => {
+                  const isLatest = index === 0;
+                  const sameAsCurrent = compareRevisionContent(getRevisionDraft(revision, platformId), currentDraft)?.identical;
+                  const isSelected = revision.id === activeRevision?.id;
+                  return (
+                    <li
+                      key={revision.id}
+                      className={`ct-review-rev${sameAsCurrent ? ' is-current' : ''}${isSelected ? ' is-selected' : ''}`}
+                    >
+                      <span className="ct-review-rev-dot" aria-hidden="true" />
+                      <div className="ct-review-rev-body">
+                        <div className="ct-review-rev-head">
+                          <strong>{revision.reason}</strong>
+                          {sameAsCurrent ? (
+                            <span className="ct-state-chip is-ready">与当前稿相同</span>
+                          ) : isLatest ? <span className="ct-review-muted">最近快照</span> : null}
+                        </div>
+                        <span className="ct-review-rev-meta">
+                          {platformScope(revision)} · {formatTime(revision.createdAt)}
+                        </span>
+                        <span className="ct-review-rev-meta ct-review-rev-platforms">
+                          {platformId === 'xhs' || platformId === 'csdn'
+                            ? `小红书 ${formatTime(revision.xhs.updatedAt)} · CSDN ${formatTime(revision.csdn.updatedAt)}`
+                            : `${activePlatform?.displayName ?? platformId} ${formatTime(getRevisionDraft(revision, platformId)?.updatedAt)}`}
+                        </span>
+                        <div className="ct-review-rev-actions">
+                          <button
+                            type="button"
+                            className="ct-review-action"
+                            aria-pressed={isSelected}
+                            onClick={() => chooseRevision(revision.id)}
+                          >
+                            {isSelected ? '对比中' : '看差异'}
+                          </button>
+                          <button
+                            type="button"
+                            className="ct-review-action is-restore"
+                            disabled={sameAsCurrent || restoreBusy}
+                            title="预览后确认恢复，只更改本地稿件"
+                            onClick={() => chooseRevision(revision.id, true)}
+                          >
+                            <CreatorIcon name="restore" size={13} />
+                            准备恢复
+                          </button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </section>
+          <section ref={diffPanelRef} className="ct-review-card ct-review-diff" aria-label="正文差异">
             <header className="ct-review-card-head">
               <h3>快照对比</h3>
               <span className="ct-review-delta">
@@ -372,69 +443,6 @@ export const ReviewModule = ({
             )}
           </section>
 
-          <section className="ct-review-card ct-review-history" aria-label="平台版本历史">
-            <header className="ct-review-card-head">
-              <h3>{activePlatform?.displayName} 版本历史</h3>
-            </header>
-
-            {history.length === 0 ? (
-              <div className="ct-review-empty">
-                <CreatorIcon name="versions" size={20} />
-                <span>这个平台还没有历史快照</span>
-              </div>
-            ) : (
-              <ol className="ct-review-timeline">
-                {history.map((revision, index) => {
-                  const isLatest = index === 0;
-                  const sameAsCurrent = compareRevisionContent(getRevisionDraft(revision, platformId), currentDraft)?.identical;
-                  const isSelected = revision.id === activeRevision?.id;
-                  return (
-                    <li
-                      key={revision.id}
-                      className={`ct-review-rev${sameAsCurrent ? ' is-current' : ''}${isSelected ? ' is-selected' : ''}`}
-                    >
-                      <span className="ct-review-rev-dot" aria-hidden="true" />
-                      <div className="ct-review-rev-body">
-                        <div className="ct-review-rev-head">
-                          <strong>{revision.reason}</strong>
-                          {sameAsCurrent ? (
-                            <span className="ct-state-chip is-ready">与当前稿相同</span>
-                          ) : isLatest ? <span className="ct-review-muted">最近快照</span> : null}
-                        </div>
-                        <span className="ct-review-rev-meta">
-                          {platformScope(revision)} · {formatTime(revision.createdAt)}
-                        </span>
-                        <span className="ct-review-rev-meta ct-review-rev-platforms">
-                          {platformId === 'xhs' || platformId === 'csdn'
-                            ? `小红书 ${formatTime(revision.xhs.updatedAt)} · CSDN ${formatTime(revision.csdn.updatedAt)}`
-                            : `${activePlatform?.displayName ?? platformId} ${formatTime(getRevisionDraft(revision, platformId)?.updatedAt)}`}
-                        </span>
-                        <div className="ct-review-rev-actions">
-                          <button
-                            type="button"
-                            className="ct-review-action"
-                            onClick={() => chooseRevision(revision.id)}
-                          >
-                            {isSelected ? '对比中' : '看差异'}
-                          </button>
-                          <button
-                            type="button"
-                            className="ct-review-action is-restore"
-                            disabled={sameAsCurrent || restoreBusy}
-                            title="预览后确认恢复，只更改本地稿件"
-                            onClick={() => chooseRevision(revision.id, true)}
-                          >
-                            <CreatorIcon name="restore" size={13} />
-                            准备恢复
-                          </button>
-                        </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
-            )}
-          </section>
         </>
       )}
     </div>

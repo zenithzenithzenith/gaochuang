@@ -86,6 +86,8 @@
 .canvas-paper-front .canvas-sticky-close { pointer-events: auto; opacity: 0; }
 .canvas-sticky-note:hover .canvas-sticky-close, .canvas-sticky-note:focus-within .canvas-sticky-close { opacity: 1; }
 
+:root { --media-plate-radius: 14px; }
+
 .canvas-media-face {
   position: absolute;
   inset: 0;
@@ -102,7 +104,7 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
-  border-radius: 14px;
+  border-radius: var(--media-plate-radius);
   box-shadow: var(--media-shadow);
 }
 .canvas-media-plate[data-sized="true"] {
@@ -137,20 +139,23 @@
 }
 
 /* Same light material as .dock-vessel.is-pill, over its native glass backdrop. */
-html .dock-vessel.is-expanded,
-html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-composer-panel {
+html .dock-vessel.is-expanded {
   border: 0;
   background: var(--dock-pill-bg);
   box-shadow: var(--dock-pill-shadow);
 }
-html .creator-native-view .ct-composer-dock.is-open .ct-composer-panel {
-  border-radius: 22px;
+html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-composer-panel {
+  animation: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
 }
 html[data-theme="light"] .dock-vessel.is-expanded .dock-panel-header {
   background: transparent;
 }
-html[data-theme="dark"] .dock-vessel.is-expanded,
-html[data-theme="dark"] .creator-native-view .ct-composer-dock.is-open .ct-composer-panel {
+html[data-theme="dark"] .dock-vessel.is-expanded {
   background: var(--dock-pill-bg), var(--panel-pill-neutral);
   box-shadow: inset 0 1px var(--panel-neutral-highlight), var(--dock-pill-shadow);
 }
@@ -327,3 +332,99 @@ html .creator-native-view .ct-composer-panel textarea:focus {
     transition: none;
   }
 }
+
+/* Batch workflow receipts stay above the embedded page rather than under its native surface. */
+.workspace-card-toolbar {
+  height: 24px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-end: 5px;
+  border-radius: 13px 13px 0 0;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+.workspace-card-toolbar + .card-board-surface {
+  height: calc(100% - 24px);
+  border-radius: 0 0 14px 14px;
+}
+.workspace-card-toolbar > :is(.workspace-card-toolbar-label, .workspace-write-badge) {
+  flex: 1;
+  min-width: 0;
+}
+.workspace-card-toolbar-label {
+  padding-inline: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.workspace-card-undo {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  height: 20px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.workspace-card-undo:not(:disabled):hover { background: var(--panel-pill-neutral); }
+.workspace-card-undo:focus-visible { outline: 1px solid var(--gc-focus-ring); }
+.workspace-card-undo:disabled { opacity: .45; cursor: default; }
+.workspace-write-badge {
+  box-sizing: border-box;
+  height: 24px;
+  padding: 3px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-primary);
+  background: var(--panel-pill-neutral);
+}
+.workspace-write-badge[data-state="writing"] { box-shadow: inset 0 -2px #789dd2; }
+.workspace-write-badge[data-state="written"] { box-shadow: inset 0 -2px #439979; }
+.workspace-write-badge[data-state="blocked"] { box-shadow: inset 0 -2px #b68445; }
+.dock-platform-tab[data-workflow-target="true"]::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #47977a;
+}
+.workflow-execution-strip {
+  margin: 4px 10px 8px;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 8px;
+  border-radius: 12px;
+  background: var(--panel-neutral-well);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.workflow-execution-strip strong, .workflow-execution-strip span { display: block; }
+.workflow-execution-strip span { color: var(--text-secondary); }
+.workflow-execution-strip button {
+  color: var(--text-primary);
+  border: 0;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--panel-neutral-well);
+  cursor: pointer;
+}
+.workflow-execution-strip button:disabled { opacity: .55; cursor: default; }
+.workflow-execution-strip p, .workflow-execution-status { grid-column: 1 / -1; margin: 0; }
+.workflow-execution-status { display: flex; flex-wrap: wrap; gap: 4px; }
+.workflow-execution-status button { font-size: 11px; }

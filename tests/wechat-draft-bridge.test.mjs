@@ -476,3 +476,21 @@ test('服务端：access_token 40001 时自动刷新一次后重试成功', asyn
   assert.equal(fake.state.tokenCalls, 1);
   assert.equal(fake.getRequest('/cgi-bin/draft/add').length, 2, '失效后重试一次');
 });
+
+test('客户端：已收到响应头但正文卡住仍超时，未知新建结果不得自动重试', { timeout: 3500 }, async () => {
+  const client = createWechatDraftClient({
+    baseUrl: 'http://127.0.0.1:8788',
+    accessToken: 'fixture-stalled-body-token',
+    timeoutMs: 1000,
+    fetchImpl: async (_url, opts) => new Response(new ReadableStream({
+      start(controller) {
+        opts.signal.addEventListener('abort', () => controller.error(new Error('fixture stream aborted')), { once: true });
+      }
+    }), { status: 200 })
+  });
+  const result = await client.saveDraft({ title: 'Draft', markdown: 'Text', coverImageId: 'fixture', images: [] });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'TIMEOUT');
+  assert.equal(result.manualCheckRequired, true);
+  assert.equal(result.autoRetryDisabled, true);
+});

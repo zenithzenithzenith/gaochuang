@@ -126,9 +126,7 @@ export const CreatorComposer = ({
     return () => window.cancelAnimationFrame(frame);
   }, [open]);
 
-  const selectedPlatforms = openPlatforms.filter((platform) =>
-    selectedPlatformIds.includes(platform.platform)
-  );
+  const selectedPlatforms = selectedPlatformIds;
   const summary = summarizeComposerRun(activeRun);
   const hasRunning = (summary?.running ?? 0) > 0;
   const platformForReview = summary?.platformForReview;
@@ -200,7 +198,7 @@ export const CreatorComposer = ({
 
         <div className="ct-composer-body">
           <div className="ct-composer-scroll">
-            <div className="ct-ai-input-row">
+            <div className="ct-ai-input-row gc-molten-hover gc-clay-input">
               <textarea
                 ref={textareaRef}
                 className="ct-ai-textarea"
@@ -263,17 +261,18 @@ export const CreatorComposer = ({
                 <div className="ct-platform-tile" key={platform}>
                   <button
                     type="button"
-                    className="ct-platform-logo-toggle is-unopened"
-                    aria-label={`打开 ${PLATFORM_DISPLAY_NAMES[platform]} 并加入创作`}
-                    title={`打开 ${PLATFORM_DISPLAY_NAMES[platform]} 并加入创作`}
+                    className={`ct-platform-logo-toggle${selectedPlatformIds.includes(platform) ? '' : ' is-unopened'}`}
+                    aria-label={PLATFORM_DISPLAY_NAMES[platform]}
+                    aria-pressed={selectedPlatformIds.includes(platform)}
+                    title={`${PLATFORM_DISPLAY_NAMES[platform]} · 执行时自动打开`}
                     onClick={() => onOpenPlatformCard(platform)}
                   >
                     <PlatformBrandIcon platform={platform} />
                     <span className="ct-platform-mark" aria-hidden="true">
-                      <CreatorIcon name="plus" size={10} />
+                      <CreatorIcon name={selectedPlatformIds.includes(platform) ? "check" : "plus"} size={10} />
                     </span>
                   </button>
-                  <small className="ct-platform-status">未打开</small>
+                  <small className="ct-platform-status">执行时打开</small>
                 </div>
               ))}
             </div>
@@ -417,11 +416,11 @@ export const CreatorComposer = ({
             <div className="ct-composer-actions">
               {hasRunning && <button type="button" className="ct-text-btn" onClick={() => onCancelRun()}>取消任务</button>}
               {!hasRunning && platformForReview && onReviewDraft && (
-                <button type="button" className="ct-composer-result-action"
+                <button type="button" className="ct-composer-result-action gc-molten-text"
                   onClick={() => onReviewDraft(platformForReview)}>审阅草稿</button>
               )}
               {runningResults.length > 0 && (
-                <button type="button" className="ct-composer-result-action" onClick={() => {
+                <button type="button" className="ct-composer-result-action gc-molten-text" onClick={() => {
                   detailsRef.current?.scrollIntoView({ block: 'nearest' });
                   detailsRef.current?.focus({ preventScroll: true });
                 }}>创作详情</button>
@@ -431,7 +430,7 @@ export const CreatorComposer = ({
               </span>
               <button
                 type="button"
-                className="ct-btn ct-btn-primary ct-send-btn"
+                className="ct-btn ct-btn-primary ct-send-btn gc-molten-hover"
                 disabled={!canSubmit}
                 aria-describedby={blockedReason ? 'ct-composer-blocked-reason' : undefined}
                 onClick={onSubmitRun}

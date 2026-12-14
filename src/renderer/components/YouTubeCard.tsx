@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { nativeVideoDeliveryKey, nativeVideoReceiptMatches, youtubeVideoTargetKey } from '../../shared/native-video-delivery';
 import {
   createDefaultYouTubeStatus,
   validateYouTubeDraft,
@@ -41,7 +42,17 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
   const clientIdHelpId = useId();
 
   const draft: PlatformDraft | null = project?.drafts.youtube ?? null;
-  const ytStatus = project?.status.youtube ?? createDefaultYouTubeStatus();
+  const deliveryKey = nativeVideoDeliveryKey(project, 'youtube');
+  const currentKeyRef = useRef(deliveryKey);
+  currentKeyRef.current = deliveryKey;
+  const dialogKeyRef = useRef<string | null>(null);
+  const savedStatus = project?.status.youtube;
+  const ytStatus = nativeVideoReceiptMatches(deliveryKey, savedStatus) && savedStatus
+    ? savedStatus : createDefaultYouTubeStatus();
+  const historicalReceipt = Boolean(savedStatus?.videoId && ytStatus !== savedStatus);
+  const targetKey = youtubeVideoTargetKey(project);
+  const canRetryCover = Boolean(targetKey && savedStatus?.videoId && savedStatus.channelId && savedStatus.videoContentHash &&
+    savedStatus.videoTargetKey === targetKey && (historicalReceipt || !savedStatus.thumbnailApplied));
   const videoNotes: MaterialNote[] = (project?.notes ?? []).filter((n) => n.kind === 'video');
   const images: ImageAsset[] = project?.material.images ?? [];
   const selectedVideo = draft?.videoAssetId
@@ -180,7 +191,8 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
 
   const openConfirmUploadDialog = () => {
     const dlg = confirmDialogRef.current;
-    if (!dlg || dlg.open) return;
+    if (!dlg || dlg.open || !deliveryKey) return;
+    dialogKeyRef.current = deliveryKey;
     dlg.returnValue = '';
     dlg.showModal();
   };
@@ -190,12 +202,18 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
     if (!dlg) return;
     const choice = dlg.returnValue;
     dlg.returnValue = '';
-    if (choice !== 'confirm') return;
+    const confirmedKey = dialogKeyRef.current;
+    dialogKeyRef.current = null;
+    if (choice !== 'confirm' || !confirmedKey) return;
+    if (confirmedKey !== currentKeyRef.current) {
+      onShowToast('稿件或素材已变化，请重新核对后上传。');
+      return;
+    }
 
     setBusy('upload');
     try {
-      const res = await window.gaoChuangApi.uploadYouTubePrivate(true);
-      onShowToast(res.message);
+      const res = await window.gaoChuangApi.uploadYouTubePrivate(true, confirmedKey);
+      onShowToast(confirmedKey === currentKeyRef.current ? res.message : '上传结果只对应旧稿件，请在 YouTube Studio 核对。');
     } finally {
       setBusy(null);
     }
@@ -472,6 +490,7 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
             </div>
           )}
 
+          {historicalReceipt && <div className="yt-inline-alert is-warn" role="status">原回执未核对当前稿件或封面。请在 YouTube Studio 核对历史视频。</div>}
           {isCoverFailed && ytStatus.thumbnailError && (
             <div className="yt-inline-alert is-warn" role="status">
               视频已私密上传（ID：{ytStatus.videoId}），但自定义封面失败：{ytStatus.thumbnailError}
@@ -494,7 +513,7 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
               {uploadBusy ? '正在私密上传…' : '确认并私密上传至 YouTube'}
             </button>
 
-            {ytStatus.videoId && (isCoverFailed || (selectedCover && !ytStatus.thumbnailApplied)) && (
+            {canRetryCover && selectedCover && (
               <button
                 type="button"
                 className="yt-btn yt-btn-soft"

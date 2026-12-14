@@ -57,6 +57,8 @@ export interface TikTokServiceOptions {
 export interface TikTokUploadInput {
   videoPath: string;
   videoAssetId: string | null;
+  contentFingerprint?: string;
+  canStart?: () => boolean;
   existingStatus?: TikTokDeliveryStatus | null;
   onPersistPublishId?: (info: {
     publishId: string;
@@ -686,7 +688,7 @@ export function createTikTokService(options: TikTokServiceOptions): TikTokServic
         };
       }
 
-      const fingerprint = `${stat.size}:${Math.round(stat.mtimeMs)}`;
+      const fingerprint = input.contentFingerprint ?? `${stat.size}:${Math.round(stat.mtimeMs)}`;
       const existing = input.existingStatus;
 
       uploadInProgress = true;
@@ -708,6 +710,10 @@ export function createTikTokService(options: TikTokServiceOptions): TikTokServic
           allowSmallTestChunk: input.allowSmallTestChunk ?? defaultAllowSmallTestChunk
         });
 
+        if (input.canStart && !input.canStart()) {
+          return { ok: false, stage: 'failed', publishId: null, uploadStatus: null, deliveredToInbox: false,
+            message: '本地视频已变化，未发起上传。', errorCode: 'DRAFT_CHANGED' };
+        }
         const initRes = await bridgeRequest<{ publish_id: string; upload_url: string }>('POST', '/inbox/init', {
           videoSize: plan.size,
           chunkSize: plan.chunkSize,
