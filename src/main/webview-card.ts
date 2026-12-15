@@ -93,6 +93,11 @@ export class WebViewCard implements AdapterWebContentsLike {
     isAttached: () => true, attach: () => {}, detach: () => {},
     sendCommand: (method: string, args = {}) => this.request('adapter', { method, args })
   };
+  readonly channelsVideoTransport = {
+    arm: async (bytes: number, md5: string, token: string) =>
+      await this.request('channels-transfer-arm', { bytes, md5, token }) === true,
+    verified: async (token: string) => await this.request('channels-transfer-verified', { token }) === true
+  };
   getURL() { return this.url; }
   isDestroyed() { return this.destroyed; }
   isLoadingMainFrame() { return this.loading; }

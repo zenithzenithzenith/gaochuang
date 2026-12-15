@@ -84,12 +84,15 @@ sealed class Card : NativeWindow
             order.Start();
             page.Settings.AreHostObjectsAllowed = false;
             page.Settings.IsWebMessageEnabled = false;
+            if (!dy) page.WebResourceResponseReceived += (_, e) => ObserveChannelsVideoTransfer(e);
             page.NewWindowRequested += (_, e) => {
                 e.Handled = true;
                 if (e.IsUserInitiated && Allowed(e.Uri)) page.Navigate(e.Uri);
             };
             page.NavigationStarting += (_, e) => {
                 if (!Allowed(e.Uri)) { e.Cancel = true; return; }
+                transferStarted = transferVerified = false;
+                transferUntil = default;
                 Send(new { kind = "starting", url = Clean(e.Uri) });
             };
             page.SourceChanged += (_, _) => Send(new { kind = "source", url = Clean(page.Source) });
@@ -115,6 +118,41 @@ sealed class Card : NativeWindow
             }
         } catch { Environment.ExitCode = 1; }
         finally { Application.ExitThread(); }
+    }
+
+    string transferPage = "", transferDigest = "", transferToken = "";
+    long transferBytes;
+    DateTime transferUntil;
+    bool transferStarted, transferVerified;
+
+    bool IsChannelsTransferPage() => !dy && OnCreator() &&
+        new Uri(page.Source).AbsolutePath.StartsWith("/platform/post/", StringComparison.Ordinal);
+
+    void ObserveChannelsVideoTransfer(CoreWebView2WebResourceResponseReceivedEventArgs e)
+    {
+        try {
+            if (!transferStarted || transferVerified || DateTime.UtcNow > transferUntil ||
+                !IsChannelsTransferPage() || page.Source != transferPage || e.Request.Method != "PUT" ||
+                e.Response.StatusCode is < 200 or >= 300 ||
+                !Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var u) || u.Scheme != "https" || !u.IsDefaultPort || u.UserInfo != "")
+                return;
+            bool Site(string d) => u.Host == d || u.Host.EndsWith("." + d, StringComparison.Ordinal);
+            if (!(Site("qq.com") || Site("qcloud.com") || Site("myqcloud.com") || Site("gtimg.com") || Site("tencent.com"))) return;
+            var path = u.AbsolutePath;
+            if (!path.Contains("upload", StringComparison.OrdinalIgnoreCase) &&
+                !path.Contains("transfer", StringComparison.OrdinalIgnoreCase) &&
+                !path.Contains("tos/", StringComparison.OrdinalIgnoreCase)) return;
+            var req = e.Request.Headers;
+            var res = e.Response.Headers;
+            if (!req.Contains("Content-Type") || !req.Contains("Content-Length") || !res.Contains("ETag") ||
+                !long.TryParse(req.GetHeader("Content-Length"), out var bytes) || bytes != transferBytes) return;
+            var mime = req.GetHeader("Content-Type").Split(';')[0].Trim();
+            if (!mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase) &&
+                !mime.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase)) return;
+            // An exact storage receipt, not a platform processing/publish receipt.
+            // No endpoint, request body, authentication header or hash is returned.
+            transferVerified = res.GetHeader("ETag").Trim('"').Equals(transferDigest, StringComparison.OrdinalIgnoreCase);
+        } catch { /* Optional evidence must never change the upload. */ }
     }
 
     bool Allowed(string s)
@@ -162,6 +200,24 @@ sealed class Card : NativeWindow
     async Task<object?> Run(JsonElement q)
     {
         switch (q.GetProperty("op").GetString()) {
+            case "channels-transfer-arm":
+                if (!IsChannelsTransferPage() ||
+                    !q.TryGetProperty("bytes", out var bytesElement) ||
+                    !bytesElement.TryGetInt64(out var bytes) || bytes < 1 || bytes > 64L * 1024 * 1024 ||
+                    !q.TryGetProperty("md5", out var digestElement) || digestElement.ValueKind != JsonValueKind.String ||
+                    !q.TryGetProperty("token", out var tokenElement) || tokenElement.ValueKind != JsonValueKind.String)
+                    return false;
+                var digest = digestElement.GetString()!;
+                var token = tokenElement.GetString()!;
+                if (digest.Length != 32 || !digest.All(Uri.IsHexDigit) || !Guid.TryParseExact(token, "D", out _)) return false;
+                transferPage = page.Source; transferDigest = digest; transferToken = token; transferBytes = bytes;
+                transferUntil = DateTime.UtcNow.AddMinutes(2);
+                transferStarted = transferVerified = false;
+                return true;
+            case "channels-transfer-verified":
+                return !dy && transferVerified && DateTime.UtcNow <= transferUntil && IsChannelsTransferPage() &&
+                    page.Source == transferPage && q.TryGetProperty("token", out var verifyToken) &&
+                    verifyToken.ValueKind == JsonValueKind.String && verifyToken.GetString() == transferToken;
             case "layout": Layout(q); break;
             case "visibility":
                 GetWindowRect(Handle, out var r);
@@ -203,6 +259,10 @@ sealed class Card : NativeWindow
                     if (dy || !AllowedFileHandoffCall(args)) throw new InvalidOperationException();
                 } else if (method is not ("DOM.enable" or "DOM.getDocument" or "DOM.querySelectorAll" or
                     "DOM.setFileInputFiles" or "Runtime.evaluate")) throw new InvalidOperationException();
+                if (!dy && method == "DOM.setFileInputFiles" && transferPage == page.Source &&
+                    DateTime.UtcNow <= transferUntil && args.TryGetProperty("files", out var selectedFiles) &&
+                    selectedFiles.ValueKind == JsonValueKind.Array && selectedFiles.GetArrayLength() == 1)
+                    transferStarted = true;
                 var result = await page.CallDevToolsProtocolMethodAsync(method, args.GetRawText());
                 // The file selector adapter needs only the root id, never the page tree.
                 if (method == "DOM.getDocument") {

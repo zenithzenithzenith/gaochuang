@@ -164,12 +164,14 @@ import {
 } from './adapters/xhs';
 import {
   DOUYIN_UPLOAD_URL,
+  checkDouyinVideoUpload,
   fillDouyinDraft,
   inspectDouyinPage,
   saveDouyinDraft,
   snapshotDouyinDom,
   verifyDouyinReopenedDraft
 } from './adapters/douyin';
+import { fillDouyinArticleDraft, inspectDouyinArticleEntry } from './adapters/douyin-article';
 import {
   canResumeKuaishouVideo,
   fillKuaishouDraft,
@@ -2020,12 +2022,22 @@ async function refreshPlatformStatusOnce(platform: PlatformId): Promise<boolean>
         : platform === 'wechat-channels' && snap.state === 'login_required' && 'qrScanned' in snap
         ? ('qrExpired' in snap && snap.qrExpired ? 'expired' : snap.qrScanned ? 'phone-confirmation' : 'scan')
         : undefined;
+      const douyinDraft = platform === 'douyin' ? currentProject?.drafts.douyin : undefined;
+      let articleReady = false;
+      if (douyinDraft && !douyinDraft.videoAssetId && snap.state === 'unknown' && !verificationActive) {
+        const mode = douyinDraft.imageIds.length ? 'photo' : 'text';
+        const candidate = await inspectDouyinArticleEntry(source, mode).catch(() => null);
+        articleReady = !!(candidate?.official && candidate.visible && !candidate.accessLimited && !candidate.verification &&
+          (candidate.entry === 'creative_home' && candidate.modeSwitchAvailable ||
+            mode === 'text' && (candidate.entry === 'article_landing' || candidate.entry === 'article_editor') ||
+            mode === 'photo' && (candidate.entry === 'photo_picker' || candidate.entry === 'photo_editor')));
+      }
       status = {
         platform,
         url: snap.url,
-        state: snap.state,
+        state: articleReady ? 'editor_ready' : snap.state,
         loginPhase,
-        draftSupported: snap.hasDraftButton,
+        draftSupported: articleReady ? false : snap.hasDraftButton,
         uploadState: snap.uploadState
       };
     } else if (platform === 'juejin' || platform === 'zhihu') {
@@ -3558,11 +3570,10 @@ function registerIpcHandlers(
     return res;
   });
 
-  ipcMain.handle('wechat-channels:check-upload', async (event): Promise<AdapterResult> => {
-    const platform = 'wechat-channels';
+  for (const platform of ['douyin', 'wechat-channels'] as const) ipcMain.handle(`${platform}:check-upload`, async (event): Promise<AdapterResult> => {
     const runtime = platforms.get(platform);
     const unavailable: AdapterResult = { ok: false, platform, status: 'editor_not_ready',
-      message: '请保持稿窗窗口可见，完整展开视频号工作卡，再核对当前视频。' };
+      message: '请保持稿窗窗口可见，完整展开对应平台工作卡，再核对当前视频。' };
     if (event.sender !== dockView?.webContents || !runtime || !canRefreshPlatformCard(platform, runtime)) return unavailable;
     if (workflowWriting || activePageWrites.has(platform)) return {
       ok: false, platform, status: 'busy', message: '正在写入编辑页，结束后再核对当前视频。'
@@ -3570,10 +3581,10 @@ function registerIpcHandlers(
     const wc = runtime.native ?? runtime.view.webContents;
     const pageKey = runtime.editorDocument.key();
     const isCurrent = () => Boolean(pageKey && pageKey === runtime.editorDocument.key() &&
-      canRefreshPlatformCard(platform, runtime) && mainWindow?.isVisible() && !mainWindow?.isMinimized());
+      !workflowWriting && !activePageWrites.has(platform) && canRefreshPlatformCard(platform, runtime) && mainWindow?.isVisible() && !mainWindow?.isMinimized());
     const pageVisible = () => wc.executeJavaScript("document.visibilityState === 'visible'").catch(() => false);
     if (!isCurrent() || !await pageVisible() || !isCurrent()) return unavailable;
-    const result = await checkWechatChannelsUpload(wc);
+    const result = await (platform === 'douyin' ? checkDouyinVideoUpload(wc) : checkWechatChannelsUpload(wc));
     if (!isCurrent() || !await pageVisible() || !isCurrent()) return {
       ok: false, platform, status: 'editor_changed', message: '核对期间编辑页已切换或不可见，旧页面结果未采用。'
     };
@@ -3650,7 +3661,9 @@ function registerIpcHandlers(
           : payload.platform === 'csdn'
             ? await fillCsdnDraft(editor, articleDraftWithVideo, payload.images)
             : payload.platform === 'douyin'
-              ? await fillDouyinDraft(nativeObserver?.wc ?? editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              ? payload.draft.videoAssetId
+                ? await fillDouyinDraft(nativeObserver?.wc ?? editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+                : await fillDouyinArticleDraft(nativeObserver?.wc ?? editor, payload.draft, curProj.material.images)
               : payload.platform === 'kuaishou'
                 ? await fillKuaishouDraft(editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'
@@ -3768,7 +3781,7 @@ function registerIpcHandlers(
         }
         send(platform, 'writing', '正在写入编辑页，不会发布。', draftKey);
         try {
-          const photoOrArticle = (platform === 'kuaishou' || platform === 'bilibili') && !draft.videoAssetId;
+          const photoOrArticle = (platform === 'kuaishou' || platform === 'bilibili' || platform === 'douyin') && !draft.videoAssetId;
           if (!photoOrArticle && await workflowPageAlreadyHasDraft(platform)) {
             send(platform, 'blocked', '该编辑页已有稿件或素材，未覆盖。请先处理现有稿件并打开空白编辑页，再重试。');
             continue;
@@ -3825,7 +3838,9 @@ function registerIpcHandlers(
           : payload.platform === 'csdn'
             ? await saveCsdnDraft(runtime.view.webContents, payload.draft)
             : payload.platform === 'douyin'
-              ? await saveDouyinDraft(runtime.native ?? runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              ? payload.draft.videoAssetId
+                ? await saveDouyinDraft(runtime.native ?? runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+                : { ok: false, platform: 'douyin', status: 'draft_unsupported', message: '抖音文章和图文仅填入并核对，不自动存稿。' } as AdapterResult
               : payload.platform === 'kuaishou'
                 ? await saveKuaishouDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'
@@ -3952,7 +3967,9 @@ function registerIpcHandlers(
                 imageSources: curProj.status.csdnSavedImageSources
               })
             : payload.platform === 'douyin'
-              ? await verifyDouyinReopenedDraft(runtime.native ?? runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+              ? payload.draft.videoAssetId
+                ? await verifyDouyinReopenedDraft(runtime.native ?? runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
+                : { ok: false, platform: 'douyin', status: 'draft_unsupported', message: '抖音文章和图文没有草稿回执，请在右页核对文字或图片。' } as AdapterResult
               : payload.platform === 'kuaishou'
                 ? await verifyKuaishouReopenedDraft(runtime.view.webContents, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
                 : payload.platform === 'bilibili'

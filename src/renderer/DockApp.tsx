@@ -1245,13 +1245,12 @@ export const DockApp: React.FC = () => {
   }
   const writtenCount = workflowTargets.filter(id => freshReceipts[id]?.state === 'written').length;
   const writable = workflowTargets.some(id => !isRecordedWorkflowWrite(freshReceipts[id]?.state) && workflow?.results[id]?.status === 'succeeded' && !workflow.results[id]?.conflictWithManualEdit && !creatorRuntime.pendingCandidatesByPlatform[id] && !['youtube', 'tiktok', 'wechat-mp', 'devto'].includes(id));
-  const handleCheckVideoUpload = async () => {
+  const handleCheckVideoUpload = async (id: 'douyin' | 'wechat-channels') => {
     if (busyAction || workflowWriteLock.current) return;
-    const id = 'wechat-channels';
     setBusyAction('check-video-upload');
     setDelivery(id, 'upload-check', 'pending', '正在读取当前投稿页，不会重新上传。');
     try {
-      const result = await window.gaoChuangApi.checkWechatChannelsUpload();
+      const result = await (id === 'douyin' ? window.gaoChuangApi.checkDouyinVideoUpload() : window.gaoChuangApi.checkWechatChannelsUpload());
       setDelivery(id, 'upload-check', result.ok ? 'success' : 'warning', result.message);
     } catch {
       setDelivery(id, 'upload-check', 'warning', '暂时无法读取当前投稿页。没有重新选文件或改稿。');
@@ -1469,7 +1468,7 @@ export const DockApp: React.FC = () => {
       onSaveWorkspaceDraft: () => void handleSavePlatformDraft(id),
       onOpenDraftBox: () => handleOpenPlatformDraftBox(id),
       onVerifyReopened: () => void handleVerifyReopened(id),
-      onCheckVideoUpload: id === 'wechat-channels' ? () => { void handleCheckVideoUpload(); } : undefined,
+      onCheckVideoUpload: id === 'wechat-channels' || id === 'douyin' ? () => { void handleCheckVideoUpload(id); } : undefined,
       onOpenEditorPage: () => {
         if (id === 'youtube') {
           window.gaoChuangApi.focusPlatformCard('youtube');
@@ -1490,13 +1489,15 @@ export const DockApp: React.FC = () => {
         window.gaoChuangApi.navigateCard(
           id,
           id === 'csdn'
-            ? 'https://editor.csdn.net/md/'
+            ? (projectRef.current?.drafts.csdn.imageIds.length === 1
+                ? 'https://mp.csdn.net/mp_blog/creation/editor?not_checkout=1'
+                : 'https://editor.csdn.net/md/')
             : id === 'juejin'
               ? JUEJIN_EDITOR_URL
               : id === 'zhihu'
                 ? ZHIHU_EDITOR_URL
                 : id === 'douyin'
-              ? DOUYIN_UPLOAD_URL
+              ? (projectRef.current?.drafts.douyin.videoAssetId ? DOUYIN_UPLOAD_URL : 'https://creator.douyin.com/creator-micro/home')
               : id === 'kuaishou'
                 ? KUAISHOU_UPLOAD_URL
                 : id === 'bilibili'

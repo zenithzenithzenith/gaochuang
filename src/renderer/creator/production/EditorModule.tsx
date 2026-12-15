@@ -159,7 +159,9 @@ const PlatformEditCard = ({
 }: PlatformEditCardProps) => {
   const [topicInput, setTopicInput] = useState('');
   const rewriteInputRef = useRef<HTMLInputElement | null>(null);
-  const isPhotoOrArticle = (platform.platform === 'kuaishou' || platform.platform === 'bilibili') && !draft.videoAssetId;
+  const isDouyinArticle = platform.platform === 'douyin' && !draft.videoAssetId;
+  const isDouyinPhoto = isDouyinArticle && draft.imageIds.length > 0;
+  const isPhotoOrArticle = isDouyinArticle || ((platform.platform === 'kuaishou' || platform.platform === 'bilibili') && !draft.videoAssetId);
   const isVideoPlatform = isVideoPlatformId(platform.platform) && !isPhotoOrArticle;
   const isYouTube = platform.platform === 'youtube';
   const isTikTok = platform.platform === 'tiktok';
@@ -179,7 +181,7 @@ const PlatformEditCard = ({
   const titleLength = Array.from(draft.title).length;
   const titleOverLimit =
     (platform.platform === 'xhs' && titleLength > 20) ||
-    (platform.platform === 'douyin' && titleLength > DOUYIN_LIMITS.maxTitleChars) ||
+    (platform.platform === 'douyin' && !isDouyinPhoto && titleLength > DOUYIN_LIMITS.maxTitleChars) ||
     (platform.platform === 'bilibili' && titleLength > BILIBILI_LIMITS.maxTitleChars) ||
     (platform.platform === 'youtube' && titleLength > YOUTUBE_LIMITS.maxTitleChars) ||
     (platform.platform === 'devto' && titleLength > DEVTO_LIMITS.maxTitleChars);
@@ -265,7 +267,7 @@ const PlatformEditCard = ({
     validationError: videoValidation && !videoValidation.valid ? videoValidation.errors[0] : undefined
   });
 
-  const titleFieldLabel = isPhotoOrArticle ? (platform.platform === 'kuaishou' ? '快手图文标题' : 'B 站专栏标题') :
+  const titleFieldLabel = isDouyinArticle ? (isDouyinPhoto ? '抖音图文标题' : '抖音文章标题') : isPhotoOrArticle ? (platform.platform === 'kuaishou' ? '快手图文标题' : 'B 站专栏标题') :
     platform.platform === 'xhs'
       ? '小红书标题'
       : platform.platform === 'csdn'
@@ -290,7 +292,7 @@ const PlatformEditCard = ({
                           ? 'TikTok 短视频标题 / 钩子'
                           : 'YouTube 视频标题';
 
-  const titlePlaceholder = isPhotoOrArticle ? '输入图文标题' :
+  const titlePlaceholder = isDouyinArticle ? '输入抖音标题' : isPhotoOrArticle ? '输入图文标题' :
     platform.platform === 'xhs'
       ? '输入单行标题（≤ 20 字）'
       : platform.platform === 'douyin'
@@ -315,7 +317,7 @@ const PlatformEditCard = ({
                           ? `输入 YouTube 标题（≤ ${YOUTUBE_LIMITS.maxTitleChars} 字，不含 < >）`
                           : '输入文章标题';
 
-  const bodyFieldLabel = isPhotoOrArticle ? (platform.platform === 'kuaishou' ? '图文正文（字数以当前图文编辑页为准）' : '专栏正文') :
+  const bodyFieldLabel = isDouyinArticle ? (isDouyinPhoto ? '图文正文' : '文章正文') : isPhotoOrArticle ? (platform.platform === 'kuaishou' ? '图文正文（字数以当前图文编辑页为准）' : '专栏正文') :
     platform.platform === 'csdn'
       ? 'Markdown 正文'
       : platform.platform === 'devto'
@@ -341,7 +343,7 @@ const PlatformEditCard = ({
                       : '作品简介';
 
   const titleLimitSuffix =
-    platform.platform === 'xhs'
+    isDouyinPhoto ? ' 字' : platform.platform === 'xhs'
       ? ' / 20'
       : platform.platform === 'douyin'
         ? ` / ${DOUYIN_LIMITS.maxTitleChars}`
@@ -589,8 +591,8 @@ const PlatformEditCard = ({
             <div className="ct-edit-main">
               {isPhotoOrArticle && (
                 <div className="ct-video-asset-box">
-                  <div className="ct-note-kind">{platform.platform === 'kuaishou' ? '快手图文 · 不上传视频' : 'B 站专栏 · 不上传视频'}</div>
-                  {platform.platform === 'kuaishou' && (
+                  <div className="ct-note-kind">{isDouyinArticle ? (isDouyinPhoto ? '抖音图文' : '抖音文章') : platform.platform === 'kuaishou' ? '快手图文 · 不上传视频' : 'B 站专栏 · 不上传视频'}</div>
+                  {(isDouyinArticle || platform.platform === 'kuaishou') && (
                     <details>
                       <summary>图文配图 · {draft.imageIds.length} 张</summary>
                       {images.map(img => <label key={img.id} className="ct-field">
@@ -600,8 +602,9 @@ const PlatformEditCard = ({
                       {onImportImages && <button type="button" className="ct-toolbar-ghost-btn" onClick={onImportImages}>导入图片</button>}
                     </details>
                   )}
-                  {videoNotes.length > 0 && <details>
+                  {(videoNotes.length > 0 || (isDouyinArticle && onImportVideo)) && <details>
                     <summary>改为视频稿</summary>
+                    {isDouyinArticle && onImportVideo && <button type="button" className="ct-toolbar-ghost-btn" onClick={onImportVideo}>导入视频</button>}
                     <select className="ct-select" aria-label="选择视频切换稿件类型" value=""
                       onChange={event => { if (event.target.value) patch({ videoAssetId: event.target.value }); }}>
                       <option value="">选择已导入的视频</option>

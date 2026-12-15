@@ -3,27 +3,39 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Script } from 'node:vm';
 import { fillSocialArticleDraft, classifyKuaishouPhotoFeedback } from '../dist-electron/main/adapters/social-article.js';
 
 const draft = { platform:'kuaishou', title:'标题', body:'快手测试正文', imageIds:['a'] };
-function mockKuaishou({ photoAccept = 'image/jpeg', afterUpload = {}, initial = {} } = {}) {
-  let file, claimed, attaches = 0, writes = 0;
+function mockKuaishou({ photoAccept = 'image/jpeg', afterUpload = {}, initial = {}, wrongPicker = false } = {}) {
+  let file, claimed, listener, attached = false, intercept = false, attaches = 0, writes = 0;
   const wc = {
     getURL: () => 'https://cp.kuaishou.com/article/publish/video',
     isDestroyed: () => false,
     debugger: {
-      isAttached: () => false, attach() {}, detach() {},
+      isAttached: () => attached,
+      attach() { attached = true; },
+      detach() { assert.equal(intercept, false); attached = false; },
+      on(event, fn) { assert.equal(event, 'message'); listener = fn; },
+      removeListener(event, fn) { assert.equal(listener, fn); listener = undefined; },
       async sendCommand(name, args) {
-        if (name === 'DOM.getDocument') return { root:{nodeId:1} };
-        if (name === 'DOM.querySelectorAll') {
-          assert.equal(args.selector, 'input[data-gc-photo-file="' + claimed + '"]');
-          assert.match(claimed, /^[a-f0-9-]{36}$/);
-          return { nodeIds:[2] };
+        if (name === 'Page.setInterceptFileChooserDialog') intercept = args.enabled;
+        if (name === 'DOM.describeNode') {
+          assert.deepEqual(args, {backendNodeId:2});
+          return {node:{nodeName:'INPUT', attributes:['type','file','accept',photoAccept,'data-gc-photo-file',wrongPicker?'different-token':claimed]}};
         }
-        if (name === 'DOM.setFileInputFiles') { attaches++; [file] = args.files; }
+        if (name === 'DOM.setFileInputFiles') { assert.equal(args.backendNodeId,2); attaches++; [file] = args.files; }
       }
     },
-    async executeJavaScript(script) {
+    async executeJavaScript(script, userGesture) {
+      assert.doesNotThrow(() => new Script(script));
+      if (script.includes('function photoPickerButton')) {
+        assert.equal(userGesture,true);
+        assert.equal(intercept,true);
+        assert.match(claimed,/^[a-f0-9-]{36}$/);
+        listener({},'Page.fileChooserOpened',{backendNodeId:2});
+        return true;
+      }
       if (script.includes('"op":"claim-photo"')) {
         const claim = JSON.parse(script.match(/const p = (.+);/)[1]).claim;
         assert.equal(claim.accept,photoAccept);
@@ -91,4 +103,20 @@ test('快手图片静态格式说明不算校验失败，明确的照片通知�
     {text:'照片正在上传'}
   ]);
   assert.deepEqual(feedback,{photoFormatRejected:true,photoRejected:true,photoFailed:true,photoUploading:true});
+});
+
+test('快手真实选图器若返回未认领控件，严格零上传零填稿', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'gaochuang-picker-mismatch-'));
+  const photo = path.join(dir,'photo.jpg');
+  fs.writeFileSync(photo,Buffer.from([0xff,0xd8,0xff,0xe0,0,0,0xff,0xd9]));
+  try {
+    const mock = mockKuaishou({wrongPicker:true});
+    const result = await fillSocialArticleDraft(mock.wc,'kuaishou',draft,[{id:'a',path:photo}]);
+    assert.equal(result.status,'image_picker_unverified');
+    assert.equal(mock.status().attaches,0);
+    assert.equal(mock.status().writes,0);
+  } finally {
+    fs.unlinkSync(photo);
+    fs.rmdirSync(dir);
+  }
 });

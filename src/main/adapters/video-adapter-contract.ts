@@ -15,6 +15,10 @@ export interface AdapterWebContentsLike {
   getURL(): string;
   loadURL(url: string): Promise<void>;
   executeJavaScript<T = unknown>(code: string, userGesture?: boolean): Promise<T>;
+  channelsVideoTransport?: {
+    arm(bytes: number, md5: string, token: string): Promise<boolean>;
+    verified(token: string): Promise<boolean>;
+  };
   debugger?: {
     isAttached(): boolean;
     attach(version: string): void;

@@ -53,25 +53,34 @@ const DOUYIN_DESC_SELECTORS = [
   'textarea[placeholder*="描述"]'
 ] as const;
 
-type DouyinSnapshot = WebVideoDomSnapshot & { hasSelectedVideo?: boolean; documentEpochMs?: number };
+type DouyinSnapshot = WebVideoDomSnapshot & {
+  hasSelectedVideo?: boolean;
+  documentEpochMs?: number;
+  hasRemotelyPlayablePreview?: boolean;
+  hasVideoSource?: boolean;
+  mediaSourceIdentity?: string | null;
+  hasVideoScopedUploadCompletion?: boolean;
+  hasScopedUploadProgress?: boolean;
+  pageVisible?: boolean;
+};
 
 const isDouyinEditorUrl = (value: string) => {
   try {
     const page = new URL(value);
     return page.origin === 'https://creator.douyin.com' &&
-      /^\/creator-micro\/content\/(?:upload|publish|edit)(?:\/|$)/.test(page.pathname);
+      /^\/creator-micro\/content\/(?:(?:upload|publish|edit)(?:\/|$)|post\/video\/?$)/.test(page.pathname);
   } catch {
     return false;
   }
 };
 
-// Upload and publish are two phases of the same new-video composer.
+// Upload, post/video, and publish are phases of the same new-video composer.
 // Do not conflate either with editing an existing work or reopening a draft.
 const isDouyinNewVideoStageUrl = (value: string) => {
   try {
     const page = new URL(value);
     if (page.origin !== 'https://creator.douyin.com' ||
-        !/^\/creator-micro\/content\/(?:upload|publish)(?:\/video)?\/?$/.test(page.pathname) ||
+        !/^\/creator-micro\/content\/(?:(?:upload|publish)(?:\/video)?|post\/video)\/?$/.test(page.pathname) ||
         /^#(?:!|\/)/.test(page.hash)) return false;
     const existingWorkKeys = new Set(['draftid', 'itemid', 'awemeid', 'videoid', 'articleid', 'workid', 'postid', 'contentid', 'editid']);
     return ![...page.searchParams].some(([key, value]) =>
@@ -83,6 +92,76 @@ const isDouyinNewVideoStageUrl = (value: string) => {
 
 const hasDouyinUploadActivity = (page: DouyinSnapshot) =>
   page.uploadState === 'uploading' || Boolean(page.hasSelectedVideo) || page.hasMediaPreview;
+
+interface DouyinAttemptReceipt {
+  source: string;
+  url: string;
+  epoch: number | undefined;
+  expires: number;
+  remoteRequired: boolean;
+}
+
+/** Evidence scoped to one already attached app operation; never resumed across fills. */
+export function createDouyinAttemptUploadEvidence(now = Date.now) {
+  let sawProgress = false;
+  let terminalUntil = 0;
+  let terminalUrl: string | null = null;
+  let bound: DouyinAttemptReceipt | null = null;
+  let selectedWasVisible = false;
+  let invalidated = false;
+  const started = now();
+  return {
+    observe(page: DouyinSnapshot, matchesDocument: boolean): boolean {
+      if (invalidated || now() - started > 190_000) return false;
+      if (!matchesDocument) {
+        // A suppressed WebView2 snapshot is not itself a navigation.
+        if ((page.state === 'loading' || page.state === 'unknown') &&
+            page.documentEpochMs === undefined && isDouyinNewVideoStageUrl(page.url)) return false;
+        invalidated = true;
+        return false;
+      }
+      const newlySelected = Boolean(page.hasSelectedVideo && !selectedWasVisible);
+      selectedWasVisible = Boolean(page.hasSelectedVideo);
+      if (page.pageVisible === false || page.accessLimited || page.manualVerificationRequired ||
+          page.state === 'login_required' || page.uploadState === 'failed' ||
+          ((terminalUntil || bound) && (page.uploadState === 'uploading' || newlySelected))) {
+        terminalUntil = 0;
+        terminalUrl = null;
+        sawProgress = false;
+        if (bound) invalidated = true;
+        bound = null;
+        return false;
+      }
+      if (bound) {
+        if (page.mediaSourceIdentity && page.mediaSourceIdentity !== bound.source ||
+            page.url !== bound.url || page.documentEpochMs !== bound.epoch || now() >= bound.expires) {
+          invalidated = true;
+          bound = null;
+          return false;
+        }
+        return page.mediaSourceIdentity === bound.source &&
+          (bound.remoteRequired ? page.hasRemotelyPlayablePreview === true : page.hasVideoSource === true);
+      }
+      if (page.uploadState === 'completed' && page.hasVideoSource && page.hasVideoScopedUploadCompletion &&
+          page.hasMediaPreview && page.mediaSourceIdentity) {
+        bound = { source: page.mediaSourceIdentity, url: page.url, epoch: page.documentEpochMs,
+          expires: now() + 35_000, remoteRequired: false };
+        return true;
+      }
+      if (page.uploadState === 'uploading' && page.hasScopedUploadProgress) sawProgress = true;
+      // An exact terminal toast is useful only following measured scoped progress in this attachment.
+      if (sawProgress && page.uploadState === 'completed' && page.documentEpochMs !== undefined) {
+        terminalUntil = now() + 10_000;
+        terminalUrl = page.url;
+      }
+      if (!terminalUntil || now() >= terminalUntil || terminalUrl !== page.url ||
+          page.documentEpochMs === undefined || !page.hasRemotelyPlayablePreview || !page.mediaSourceIdentity) return false;
+      bound = { source: page.mediaSourceIdentity, url: page.url, epoch: page.documentEpochMs,
+        expires: now() + 35_000, remoteRequired: true };
+      return true;
+    }
+  };
+}
 
 export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<DouyinSnapshot> {
   const url = wc.getURL() || '';
@@ -164,17 +243,55 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Dou
           publishBtn && !publishBtn.disabled && publishBtn.getAttribute('aria-disabled') !== 'true'
         );
 
-        const mediaPreview = [...document.querySelectorAll("[class^='long-card'] video, [class^='long-card'] img, video")]
-          .find(isVisible) || null;
-
-        let uploadState = 'idle';
-        if (rawText.includes('上传失败') || rawText.includes('上传错误')) {
-          uploadState = 'failed';
-        } else if (rawText.includes('上传中') || rawText.includes('正在上传') || rawText.includes('转码中')) {
-          uploadState = 'uploading';
-        } else if (['上传完成', '上传成功', '重新上传', '更换视频'].some((m) => rawText.includes(m))) {
-          uploadState = 'completed';
+        const mediaPreview = [...document.querySelectorAll('video')].find(isVisible) || null;
+        // Only the upload card's status/progress or a visible status message is authoritative.
+        // Help, text fields, and static controls elsewhere often mention uploading.
+        const eligibleStatus = el => isVisible(el) && el !== descEl && !descEl?.contains?.(el) &&
+          !el.closest?.('[contenteditable], textarea, input, button, [role="button"], nav, header, aside, [hidden], [aria-hidden="true"], [inert], [class*="cover-modal"], [class*="cover-upload"], [class*="cover-editor"]');
+        const statusElements = [...document.querySelectorAll(
+          '[role="status"], [role="alert"], .semi-toast-content, .semi-notification-notice, .status-msg, [class*="upload"] [class*="status"], [class*="long-card"] [class*="status"]'
+        )].filter(eligibleStatus);
+        const labelFor = el => (el.innerText || el.textContent || '').trim().replace(/[\\s.!！。…]+/g, '');
+        const labels = statusElements.map(labelFor);
+        const progressVisible = [...document.querySelectorAll(
+          'progress, [role="progressbar"], .semi-progress, [class*="upload"] [class*="progress"], [class*="long-card"] [class*="progress"]'
+        )].some(el => eligibleStatus(el) && (
+          el.hasAttribute?.('aria-valuenow') || el.tagName === 'PROGRESS' ||
+          /^\\d{1,3}%$/.test((el.innerText || el.textContent || '').trim())
+        ));
+        const failedSignal = labels.some(label => /^(?:视频)?上传(?:失败|错误)(?:请重试)?$/.test(label));
+        const activeSignal = progressVisible || labels.some(label =>
+          /^(?:视频)?(?:正在上传|上传中|转码中|正在转码|处理中|正在处理)(?:\\d{1,3}%)?$/.test(label));
+        const pageVisible = typeof document.visibilityState !== 'string' || document.visibilityState === 'visible';
+        const completionSignal = pageVisible && labels.some(label => /^(?:视频)?上传(?:完成|成功)$/.test(label));
+        const uploadState = failedSignal ? 'failed' : activeSignal ? 'uploading' : completionSignal ? 'completed' : 'idle';
+        const hasVideoScopedUploadCompletion = uploadState === 'completed' && statusElements.some(el => {
+          const label = labelFor(el);
+          if (/^视频上传(?:完成|成功)$/.test(label)) return true;
+          if (!/^上传(?:完成|成功)$/.test(label)) return false;
+          const scope = el.closest?.('[class*="video-upload"], [class*="upload-video"], [class*="long-card"]');
+          return Boolean(scope && mediaPreview && scope.contains?.(mediaPreview));
+        });
+        const videoSource = String(mediaPreview?.currentSrc || mediaPreview?.getAttribute('src') ||
+          mediaPreview?.querySelector?.('source[src]')?.getAttribute('src') || '');
+        const hasVideoSource = Boolean(videoSource);
+        let mediaSourceIdentity = null;
+        if (mediaPreview && hasVideoSource) {
+          const slot = Symbol.for('gaochuang.douyin.currentMediaSource');
+          if (mediaPreview[slot]?.source !== videoSource) {
+            mediaPreview[slot] = { source: videoSource, identity: Math.random().toString(36).slice(2) };
+          }
+          mediaSourceIdentity = mediaPreview[slot].identity;
         }
+
+        // HTTPS/playability only show the browser has a remote resource. They do not prove a
+        // platform terminal acknowledgment or that the current resource is the selected file.
+        let hasRemotelyPlayablePreview = false;
+        try {
+          const source = mediaPreview?.currentSrc && new URL(mediaPreview.currentSrc);
+          hasRemotelyPlayablePreview = Boolean(pageVisible && source?.protocol === 'https:' &&
+            mediaPreview.readyState >= 3 && Number.isFinite(mediaPreview.duration) && mediaPreview.duration > 0);
+        } catch {}
 
         const descText = descEl
           ? String(descEl.tagName === 'TEXTAREA' ? descEl.value || '' : descEl.innerText || descEl.textContent || '')
@@ -202,6 +319,12 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Dou
           draftButtonLabel: draftBtn ? (draftBtn.innerText || draftBtn.textContent || '').trim() : '',
           uploadState,
           hasMediaPreview: Boolean(mediaPreview),
+          hasRemotelyPlayablePreview,
+          hasVideoSource,
+          mediaSourceIdentity,
+          hasVideoScopedUploadCompletion,
+          hasScopedUploadProgress: progressVisible,
+          pageVisible,
           publishButtonEnabled,
           manualVerificationRequired,
           titleValue: titleEl ? String(titleEl.value || '') : '',
@@ -241,6 +364,69 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Dou
       warnings: []
     };
   }
+}
+
+// Short-lived in-process receipt for an immediate read-only recheck after the toast disappears.
+// A source token is generated in the live document and never persisted or exposed by this check.
+const recentDouyinVideoReceipts = new Map<string, { url: string; epoch: number; expiresAt: number }>();
+
+function rememberDouyinVideoReceipt(page: DouyinSnapshot) {
+  if (!page.mediaSourceIdentity || page.documentEpochMs === undefined || page.pageVisible === false ||
+      !page.hasMediaPreview || !page.hasVideoSource) return;
+  for (const [key, value] of recentDouyinVideoReceipts) {
+    if (value.expiresAt <= Date.now()) recentDouyinVideoReceipts.delete(key);
+  }
+  if (recentDouyinVideoReceipts.size >= 16) {
+    const oldest = recentDouyinVideoReceipts.keys().next().value;
+    if (oldest !== undefined) recentDouyinVideoReceipts.delete(oldest);
+  }
+  recentDouyinVideoReceipts.set(page.mediaSourceIdentity, {
+    url: page.url, epoch: page.documentEpochMs, expiresAt: Date.now() + 35_000
+  });
+}
+
+function hasRecentDouyinVideoReceipt(page: DouyinSnapshot): boolean {
+  const token = page.mediaSourceIdentity;
+  if (!token) return false;
+  const receipt = recentDouyinVideoReceipts.get(token);
+  if (!receipt) return false;
+  if (receipt.expiresAt <= Date.now() || receipt.url !== page.url || receipt.epoch !== page.documentEpochMs ||
+      page.pageVisible === false || page.state !== 'editor_ready' || page.manualVerificationRequired || page.accessLimited ||
+      page.hasSelectedVideo || page.uploadState === 'uploading' || page.uploadState === 'failed' ||
+      !page.hasMediaPreview || !page.hasVideoSource) {
+    recentDouyinVideoReceipts.delete(token);
+    return false;
+  }
+  return true;
+}
+
+/** Read the current official video editor only; never reselect, navigate, save, or publish. */
+export async function checkDouyinVideoUpload(wc: AdapterWebContentsLike): Promise<AdapterResult> {
+  const snap = await snapshotDouyinDom(wc);
+  const recentReceipt = hasRecentDouyinVideoReceipt(snap);
+  const result = (status: string, message: string, ok = false): AdapterResult => ({
+    ok, platform: 'douyin', status, message
+  });
+  if (snap.accessLimited) return result('access_limited', '抖音提示访问或操作频繁，请先按页面提示处理。未操作网页。');
+  if (snap.manualVerificationRequired) return result('manual_verification_required', '页面要求本人完成安全验证。未操作网页。');
+  if (snap.state === 'login_required') return result('login_required', '请先在右侧抖音卡片登录，再核对。');
+  if (!isDouyinNewVideoStageUrl(snap.url) || snap.state !== 'editor_ready' || snap.pageVisible === false) {
+    return result('editor_not_ready', '请保持抖音新视频编辑页可见并等待页面就绪，再核对。');
+  }
+  if (snap.uploadState === 'failed') return result('upload_failed', '页面提示视频上传失败。没有再次选择文件。');
+  if (snap.uploadState === 'uploading') return result('upload_in_progress', '当前视频仍在上传或处理中。可以稍后核对，无需重新选文件。');
+  if (snap.uploadState === 'completed' && snap.hasMediaPreview && snap.hasVideoSource && snap.hasVideoScopedUploadCompletion) {
+    return result('upload_complete', '当前页有视频预览和明确的上传完成提示。只读取了页面，没有保存或发布。', true);
+  }
+  if (recentReceipt) {
+    return result('upload_complete', '刚才已核实当前页同一视频的上传成功提示，视频来源仍一致。只读取了页面，没有保存或发布。', true);
+  }
+  if (snap.hasRemotelyPlayablePreview) {
+    return result('upload_remote_preview_unverified', '当前页已有可播放的远程预览，但未见明确的上传完成提示。请留在本页，不必重新选文件。');
+  }
+  return snap.hasMediaPreview
+    ? result('upload_preview_only', '当前页已有视频预览，但尚无明确的上传完成提示。请留在本页，不必重新选文件。')
+    : result('upload_unverified', '当前页未看到可核对的视频预览或上传完成提示。没有重新选文件。');
 }
 
 export async function inspectDouyinPage(wc: AdapterWebContentsLike): Promise<AdapterResult> {
@@ -523,6 +709,7 @@ export async function fillDouyinDraft(
     };
   }
 
+  const attemptUploadEvidence = createDouyinAttemptUploadEvidence();
   const startWaiting = Date.now();
   const shortDeadline = startWaiting + Math.max(1, Math.min(options?.uploadTimeoutMs ?? 10_000, 10_000));
   const progressDeadline = startWaiting + Math.max(1, options?.uploadTimeoutMs ?? 45_000);
@@ -530,6 +717,7 @@ export async function fillDouyinDraft(
   let sawPendingUpload = false;
   for (;;) {
     snap = await snapshotDouyinDom(wc);
+    attemptUploadEvidence.observe(snap, sameDocument(snap));
     if (snap.accessLimited) return douyinLimited(snap);
     if (snap.state === 'login_required' || snap.manualVerificationRequired) {
       return {
@@ -582,6 +770,7 @@ export async function fillDouyinDraft(
   filledFields.push('title');
 
   const beforeDescription = await snapshotDouyinDom(wc);
+  attemptUploadEvidence.observe(beforeDescription, sameDocument(beforeDescription));
   if (!sameDocument(beforeDescription) || beforeDescription.accessLimited ||
       beforeDescription.manualVerificationRequired || beforeDescription.state === 'login_required') return changed(beforeDescription);
 
@@ -607,12 +796,27 @@ export async function fillDouyinDraft(
   if ((draft.topics || []).length > 0) filledFields.push('tags');
 
   // 4. Verify upload readiness (READ-ONLY — never clicks publish!)
-  const readyRes = await waitForUploadReadiness(wc, 'douyin', snapshotDouyinDom, options);
+  let sawVisibleRemotePreview = Boolean(snap.hasRemotelyPlayablePreview && snap.pageVisible !== false);
+  const readyRes = await waitForUploadReadiness(wc, 'douyin', async editor => {
+    const page = await snapshotDouyinDom(editor);
+    if (sameDocument(page) && page.hasRemotelyPlayablePreview && page.pageVisible !== false) sawVisibleRemotePreview = true;
+    const same = sameDocument(page);
+    if (attemptUploadEvidence.observe(page, same)) return { ...page, uploadState: 'completed' };
+    return page.uploadState === 'completed' ? { ...page, uploadState: 'idle' } : page;
+  }, options);
   if (!sameDocument(readyRes.snapshot as DouyinSnapshot)) return changed(readyRes.snapshot as DouyinSnapshot);
   if (!readyRes.ok) {
     if (readyRes.status === 'upload_timeout' && readyRes.snapshot.uploadState === 'uploading') {
       return pendingResult(readyRes.snapshot as DouyinSnapshot);
     }
+    if (readyRes.status === 'upload_timeout' && readyRes.snapshot.uploadState === 'idle' && sawVisibleRemotePreview) return {
+      ok: false, platform: 'douyin', status: 'upload_remote_preview_unverified',
+      message: (readyRes.snapshot as DouyinSnapshot).pageVisible === false
+        ? '抖音此前显示可播放的远程预览，但核对时页面已不可见。未核实上传完成、未重新上传或发布；请恢复卡片后核对。'
+        : '抖音已有可播放的远程视频预览，文案已写入，但未核实平台上传完成，不会重新上传或发布。请留在当前页面核对。',
+      details: { filledFields: filledFields.filter(field => field !== 'video'), hasRemotelyPlayablePreview: true,
+        videoUploadVerified: false, publishTriggered: false }
+    };
     return {
       ok: false,
       platform: 'douyin',
@@ -637,13 +841,16 @@ export async function fillDouyinDraft(
   const finalSnap = await snapshotDouyinDom(wc);
   if (finalSnap.accessLimited) return douyinLimited(finalSnap);
   if (!sameDocument(finalSnap)) return changed(finalSnap);
-  if (finalSnap.state !== 'editor_ready' || finalSnap.uploadState !== 'completed' || !finalSnap.hasMediaPreview) {
+  const finalUploadReceipt = attemptUploadEvidence.observe(finalSnap, true);
+  if (finalSnap.state !== 'editor_ready' || finalSnap.pageVisible === false ||
+      !finalUploadReceipt || !finalSnap.hasMediaPreview) {
     return {
       ok: false, platform: 'douyin',
       status: finalSnap.manualVerificationRequired ? 'manual_verification_required' : finalSnap.state,
       message: '抖音编辑页状态已变化，请在卡片中核对。'
     };
   }
+  rememberDouyinVideoReceipt(finalSnap);
   return {
     ok: true,
     platform: 'douyin',
@@ -656,7 +863,7 @@ export async function fillDouyinDraft(
       filledFields,
       draftSupported: finalSnap.hasDraftButton,
       draftButtonLabel: finalSnap.draftButtonLabel,
-      uploadState: finalSnap.uploadState,
+      uploadState: 'completed',
       publishTriggered: false,
       ...(coverWarning ? { coverWarning } : {})
     }

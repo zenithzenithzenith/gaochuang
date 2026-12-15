@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { WebContents, WebFrameMain } from 'electron';
 import { BILIBILI_ARTICLE_URL, composeKuaishouCaption, type AdapterResult, type ImageAsset, type PlatformDraft } from '../../shared/types';
-import { attachFileToInput, pause } from './video-web-common';
+import { pause } from './video-web-common';
 
 type Platform = 'kuaishou' | 'bilibili';
 const LABELS: Record<Platform, string[]> = {
@@ -119,9 +119,17 @@ async function photoPage(wc: WebContents | WebFrameMain, platform: Platform, op:
       }
       return null;
     };
+
+    // A confirmed photo handoff can reveal the caption with a placeholder mentioning
+    // topics. Only accept the current creator's unique, scoped, writable description.
+    const scopedPhotoBodies = p.platform === 'kuaishou' && mode && photoHandoff?.inputEvent && photoHandoff.observedFiles > 0
+      ? [...document.querySelectorAll('[class*=_edit-desc-container_] > div[contenteditable=true][class*=_description_]')]
+        .filter(e => writable(e) && e !== title && !e.closest('aside,header,nav,[role=dialog],[aria-modal=true]'))
+      : [];
+
     const body = p.platform === 'bilibili'
       ? first(['.tiptap[contenteditable]','.ProseMirror[contenteditable]','textarea[placeholder*="正文"]','[contenteditable][data-placeholder*="正文"]'])
-      : mode ? first(['textarea[placeholder*="图文"]','textarea[placeholder*="描述"]','textarea[placeholder*="正文"]',
+      : mode ? (scopedPhotoBodies.length === 1 ? scopedPhotoBodies[0] : null) || first(['textarea[placeholder*="图文"]','textarea[placeholder*="描述"]','textarea[placeholder*="正文"]',
         '[contenteditable][data-placeholder*="描述"]','[contenteditable][aria-label*="描述"]','[data-gc-kuaishou-desc="true"]'],
         isCaption) || captionByLabel() || unique(document) : null;
     const logicalParagraphs = e => {
@@ -146,7 +154,7 @@ async function photoPage(wc: WebContents | WebFrameMain, platform: Platform, op:
     const contents = e => {
       if (!e) return '';
       if ('value' in e) return clean(e.value);
-      const logical = p.platform === 'bilibili' && e === body ? logicalParagraphs(e) : null;
+      const logical = e === body && (p.platform === 'bilibili' || scopedPhotoBodies.includes(e)) ? logicalParagraphs(e) : null;
       return clean(logical ?? e.innerText ?? e.textContent).replace(/\\u00a0/g,' ');
     };
     const getLimit = e => {
@@ -237,7 +245,11 @@ async function photoPage(wc: WebContents | WebFrameMain, platform: Platform, op:
           e.focus();
           const range = document.createRange(); range.selectNodeContents(e);
           const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
-          if (p.platform === 'bilibili' && e.matches('.tiptap, .ProseMirror') && v.includes('\\n')) {
+          if (p.platform === 'kuaishou' && scopedPhotoBodies.includes(e) && v.includes('\\n')) {
+            const esc = str => str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+            const html = v.split('\\n').map(line => '<p>' + (esc(line) || '<br>') + '</p>').join('');
+            document.execCommand('insertHTML',false,html);
+          } else if (p.platform === 'bilibili' && e.matches('.tiptap, .ProseMirror') && v.includes('\\n')) {
             const escape = str => str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
             const html = v.split('\\n').map(line => '<p>' + (escape(line) || '<br>') + '</p>').join('');
             const data = new DataTransfer();
@@ -338,6 +350,65 @@ function prepareKuaishouPhotos(paths: string[], accept: string) {
     if (copies.length) setTimeout(clean, 10 * 60 * 1000).unref();
     return { paths: prepared, normalized: copies.length > 0 };
   } catch (error) { clean(); throw error; }
+}
+
+
+/** The desktop creator only starts a photo upload after its own choose button runs. */
+async function attachKuaishouPhotoPicker(wc: WebContents, token: string, files: string[]): Promise<boolean> {
+  const url = wc.getURL();
+  const dbg = wc.debugger;
+  if (!officialHost('kuaishou', url) || new URL(url).pathname !== '/article/publish/video' ||
+      wc.isDestroyed() || !dbg || dbg.isAttached() || !files.length) return false;
+
+  let listener: ((event: unknown, method: string, params: { backendNodeId?: number }) => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let attached = false;
+  try {
+    dbg.attach('1.3');
+    attached = true;
+    await dbg.sendCommand('Page.enable');
+    await dbg.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
+    const opened = new Promise<number | undefined>((resolve) => {
+      listener = (_event, method, params) => {
+        if (method === 'Page.fileChooserOpened') resolve(params?.backendNodeId);
+      };
+      dbg.on('message', listener);
+      timer = setTimeout(() => resolve(undefined), 2400);
+    });
+    const clicked = await wc.executeJavaScript('(' + function photoPickerButton(expected: string) {
+      if (location.origin !== 'https://cp.kuaishou.com' || location.pathname !== '/article/publish/video' ||
+          document.visibilityState !== 'visible') return false;
+      const hit = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).filter(e =>
+        e.getClientRects().length > 0 && getComputedStyle(e).visibility === 'visible' &&
+        e.innerText.trim() === '上传图片' && !e.disabled);
+      const claimed = Array.from(document.querySelectorAll<HTMLInputElement>('input[type=file][data-gc-photo-file]'))
+        .filter(e => e.dataset.gcPhotoFile === expected && !e.disabled && !e.files?.length);
+      if (hit.length !== 1 || claimed.length !== 1) return false;
+      hit[0].click();
+      return true;
+    }.toString() + ')(' + JSON.stringify(token) + ')', true);
+    if (clicked !== true) return false;
+    const backendNodeId = await opened;
+    if (!backendNodeId || wc.isDestroyed() || wc.getURL() !== url) return false;
+    const { node } = await dbg.sendCommand('DOM.describeNode', { backendNodeId });
+    const attrs = Array.isArray(node?.attributes) ? node.attributes : [];
+    const values = new Map<string, string>();
+    for (let i = 0; i + 1 < attrs.length; i += 2) values.set(attrs[i], attrs[i + 1]);
+    if (node?.nodeName !== 'INPUT' || values.get('type') !== 'file' ||
+        values.get('data-gc-photo-file') !== token || !/image|png|jpe?g|webp/i.test(values.get('accept') ?? '') ||
+        wc.isDestroyed() || wc.getURL() !== url) return false;
+    await dbg.sendCommand('DOM.setFileInputFiles', { backendNodeId, files });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (listener) dbg.removeListener('message', listener);
+    if (attached && dbg.isAttached()) {
+      await dbg.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => null);
+      if (dbg.isAttached()) { try { dbg.detach(); } catch { /* already closed */ } }
+    }
+  }
 }
 
 export async function fillSocialArticleDraft(
@@ -477,8 +548,9 @@ export async function fillSocialArticleDraft(
     const claim = await photoPage(wc,platform,'claim-photo',draft,
       { token, accept:page.photoAccept || '', multiple:page.multiple === true }).catch(() => ({ ok:false }));
     if (!claim.ok) return fail('image_acceptance_unverified', '快手图文页面已变化或已经尝试上传。请在右侧确认预览或手动选图，稿窗不会重复上传。');
-    const upload = await attachFileToInput(wc,['input[data-gc-photo-file="' + token + '"]'],prepared.paths);
-    if (!upload.ok) return fail('image_required','图片未能填入快手图文页，请在右侧手动添加图片后再试。');
+    if (!await attachKuaishouPhotoPicker(wc, token, prepared.paths)) {
+      return fail('image_picker_unverified','未能确认快手图文页的原生选图控件，没有重复上传；请在右侧核对。');
+    }
     uploadedInThisRun = paths.length;
     const photoExpires = Date.now() + 20000;
     do {

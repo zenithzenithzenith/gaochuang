@@ -512,6 +512,7 @@ export interface GaoChuangApi {
 
   // Platform draft adapters (explicit per-platform delivery, NEVER publish)
   inspectPlatformPage: (platform: PlatformId) => Promise<AdapterResult>;
+  checkDouyinVideoUpload: () => Promise<AdapterResult>;
   checkWechatChannelsUpload: () => Promise<AdapterResult>;
   fillPlatformDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;
   savePlatformDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;

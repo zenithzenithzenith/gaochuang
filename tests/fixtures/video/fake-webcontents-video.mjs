@@ -301,11 +301,19 @@ export function createVideoCreatorPage(platform, opts = {}) {
       display: state.uploadState === 'completed' ? 'block' : 'none'
     });
     const videoPreview = createElement('video', {
+      attrs: platform === 'douyin' ? { src:'https://preview.example.test/video' } : {},
       display: state.uploadState === 'completed' ? 'block' : 'none',
       rect: { width: 320, height: 180 }
     });
+    if (platform === 'douyin') videoPreview[Symbol.for('gaochuang.douyin.currentMediaSource')] = { source:'https://preview.example.test/video', identity:'fake-video' };
     previewWrap.appendChild(videoPreview);
     body.appendChild(previewWrap);
+
+    // Douyin exposes upload state through a visible status widget, not arbitrary page text.
+    if (platform === 'douyin' && state.uploadState !== 'idle') {
+      const label = { uploading: '视频上传中…', completed: '视频上传完成', failed: '上传失败' }[state.uploadState];
+      body.appendChild(createElement('div', { attrs: { role: 'status' }, text: label }));
+    }
 
     // Editor fields
     if (platform === 'douyin') {

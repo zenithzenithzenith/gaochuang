@@ -159,9 +159,12 @@ test('native change proof distinguishes browser handoff from platform upload', a
   const fixture = createTempVideoFixtures();
   t.after(fixture.cleanup);
   const url = WECHAT_CHANNELS_UPLOAD_URL;
-  const cases = ['native_change_confirmed', 'file_list_only', 'no_file_evidence', 'already_selected'];
+  const cases = ['native_change_confirmed', 'file_list_only', 'no_file_evidence', 'already_selected', 'verified_storage', 'untrusted_storage'];
   for (const expected of cases) {
-    let caption = '', selects = 0, mark = false;
+    let caption = '', selects = 0, mark = false, token, receiptReads = 0;
+    let mediaIdentity = 'same-media', videoProcessingState = 'unknown';
+    const storage = expected.endsWith('_storage');
+    const trusted = expected === 'native_change_confirmed' || expected === 'verified_storage';
     const input = {
       isConnected: true, type: 'file', disabled: false, getAttribute: () => null, matches: () => false,
       files: expected === 'already_selected' ? [{name:'other.mp4',size:1}] : [],
@@ -170,6 +173,10 @@ test('native change proof distinguishes browser handoff from platform upload', a
     };
     const wc = {
       getURL: () => url, isDestroyed: () => false, loadURL: () => { throw new Error('must not reload'); },
+      channelsVideoTransport: storage ? {
+        async arm(bytes, md5, value){assert.equal(bytes,fixture.videoSizeBytes);assert.match(md5,/^[a-f0-9]{32}$/);token=value;return true;},
+        async verified(value){receiptReads++;assert.equal(value,token);return true;}
+      } : undefined,
       debugger: {
         isAttached: () => true, attach: () => {}, detach: () => {},
         async sendCommand(method, params) {
@@ -182,10 +189,10 @@ test('native change proof distinguishes browser handoff from platform upload', a
           if (method === 'DOM.setFileInputFiles') {
             selects++;
             assert.equal(params.objectId, 'exact-input');
-            if (expected === 'file_list_only' || expected === 'native_change_confirmed') {
+            if (expected === 'file_list_only' || trusted || storage) {
               input.files = [{ name: 'demo-release.mp4', size: fixture.videoSizeBytes }];
-              input.listener({ isTrusted: expected === 'native_change_confirmed', target: input });
-              if (expected === 'native_change_confirmed') input.files = [];
+              input.listener({ isTrusted: trusted, target: input });
+              if (trusted) input.files = [];
             }
           }
           return {};
@@ -195,7 +202,8 @@ test('native change proof distinguishes browser handoff from platform upload', a
         if (script === 'window.__gcWechatChannelsVideoSelectionAttempted = true; true') { mark = true; return true; }
         if (script.includes('const uploadSurfaceText')) return {
           url, state: 'editor_ready', hasVideoInput: true, hasDescriptionEditor: true,
-          hasShortTitleInput: false, uploadState: 'idle', hasMediaPreview: false,
+          hasShortTitleInput: false, uploadState: 'idle', hasMediaPreview: storage && selects === 1,
+          documentEpochMs:42, draftId:null, previewUsesLocalUrl:true, mediaSourceIdentity: mediaIdentity, videoProcessingState,
           videoSelectionAttempted: mark, hasSelectedVideoFile: false, descriptionText: caption, tags: []
         };
         if (script.includes('const textToWrite =')) {
@@ -211,7 +219,38 @@ test('native change proof distinguishes browser handoff from platform upload', a
     assert.equal(result.ok, false);
     assert.equal(result.details.descriptionVerified, true);
     assert.equal(result.details.videoUploadVerified, false);
-    if (expected === 'already_selected') {
+    if (storage) {
+      assert.equal(selects,1);
+      assert.equal(result.status,'upload_preview_only');
+      assert.equal(result.details.videoTransferVerified,trusted);
+      assert.equal(receiptReads,trusted?1:0);
+      if(trusted) {
+        assert.match(result.message,/文件校验值一致/);
+        const transferOnly = await checkWechatChannelsUpload(wc);
+        assert.equal(transferOnly.status,'upload_transfer_verified');
+        assert.equal(transferOnly.details.videoTransferVerified,true);
+        assert.equal(transferOnly.details.videoProcessingVerified,false);
+        videoProcessingState='processing';
+        assert.equal((await checkWechatChannelsUpload(wc)).status,'video_processing_in_progress');
+        videoProcessingState='failed';
+        assert.equal((await checkWechatChannelsUpload(wc)).status,'video_processing_failed');
+        videoProcessingState='completed';
+        const completed=await checkWechatChannelsUpload(wc);
+        assert.equal(completed.status,'video_processing_complete');
+        assert.equal(completed.details.videoProcessingVerified,true);
+        mediaIdentity='different-video-in-same-composer';
+        const replaced=await checkWechatChannelsUpload(wc);
+        assert.equal(replaced.status,'upload_preview_only');
+        assert.equal(replaced.details.videoTransferVerified,false);
+        assert.equal(replaced.details.videoProcessingVerified,false);
+        mediaIdentity='same-media';
+        assert.equal((await checkWechatChannelsUpload(wc)).details.videoTransferVerified,false);
+        assert.equal(selects,1);
+        assert.equal(receiptReads,1);
+      } else {
+        assert.equal((await checkWechatChannelsUpload(wc)).details.videoTransferVerified,false);
+      }
+    } else if (expected === 'already_selected') {
       assert.equal(selects, 0);
       assert.equal(result.status, 'upload_control_not_found');
     } else {
@@ -377,11 +416,105 @@ test('read-only upload check distinguishes preview, verified completion, transfe
     ['editor_ready','failed',true,'upload_failed'],
     ['login_required','completed',true,'login_required']
   ]){
-    snap={url,state,uploadState,hasMediaPreview,descriptionText:'private user content'};
+    snap={url,state,uploadState,hasMediaPreview,previewUsesLocalUrl:uploadState==='idle',descriptionText:'private user content'};
     const result=await checkWechatChannelsUpload(wc);
     assert.equal(result.status,expected);
     assert.equal(result.ok,expected==='upload_complete');
+    if(expected==='upload_preview_only') assert.match(result.message,/本地预览.*未确认/);
     assert.doesNotMatch(JSON.stringify(result),/private user content/);
   }
   assert.equal(reads,6);
+});
+
+test('video completion toast survives only for the identical live preview; replacement, resumed upload and preview alone are not proven', async t => {
+  const fixture = createTempVideoFixtures();
+  t.after(fixture.cleanup);
+  for (const scenario of ['same-source', 'changed-source', 'upload-resumed', 'preview-only', 'manual-old']) {
+    let attached = 0, after = 0, description = scenario === 'manual-old' ? '手工旧稿' : '';
+    const calls = [];
+    const url = WECHAT_CHANNELS_UPLOAD_URL;
+    const wc = {
+      getURL: () => url, isDestroyed: () => false,
+      loadURL: () => assert.fail('must retain editor'),
+      async executeJavaScript(script) {
+        if (script === 'window.__gcWechatChannelsVideoSelectionAttempted = true; true') return true;
+        if (script.includes('const uploadSurfaceText')) {
+          if (attached) after++;
+          const complete = after === 1 && scenario !== 'preview-only';
+          return {
+            url, state:'editor_ready', draftId:null, documentEpochMs:11, hasVideoInput:true,
+            hasDescriptionEditor:true, hasShortTitleInput:false, initToast:false,
+            descriptionText:description, shortTitleValue:'', tags:[],
+            uploadState:complete ? 'completed' : after >= 2 && scenario === 'upload-resumed' ? 'uploading' : 'idle',
+            hasMediaPreview:attached > 0,
+            mediaSourceIdentity:attached ? (after >= 2 && scenario === 'changed-source' ? 'other' : 'original') : null
+          };
+        }
+        if (script.includes('const textToWrite =')) {
+          calls.push('write');
+          const line = script.split('\n').find(line => line.includes('const textToWrite = ')).trim();
+          description = JSON.parse(line.slice('const textToWrite = '.length, -1));
+          return {ok:true,readback:description};
+        }
+        return { found:false };
+      }
+    };
+    const res = await fillWechatChannelsDraft(wc, { title:'短片验收', body:'完整正文。', topics:[] }, {videoPath:fixture.videoPath}, {
+      pollIntervalMs:1, uploadTimeoutMs:30, requiredStablePolls:2,
+      attachFiles:async () => { attached++; return {ok:true}; }
+    });
+    assert.equal(res.status, {
+      'same-source':'filled_awaiting_confirm', 'changed-source':'media_state_changed',
+      'upload-resumed':'media_state_changed', 'preview-only':'upload_preview_only', 'manual-old':'existing_page_draft'
+    }[scenario], scenario+' '+res.message);
+    assert.equal(res.ok, scenario === 'same-source');
+    if (scenario === 'manual-old') assert.equal(attached, 0);
+    else assert.equal(attached, 1);
+    if (['changed-source','upload-resumed','manual-old'].includes(scenario)) assert.deepEqual(calls, []);
+    if (scenario === 'preview-only') assert.equal(res.details.videoUploadVerified, false);
+  }
+});
+
+
+test('shadow upload status excludes hidden controls and cannot promote a local preview', async () => {
+  const url = WECHAT_CHANNELS_UPLOAD_URL;
+  const makeNode = (tagName, attrs = {}) => ({
+    tagName, isConnected: true, getAttribute: key => attrs[key] ?? null,
+    getBoundingClientRect: () => ({ width: 120, height: 60 }),
+    querySelector: () => null, closest: () => null
+  });
+  const desc = { ...makeNode('DIV', { contenteditable: 'true' }), className: 'input-editor', innerText: '描述' };
+  const media = { ...makeNode('VIDEO'), currentSrc: 'blob:https://channels.weixin.qq.com/fixture' };
+  const status = { ...makeNode('DIV'), innerText: '正在上传 57%' };
+  const host = { ...makeNode('WUJIE-APP'), innerText: '' };
+  host.shadowRoot = { host, querySelector: () => null, querySelectorAll(selector) {
+    if (selector === 'video') return [media];
+    if (selector.startsWith('div.input-editor')) return [desc];
+    if (selector.startsWith('.post-upload-wrap .status-msg,')) return [status];
+    return [];
+  }};
+  const document = { body: { innerText: '' }, querySelector: () => null,
+    querySelectorAll: selector => selector === '*' ? [host] : [] };
+  const wc = { getURL: () => url, isDestroyed: () => false,
+    executeJavaScript: script => vm.runInNewContext(script, { document, window: {}, location: { href: url },
+      getComputedStyle: node => ({ display: node.hidden ? 'none' : 'block', visibility: 'visible', opacity: 1 }) }) };
+  assert.equal((await snapshotWechatChannelsDom(wc)).uploadState, 'uploading');
+  status.innerText = '视频上传失败。';
+  assert.equal((await snapshotWechatChannelsDom(wc)).uploadState, 'failed');
+  status.hidden = true;
+  const preview = await snapshotWechatChannelsDom(wc);
+  assert.equal(preview.uploadState, 'idle');
+  assert.equal(preview.previewUsesLocalUrl, true);
+  status.hidden = false;
+  status.innerText = '重新上传';
+  assert.equal((await snapshotWechatChannelsDom(wc)).uploadState, 'idle');
+  status.innerText = '视频转码完成';
+  const processing = await snapshotWechatChannelsDom(wc);
+  assert.equal(processing.videoProcessingState, 'completed');
+  assert.equal(processing.uploadState, 'idle');
+  assert.equal((await checkWechatChannelsUpload(wc)).details.videoProcessingVerified, false);
+  status.innerText = '视频转码完成后可发表';
+  assert.equal((await snapshotWechatChannelsDom(wc)).videoProcessingState, 'unknown');
+  status.innerText = '视频处理失败';
+  assert.equal((await checkWechatChannelsUpload(wc)).status, 'video_processing_failed');
 });
