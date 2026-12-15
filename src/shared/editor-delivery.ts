@@ -1,6 +1,6 @@
 import type { WorkspacePlatformCard } from './creator-contract';
 
-export type DeliveryStep = 'local' | 'fill' | 'save' | 'verify' | 'open';
+export type DeliveryStep = 'local' | 'fill' | 'save' | 'verify' | 'open' | 'upload-check';
 export interface EditorDeliveryFeedback {
   step: DeliveryStep;
   tone: 'pending' | 'success' | 'warning';
@@ -9,7 +9,7 @@ export interface EditorDeliveryFeedback {
 }
 
 export const DELIVERY_STEP_LABEL: Record<DeliveryStep, string> = {
-  local: '本地版本', fill: '填入编辑页', save: '网页草稿', verify: '重开核对', open: '工作卡'
+  local: '本地版本', fill: '填入编辑页', save: '网页草稿', verify: '重开核对', open: '工作卡', 'upload-check': '视频上传核对'
 };
 
 export function getWebDraftNextAction(input: {

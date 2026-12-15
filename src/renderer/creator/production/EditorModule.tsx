@@ -901,6 +901,13 @@ const PlatformEditCard = ({
                   <span className="ct-inline-muted">写入后请在右侧图文编辑页核对和存稿，不走视频投稿。</span>
                 ) : isWebVideo ? (
                   <>
+                    {actions.onCheckVideoUpload && (
+                      <button className="ct-toolbar-btn" type="button" disabled={actions.disabled}
+                        title="只读取正在显示的投稿页，不刷新、不重新选文件，也不会保存或发布"
+                        onClick={actions.onCheckVideoUpload}>
+                        核对视频上传
+                      </button>
+                    )}
                     {actions.draftSupported && (
                       <button
                         className="ct-toolbar-btn"
@@ -1141,9 +1148,9 @@ const PlatformEditCard = ({
                 </button>
               ) : (
                 <>
-                  {platform.platform === 'xhs' && xhsImageIds.length === 0 && (
+                  {platform.platform === 'xhs' && !draft.videoAssetId && xhsImageIds.length === 0 && (
                     <>
-                      <span className="ct-fill-hint ct-fill-warning-text">请先配图，或使用右侧已上传的图片</span>
+                      <span className="ct-fill-hint">未选配图，纯文字将填入「写长文」；若走「图文」请先配图</span>
                       {onImportImages && <button type="button" className="ct-btn ct-btn-soft ct-btn-sm"
                         disabled={Boolean(busy.fill)} onClick={onImportImages}>选小红书配图</button>}
                     </>

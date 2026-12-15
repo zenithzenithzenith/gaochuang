@@ -133,8 +133,11 @@ try {
   await poll(async () => (await state()).reads > folded.reads,'Expanding did not resume checks');
   await delay(900);
   const login = await state();
-  await delay(900);
-  assert.equal((await state()).reads,login.reads,'Probes must stop after detecting login');
+  await delay(2600);
+  const during = await state();
+  assert.ok(during.reads > login.reads && during.reads - login.reads <= 3,
+    'Visible login pages should use low-frequency read-only probes');
+  assert.equal(during.docs, login.docs, 'Visible login probes must not reload the document');
   assert.equal(login.docs,1,'Status checks navigated away from login document');
   assert.equal(login.peak,1,'More than one status check was in flight');
   await u("gaoChuangApi.reloadCard('douyin')");

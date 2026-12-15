@@ -115,7 +115,8 @@ test('explicit video and image selections replace prior attachments and cover wh
     assert.equal(f.project.drafts[platform].videoAssetId, 'selected-video');
     assert.equal(f.project.drafts[platform].coverAssetId, null);
   }
-  assert.equal(f.project.drafts.csdn.videoAssetId, null);
+  assert.equal(f.project.drafts.csdn.videoAssetId, 'selected-video');
+  assert.equal(f.project.drafts.csdn.coverAssetId, null);
 });
 
 test('without an instruction or valid selection, a workspace run rejects rather than picking historic bindings', () => {

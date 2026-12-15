@@ -427,7 +427,7 @@ export function applyWorkflowMaterialSelection(
     item.kind === 'image' && item.imageAssetId && availableImages.has(item.imageAssetId) ? [item.imageAssetId] : []
   ))];
   const isVideo = isVideoPlatformId(platform);
-  const supportsVideo = isVideo || platform === 'xhs' || platform === 'zhihu' || platform === 'juejin';
+  const supportsVideo = isVideo || platform === 'xhs' || platform === 'csdn' || platform === 'zhihu' || platform === 'juejin';
   const videoAssetId = supportsVideo ? materials.find(item => item.kind === 'video')?.id ?? null : null;
   return {
     ...draft,

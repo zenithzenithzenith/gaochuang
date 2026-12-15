@@ -73,6 +73,10 @@ function makeElement(tag, spec = {}) {
     tagName: tag.toUpperCase(),
     attrs,
     children: [],
+    get childNodes() {
+      // Fixture text is a DOM text node, distinct from Element children.
+      return this.text ? [{ nodeType: 3, nodeValue: this.text }, ...this.children] : [...this.children];
+    },
     parent: null,
     clicked: 0,
     rect: spec.rect || { width: 120, height: 32 },
@@ -251,6 +255,7 @@ export function createCsdnPage(options = {}) {
       location: { href: state.url },
       document: documentRef,
       window: { getSelection: () => null },
+      Node: { TEXT_NODE: 3 },
       HTMLInputElement: { prototype: {} },
       Event: class Event {},
       KeyboardEvent: class KeyboardEvent {},

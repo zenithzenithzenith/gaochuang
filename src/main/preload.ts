@@ -137,6 +137,7 @@ const api: GaoChuangApi = {
   notifyPlatformSelected: (platform: PlatformId) => ipcRenderer.send('cards:platform-selected', platform),
 
   inspectPlatformPage: (platform: PlatformId) => ipcRenderer.invoke('adapter:inspect', { platform }),
+  checkWechatChannelsUpload: () => ipcRenderer.invoke('wechat-channels:check-upload'),
   fillPlatformDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) =>
     ipcRenderer.invoke('adapter:fill', { platform, draft, images }),
   savePlatformDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) =>

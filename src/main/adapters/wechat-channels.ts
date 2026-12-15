@@ -52,6 +52,9 @@ export interface WechatChannelsDomSnapshot extends WebVideoDomSnapshot {
   videoFileName: string | null;
   coverFileName: string | null;
   samePageSaveToken: string | null;
+  videoSelectionAttempted: boolean;
+  hasSelectedVideoFile: boolean;
+  documentEpochMs?: number;
 }
 
 export interface WechatChannelsDraftReceipt {
@@ -67,7 +70,8 @@ export interface WechatChannelsDraftReceipt {
 }
 
 const WECHAT_CHANNELS_VIDEO_INPUT_SELECTORS = [
-  'input[type="file"][accept*="video"]'
+  'input[type="file"][accept*="video"]',
+  'input[type="file"][accept*=".mp4"]'
 ] as const;
 
 const WECHAT_CHANNELS_COVER_INPUT_SELECTORS = [
@@ -113,6 +117,87 @@ const COLLECT_ROOTS_HELPER = `
   };
   const compact = (v) => String(v || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
 `;
+
+// Shared picker for the readiness snapshot and native CDP operation. The real
+// file input may be hidden, but a stale/dialog/secondary file input is not safe.
+const VIDEO_INPUT_HELPER = `
+  const resolveVideoInput = () => {
+    // Wujie/document shims may answer a simple tag query while returning an
+    // incomplete list for a compound selector. Keep DOM identity across roots.
+    const found = new Set();
+    for (const root of collectRoots()) {
+      for (const selector of ['input[type="file"]', 'input', '.post-upload-wrap .ant-upload input']) {
+        try {
+          for (const el of root.querySelectorAll(selector)) found.add(el);
+        } catch {}
+      }
+    }
+    const candidates = [...found].filter(el => {
+      try {
+        if (el.tagName !== 'INPUT' || !el.isConnected || el.disabled || el.matches?.(':disabled') ||
+            el.getAttribute('aria-disabled') === 'true') return false;
+        const type = el.type || el.getAttribute('type');
+        if (type && String(type).toLowerCase() !== 'file') return false;
+        const accept = String(el.accept || el.getAttribute('accept') || '');
+        if (!/video|\\.(?:mp4|mov|m4v|webm)(?:\\b|$)/i.test(accept)) return false;
+        return !el.closest?.('[aria-hidden="true"], [inert], [role="dialog"], .weui-desktop-dialog__wrp');
+      } catch {
+        return false;
+      }
+    });
+    const antVideoControl = el => {
+      const container = el.closest?.('.ant-upload-drag, .ant-upload-btn');
+      return Boolean(container && container.closest?.('.post-upload-wrap') && isVisible(container));
+    };
+    const primary = candidates.filter(antVideoControl);
+    if (primary.length > 0) return primary.length === 1 ? primary[0] : null;
+    if (candidates.length === 1) return candidates[0];
+    const scoped = candidates.filter(el =>
+      isVisible(el) ||
+      (el.closest?.('[class*="video-upload"], [class*="upload-video"], [class*="video-uploader"]') &&
+        isVisible(el.closest?.('[class*="video-upload"], [class*="upload-video"], [class*="video-uploader"]')))
+    );
+    return scoped.length === 1 ? scoped[0] : null;
+  };
+`;
+
+async function rememberAttempt(wc: AdapterWebContentsLike): Promise<boolean> {
+  return (await wc.executeJavaScript(
+    'window.__gcWechatChannelsVideoSelectionAttempted = true; true', false
+  ).catch(() => false)) === true;
+}
+
+type VideoFileHandoff = 'native_change_confirmed' | 'file_list_only' | 'no_file_evidence' | 'unobserved';
+type VideoFileAttachment = { ok: boolean; matchedSelector?: string; error?: string; uncertain?: boolean; handoff?: VideoFileHandoff };
+
+const ARM_FILE_HANDOFF = `
+function (expectedName, expectedBytes) {
+  // This is the same DOM object that the native file picker will receive.
+  if (!this.isConnected || this.type !== 'file' || this.disabled || this.matches?.(':disabled') ||
+      this.getAttribute('aria-disabled') === 'true' || this.files?.length) return { armed: false };
+  const slot = Symbol.for('gaochuang.wechatChannels.fileHandoff');
+  const input = this;
+  const matching = () => {
+    const files = input.files;
+    return Boolean(files?.length === 1 && files[0].name === expectedName && files[0].size === expectedBytes);
+  };
+  const result = { trustedChange: false };
+  const observe = event => {
+    if (event.isTrusted && event.target === input && matching()) result.trustedChange = true;
+  };
+  input.addEventListener('change', observe, true);
+  input[slot] = () => {
+    input.removeEventListener('change', observe, true);
+    delete input[slot];
+    return { trustedChange: result.trustedChange, fileMatches: matching() };
+  };
+  return { armed: true };
+}`;
+
+const READ_FILE_HANDOFF = `
+function () {
+  return this[Symbol.for('gaochuang.wechatChannels.fileHandoff')]?.() ?? null;
+}`;
 
 function wechatChannelsManualSteps(reason?: string): string[] {
   return [
@@ -236,17 +321,21 @@ async function attachWechatChannelsFile(
   kind: 'video' | 'cover',
   filePath: string,
   options?: WebVideoFillOptions
-): Promise<{ ok: boolean; matchedSelector?: string; error?: string }> {
+): Promise<VideoFileAttachment> {
   const fallbackSelectors =
     kind === 'video' ? WECHAT_CHANNELS_VIDEO_INPUT_SELECTORS : WECHAT_CHANNELS_COVER_INPUT_SELECTORS;
 
   if (options?.attachFiles) {
-    return attachFileToInput(wc, fallbackSelectors, [filePath], options, kind === 'cover');
+    if (kind === 'video' && !await rememberAttempt(wc)) return { ok: false, error: '视频号页面已变化。' };
+    return attachFileToInput(wc, kind === 'video' ? fallbackSelectors.slice(0, 1) : fallbackSelectors, [filePath], options, kind === 'cover');
   }
 
   const dbg = wc.debugger;
   if (dbg && !wc.isDestroyed()) {
     const attachedByUs = !dbg.isAttached();
+    let injectionRequested = false;
+    let armedVideoObject: string | undefined;
+    const url = wc.getURL();
     try {
       if (attachedByUs) {
         dbg.attach('1.3');
@@ -255,9 +344,8 @@ async function attachWechatChannelsFile(
         kind === 'video'
           ? `(() => {
               ${COLLECT_ROOTS_HELPER}
-              const roots = collectRoots();
-              const inputs = roots.flatMap((r) => [...r.querySelectorAll('input[type="file"]')]);
-              return inputs.find((el) => /video/i.test(el.accept || '') && !el.disabled && el.getAttribute('aria-disabled') !== 'true') || null;
+              ${VIDEO_INPUT_HELPER}
+              return resolveVideoInput();
             })()`
           : `(() => {
               ${COLLECT_ROOTS_HELPER}
@@ -288,12 +376,43 @@ async function attachWechatChannelsFile(
       const objectId = evaluated?.result?.objectId;
       if (objectId) {
         await dbg.sendCommand('DOM.enable').catch(() => null);
+        if (wc.getURL() !== url) return { ok: false, error: '选择文件前视频号页面已变化。' };
+        if (kind === 'video') {
+          const fileInfo = fs.statSync(filePath);
+          const armed = await dbg.sendCommand('Runtime.callFunctionOn', {
+            objectId, functionDeclaration: ARM_FILE_HANDOFF, returnByValue: true,
+            arguments: [{ value: path.basename(filePath) }, { value: fileInfo.size }]
+          }) as { result?: { value?: { armed?: boolean } } };
+          if (armed?.result?.value?.armed !== true) {
+            return { ok: false, error: '无法确认上传控件仍可用，或网页已有选中的文件。' };
+          }
+          armedVideoObject = objectId;
+          if (wc.getURL() !== url || !await rememberAttempt(wc)) {
+            return { ok: false, error: '选择文件前视频号页面已变化。' };
+          }
+        }
+        injectionRequested = true;
         await dbg.sendCommand('DOM.setFileInputFiles', { objectId, files: [filePath] });
-        return { ok: true, matchedSelector: `shadow-cdp:${kind}` };
+        if (!armedVideoObject) return { ok: true, matchedSelector: `shadow-cdp:${kind}` };
+        const observation = await dbg.sendCommand('Runtime.callFunctionOn', {
+          objectId: armedVideoObject, functionDeclaration: READ_FILE_HANDOFF, returnByValue: true
+        }) as { result?: { value?: { trustedChange?: boolean; fileMatches?: boolean } } };
+        armedVideoObject = undefined;
+        const evidence = observation?.result?.value;
+        const handoff = evidence?.trustedChange ? 'native_change_confirmed'
+          : evidence?.fileMatches ? 'file_list_only' : 'no_file_evidence';
+        return { ok: true, matchedSelector: `shadow-cdp:${kind}`, handoff };
       }
     } catch {
-      // Fall through to standard DOM.querySelectorAll attachFileToInput
+      if (injectionRequested) return {
+        ok: false, uncertain: true, handoff: kind === 'video' ? 'unobserved' : undefined,
+        error: '已请求选择文件但页面未确认。为避免重复选择，未尝试第二个控件。'
+      };
     } finally {
+      if (armedVideoObject) await dbg.sendCommand('Runtime.callFunctionOn', {
+        objectId: armedVideoObject, functionDeclaration: READ_FILE_HANDOFF, returnByValue: true
+      }).catch(() => null);
+      await dbg.sendCommand('Runtime.releaseObjectGroup', { objectGroup: `gaochuang-wechat-channels-${kind}` }).catch(() => null);
       if (attachedByUs) {
         try {
           if (!wc.isDestroyed() && dbg.isAttached()) dbg.detach();
@@ -304,7 +423,9 @@ async function attachWechatChannelsFile(
     }
   }
 
-  return attachFileToInput(wc, fallbackSelectors, [filePath], options, kind === 'cover');
+  return kind === 'video'
+    ? { ok: false, error: '未找到唯一可确认的视频上传控件。' }
+    : attachFileToInput(wc, fallbackSelectors, [filePath], options, true);
 }
 
 /**
@@ -446,7 +567,9 @@ export async function snapshotWechatChannelsDom(
     draftEditUrl: extractUniqueOfficialEditUrl(url),
     videoFileName: null,
     coverFileName: null,
-    samePageSaveToken: null
+    samePageSaveToken: null,
+    videoSelectionAttempted: false,
+    hasSelectedVideoFile: false
   };
   if (wc.isDestroyed()) return empty;
 
@@ -492,10 +615,8 @@ export async function snapshotWechatChannelsDom(
         const initToast = /页面初始化中/.test(text);
 
         const usable = el => !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true';
-        const videoInputs = roots
-          .flatMap((r) => [...r.querySelectorAll('input[type="file"]')])
-          .filter((el) => /video/i.test(el.accept || '') && usable(el));
-        const videoInput = videoInputs[0] || null;
+        ${VIDEO_INPUT_HELPER}
+        const videoInput = resolveVideoInput();
 
         const descEditors = roots
           .flatMap((r) => [...r.querySelectorAll('div.input-editor, [contenteditable="true"], [contenteditable=""], textarea')])
@@ -561,19 +682,35 @@ export async function snapshotWechatChannelsDom(
         );
 
         const mediaPreview = roots
-          .flatMap((r) => [...r.querySelectorAll('video, .vertical-cover-wrap img.vertical-img-size, .horizon-cover-wrap img.horizon-img-size')])
-          .find(isVisible) || null;
+          .flatMap((r) => [...r.querySelectorAll('video')])
+          .find(el => isVisible(el) && Boolean(el.currentSrc || el.src || el.getAttribute('src') ||
+            el.querySelector?.('source[src]'))) || null;
+        const editorText = compact(descEl && (descEl.value || descEl.innerText || descEl.textContent));
+        const uploadSurfaceText = editorText ? text.split(editorText).join(' ') : text;
+        // A replace/retry control or a local preview does not acknowledge a server upload.
+        const completionSelectors = [
+          '.ant-message-notice-content', '.ant-notification-notice', '.weui-desktop-toast',
+          '[role="status"]', '[role="alert"]', '.post-upload-wrap .status-msg'
+        ];
+        const completedSignal = roots.some(root => completionSelectors.some(selector =>
+          [...root.querySelectorAll(selector)].some(node => {
+            if (!isVisible(node) || node === descEl || descEl?.contains?.(node) ||
+                node.closest?.('[contenteditable], textarea, [role="textbox"], [hidden], [aria-hidden="true"], [inert], .cover-wrap, .vertical-cover-wrap, .horizon-cover-wrap')) return false;
+            const label = compact(node.innerText || node.textContent || '').replace(/\\s+/g, '');
+            return /^(?:视频)?上传(?:完成|成功)[。！!]?$/.test(label);
+          })
+        ));
 
         const errorBanner = roots.some((r) => [...r.querySelectorAll('div.status-msg.error')].some(isVisible));
-        const uploadingSignal = /上传中|正在上传|正在处理文件|处理中|生成中|剩余时间|上传进度|取消上传|(?:^|\\s)\\d{1,3}%(?:\\s|$)/.test(text);
-        const failedSignal = errorBanner || /上传失败|网络错误|文件格式不支持/.test(text);
+        const uploadingSignal = /上传中|正在上传|正在处理文件|处理中|生成中|剩余时间|上传进度|取消上传|(?:^|\\s)\\d{1,3}%(?:\\s|$)/.test(uploadSurfaceText);
+        const failedSignal = errorBanner || /上传失败|网络错误|文件格式不支持/.test(uploadSurfaceText);
 
         let uploadState = 'idle';
         if (failedSignal) {
           uploadState = 'failed';
         } else if (uploadingSignal) {
           uploadState = 'uploading';
-        } else if ((hasCoverCards || mediaPreview || /重新上传|更换视频|上传完成|上传成功/.test(text)) && !initToast) {
+        } else if (completedSignal && mediaPreview && !initToast) {
           uploadState = 'completed';
         }
 
@@ -615,6 +752,7 @@ export async function snapshotWechatChannelsDom(
         return {
           url: href,
           state,
+          documentEpochMs: typeof performance === 'object' ? performance.timeOrigin : undefined,
           hasVideoInput: Boolean(videoInput),
           hasUploadButton: Boolean(videoInput),
           hasTitleInput: Boolean(shortInput),
@@ -623,7 +761,9 @@ export async function snapshotWechatChannelsDom(
           hasDraftButton: Boolean(draftBtn),
           draftButtonLabel: draftBtn ? compact(draftBtn.innerText || draftBtn.textContent || '') : '',
           uploadState,
-          hasMediaPreview: Boolean(mediaPreview || hasCoverCards),
+          hasMediaPreview: Boolean(mediaPreview || (completedSignal && hasCoverCards)),
+          videoSelectionAttempted: window.__gcWechatChannelsVideoSelectionAttempted === true,
+          hasSelectedVideoFile: Boolean(videoInput?.files?.length),
           publishButtonEnabled,
           manualVerificationRequired,
           titleValue: shortTitleValue,
@@ -667,6 +807,25 @@ export async function snapshotWechatChannelsDom(
   } catch {
     return { ...empty, state: 'loading' };
   }
+}
+
+/** Read the current composer only. Never activate, navigate, select a file, or change a draft. */
+export async function checkWechatChannelsUpload(wc: AdapterWebContentsLike): Promise<AdapterResult> {
+  const snap = await snapshotWechatChannelsDom(wc);
+  const result = (status: string, message: string, ok = false): AdapterResult => ({
+    ok, platform: 'wechat-channels', status, message
+  });
+  if (snap.manualVerificationRequired) return result('manual_verification_required', '页面要求本人完成安全验证。没有执行网页操作。');
+  if (snap.state === 'login_required') return result('login_required', '请先在右侧视频号卡片登录，再核对。');
+  if (snap.state !== 'editor_ready' || snap.initToast) return result('editor_not_ready', '请停留在视频号投稿页，等页面就绪后再核对。');
+  if (snap.uploadState === 'failed') return result('upload_failed', '页面提示视频上传失败。稿窗没有再次选文件。');
+  if (snap.uploadState === 'uploading') return result('upload_in_progress', '当前视频仍在上传或处理中。可稍后再次核对，不用重新选文件。');
+  if (snap.uploadState === 'completed' && snap.hasMediaPreview) {
+    return result('upload_complete', '当前页有视频预览和明确的上传完成提示。只读取了页面，没有保存或发布。', true);
+  }
+  return snap.hasMediaPreview
+    ? result('upload_preview_only', '当前页已有视频预览，但尚无明确的上传完成提示。请留在本页，不必重新选文件。')
+    : result('upload_unverified', '当前页未看到可核对的视频预览或上传完成提示。没有重新选文件。');
 }
 
 export async function inspectWechatChannelsPage(
@@ -831,14 +990,20 @@ async function dismissWechatChannelsNonBlockingDialogs(wc: AdapterWebContentsLik
 
 async function waitForWechatChannelsUploadReadiness(
   wc: AdapterWebContentsLike,
-  options?: WebVideoFillOptions
+  options?: WebVideoFillOptions,
+  selectedThisRun = false
 ): Promise<{ ok: boolean; status?: string; snapshot: WechatChannelsDomSnapshot; error?: string }> {
   const timeoutMs = options?.uploadTimeoutMs ?? 180_000;
   const pollIntervalMs = options?.pollIntervalMs ?? 1500;
   const requiredStable = options?.requiredStablePolls ?? 2;
   const deadline = Date.now() + timeoutMs;
+  const noUploadEvidenceDeadline = Date.now() + Math.min(timeoutMs, 8_000);
+  let observedTransfer = false;
   let stable = 0;
+  let previewOnlyPolls = 0;
+  let previewOnlySince = 0;
   let snap = await snapshotWechatChannelsDom(wc);
+  observedTransfer = snap.uploadState === 'uploading' || snap.uploadState === 'completed';
 
   while (Date.now() <= deadline) {
     await activateWechatChannelsLifecycle(wc);
@@ -867,11 +1032,19 @@ async function waitForWechatChannelsUploadReadiness(
         error: '微信视频号页面提示视频上传失败，未触发任何发布动作，本地稿件已保留。'
       };
     }
-    const readyNow =
-      !snap.initToast &&
-      snap.uploadState === 'completed' &&
-      snap.hasMediaPreview &&
-      snap.publishButtonEnabled;
+    observedTransfer ||= snap.uploadState === 'uploading' || snap.uploadState === 'completed';
+    const previewOnly = !snap.initToast && snap.state === 'editor_ready' && snap.uploadState === 'idle' && snap.hasMediaPreview;
+    previewOnlyPolls = previewOnly ? previewOnlyPolls + 1 : 0;
+    previewOnlySince = previewOnly ? (previewOnlySince || Date.now()) : 0;
+    // Fresh official uploads really pass through idle + preview before the
+    // completion label appears. Do not cut off its acknowledgment after two polls.
+    const previewGraceMs = selectedThisRun ? Math.min(timeoutMs, 12_000) : 0;
+    if (previewOnlyPolls >= Math.max(2, requiredStable) && Date.now() - previewOnlySince >= previewGraceMs) {
+      return { ok: false, status: 'upload_preview_only', snapshot: snap,
+        error: '当前页已显示视频预览，但没有可核对的上传完成提示。稿窗保留现有视频，未再次选择文件或应用封面。' };
+    }
+    if (!observedTransfer && !previewOnly && snap.uploadState === 'idle' && Date.now() >= noUploadEvidenceDeadline) break;
+    const readyNow = !snap.initToast && snap.uploadState === 'completed' && snap.hasMediaPreview;
     stable = readyNow ? stable + 1 : 0;
     if (stable >= requiredStable) {
       return { ok: true, snapshot: snap };
@@ -879,6 +1052,16 @@ async function waitForWechatChannelsUploadReadiness(
     await pause(pollIntervalMs);
   }
 
+  if (snap.state === 'editor_ready' && snap.uploadState === 'idle' && snap.hasMediaPreview) {
+    return { ok: false, status: 'upload_preview_only', snapshot: snap,
+      error: '当前页显示视频预览，但没有可核对的上传完成提示；稿窗没有再次选择文件。' };
+  }
+  if (!observedTransfer && snap.uploadState === 'idle') {
+    return {
+      ok: false, status: 'upload_not_started', snapshot: snap,
+      error: '视频号未显示上传进度或视频预览，无法确认上传已开始。请在当前页面确认文件选择或手动选择视频。'
+    };
+  }
   if (snap.uploadState === 'uploading') {
     return {
       ok: false,
@@ -891,7 +1074,7 @@ async function waitForWechatChannelsUploadReadiness(
     ok: false,
     status: 'upload_timeout',
     snapshot: snap,
-    error: '等待微信视频号上传完成超时（需无上传进度提示且封面/视频预览与发表按钮就绪），未触发发布。'
+    error: '等待微信视频号上传完成超时（需无上传进度提示且有可核对的视频预览），未触发发布。'
   };
 }
 
@@ -1110,61 +1293,40 @@ export async function fillWechatChannelsDraft(
   }
 
   const filledFields: string[] = [];
+  const origin = snap;
+  const sameEditor = (page: WechatChannelsDomSnapshot) =>
+    page.url.split('#')[0] === origin.url.split('#')[0] &&
+    page.draftId === origin.draftId &&
+    (origin.documentEpochMs === undefined || page.documentEpochMs === origin.documentEpochMs);
+  const pageChanged = (): AdapterResult => ({
+    ok: false, platform: 'wechat-channels', status: 'editor_changed',
+    message: '等待上传时视频号编辑页已切换或重新加载，未填入文案，也未重新选择文件。'
+  });
 
-  // 1. 注入本地视频（不重复注入已在上传/已上传的视频）
-  if (snap.uploadState === 'idle') {
+  // Do not reselect the same page's pending or ambiguous media.
+  let attachmentError: string | undefined;
+  let fileHandoff: VideoFileHandoff = 'unobserved';
+  let selectionRequested = Boolean(snap.videoSelectionAttempted || snap.hasSelectedVideoFile);
+  let selectedThisRun = false;
+  if (snap.uploadState === 'idle' && !snap.hasMediaPreview && !selectionRequested) {
     if (!snap.hasVideoInput) {
-      return {
-        ok: false,
-        platform: 'wechat-channels',
-        status: 'upload_control_not_found',
-        message: '未识别到微信视频号视频文件上传框，本地稿件已保留。',
-        manualSteps: wechatChannelsManualSteps('上传控件缺失')
-      };
+      attachmentError = '未找到唯一可确认的视频上传控件。';
+    } else {
+      const attached = await attachWechatChannelsFile(wc, 'video', media.videoPath, options);
+      selectionRequested = attached.ok || attached.uncertain === true;
+      selectedThisRun = attached.ok;
+      fileHandoff = attached.handoff || 'unobserved';
+      if (!attached.ok) attachmentError = attached.error || '视频号未确认文件选择。';
     }
-    const vidAttached = await attachWechatChannelsFile(wc, 'video', media.videoPath, options);
-    if (!vidAttached.ok) {
-      return {
-        ok: false,
-        platform: 'wechat-channels',
-        status: 'upload_control_not_found',
-        message: `${vidAttached.error || '视频号视频文件注入失败'}，本地稿件已保留。`,
-        manualSteps: wechatChannelsManualSteps('视频注入失败')
-      };
-    }
-    filledFields.push('video');
   }
 
-  // 等待编辑控件出现；若注入后一直无上传反馈，派发一次 change 兜底事件（绝不重复注入文件）
+  // Do not dispatch a synthetic change event (the file picker performs its own
+  // selection events), and never retry another input after an ambiguous result.
   const editorWaitStep = Math.min(options?.pollIntervalMs ?? 400, 400);
-  let fallbackChangeDispatched = false;
   for (let i = 0; i < 25; i += 1) {
-    await activateWechatChannelsLifecycle(wc);
     snap = await snapshotWechatChannelsDom(wc);
-    if (
-      snap.hasDescriptionEditor ||
-      snap.state === 'login_required' ||
-      snap.manualVerificationRequired ||
-      snap.uploadState === 'failed'
-    ) {
-      break;
-    }
-    if (i === 3 && !fallbackChangeDispatched && snap.uploadState === 'idle') {
-      fallbackChangeDispatched = true;
-      await wc
-        .executeJavaScript(
-          `(() => {
-            ${COLLECT_ROOTS_HELPER}
-            const input = collectRoots()
-              .flatMap((r) => [...r.querySelectorAll('input[type="file"]')])
-              .find((el) => /video/i.test(el.accept || ''));
-            if (input) input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-            return true;
-          })()`,
-          true
-        )
-        .catch(() => null);
-    }
+    if (snap.hasDescriptionEditor || attachmentError || snap.state === 'login_required' ||
+      snap.manualVerificationRequired || snap.uploadState === 'failed') break;
     await pause(editorWaitStep);
   }
 
@@ -1191,13 +1353,43 @@ export async function fillWechatChannelsDraft(
     return {
       ok: false,
       platform: 'wechat-channels',
-      status: 'editor_not_found',
-      message: '选择视频后未出现视频号描述编辑框，本地稿件已保留。',
+      status: attachmentError ? 'upload_control_not_found' : 'editor_not_found',
+      message: attachmentError
+        ? attachmentError + ' 页面也未显示可填写的描述框，本地稿件已保留。'
+        : '当前页面还未出现视频号描述编辑框，且未核实视频上传。本地稿件已保留。',
       manualSteps: wechatChannelsManualSteps('编辑框未出现')
     };
   }
 
+  // Wait before changing the caption: the real editor can remount during upload.
+  // A settled non-success may still permit caption-only delivery on the same page.
+  const readiness = attachmentError && !selectionRequested && snap.uploadState === 'idle' && !snap.hasMediaPreview
+    ? { ok: false, status: 'upload_control_not_found', snapshot: snap, error: attachmentError }
+    : await waitForWechatChannelsUploadReadiness(wc, options, selectedThisRun);
+  snap = await snapshotWechatChannelsDom(wc);
+  if (snap.state === 'login_required' || snap.manualVerificationRequired) {
+    return {
+      ok:false, platform:'wechat-channels',
+      status:snap.state === 'login_required' ? 'login_required' : 'manual_verification_required',
+      message:'等待上传期间页面要求登录或验证，未写入文案，也未重新选择文件。'
+    };
+  }
+  if (!sameEditor(readiness.snapshot) || !sameEditor(snap) || snap.state !== 'editor_ready' || !snap.hasDescriptionEditor) {
+    return pageChanged();
+  }
+  if (snap.uploadState === 'uploading') return {
+    ok:false, platform:'wechat-channels', status:'upload_in_progress',
+    message:'视频号仍在上传当前视频。已保留文件和本地文案，没有重复选择或提前写入。'
+  };
+  if (snap.descriptionText !== origin.descriptionText || snap.shortTitleValue !== origin.shortTitleValue) {
+    return {
+      ok:false, platform:'wechat-channels', status:'existing_page_draft',
+      message:'等待上传期间网页文案发生变化，未覆盖现有内容。'
+    };
+  }
+
   await dismissWechatChannelsNonBlockingDialogs(wc);
+  if (!sameEditor(await snapshotWechatChannelsDom(wc))) return pageChanged();
 
   // 2. 填入视频描述与话题（#tag）
   const descriptionMain = composeWechatChannelsDescription(draft.title, draft.body);
@@ -1233,22 +1425,47 @@ export async function fillWechatChannelsDraft(
     filledFields.push('shortTitle');
   }
 
-  // 4. 等待视频上传稳定完成（只读判定，绝不点击「发表」或「声明原创」）
-  const readyRes = await waitForWechatChannelsUploadReadiness(wc, options);
+  // 4. Keep upload evidence separate from a successful caption readback.
+  const readyRes = readiness.ok && !selectedThisRun
+    ? { ...readiness, ok: false, status: 'existing_video_unverified',
+        error: '网页已有视频且显示已上传，但无法确认它就是本次稿件绑定的视频。未更换网页原有视频或封面。' }
+    : readiness;
   if (!readyRes.ok) {
     return {
       ok: false,
       platform: 'wechat-channels',
       status: readyRes.status || 'upload_timeout',
-      message: readyRes.error || '视频号视频上传状态未核实，未触发发布。',
+      message: '已填入并读回视频号文案；' +
+        (readyRes.status === 'upload_not_started' && fileHandoff === 'native_change_confirmed'
+          ? '浏览器已把文件交给视频号控件，但平台未显示开始上传。未重复选文件，请用当前页上传按钮手动确认。'
+          : readyRes.status === 'upload_not_started' && fileHandoff === 'no_file_evidence'
+            ? '发出文件选择请求后，浏览器未回传该文件已交给上传控件。未重复选文件，请在当前页手动选择。'
+            : readyRes.error || '视频上传状态未核实，未触发发布。'),
       details: {
         filledFields,
+        descriptionVerified: true,
+        videoUploadVerified: false,
+        hasMediaPreview: readyRes.snapshot.hasMediaPreview,
+        videoSelectionRequested: selectionRequested,
+        videoFileHandoff: fileHandoff,
+        hasSelectedVideoFile: readyRes.snapshot.hasSelectedVideoFile,
         uploadState: readyRes.snapshot.uploadState,
         selectorEvidence: WECHAT_CHANNELS_SELECTOR_EVIDENCE
       },
-      manualSteps: wechatChannelsManualSteps(readyRes.status)
+      manualSteps: readyRes.status === 'upload_preview_only'
+        ? ['请留在当前投稿页核对视频状态，勿重复选择文件。稿窗没有保存或发布。']
+        : wechatChannelsManualSteps(readyRes.status)
     };
   }
+
+  const afterCaption = await snapshotWechatChannelsDom(wc);
+  if (!sameEditor(afterCaption)) return pageChanged();
+  if (afterCaption.uploadState !== 'completed' || !afterCaption.hasMediaPreview) return {
+    ok:false, platform:'wechat-channels', status:'upload_preview_only',
+    message:'文案已回读，但视频号未保持可核对的上传完成状态。未更换视频或发布。',
+    details:{ filledFields, descriptionVerified:true, videoUploadVerified:false, hasMediaPreview:afterCaption.hasMediaPreview }
+  };
+  filledFields.push('video');
 
   // 5. 可选自定义封面上传
   let coverWarning: string | undefined;
@@ -1279,11 +1496,20 @@ export async function fillWechatChannelsDraft(
     .catch(() => null);
 
   const finalSnap = await snapshotWechatChannelsDom(wc);
-  if (finalSnap.state !== 'editor_ready') {
+  if (!sameEditor(finalSnap)) return pageChanged();
+  if (finalSnap.state !== 'editor_ready' || finalSnap.manualVerificationRequired) {
     return {
       ok: false, platform: 'wechat-channels',
       status: finalSnap.manualVerificationRequired ? 'manual_verification_required' : finalSnap.state,
       message: '视频号编辑页状态已变化，请在卡片中核对。'
+    };
+  }
+  if (finalSnap.uploadState === 'failed' || finalSnap.uploadState === 'uploading' || !finalSnap.hasMediaPreview) {
+    return {
+      ok: false, platform: 'wechat-channels', status: 'media_state_changed',
+      message: '文案已写入并回读，但视频状态随后变化。请留在当前投稿页核对；未重复选择文件，未发布。',
+      details: { filledFields: filledFields.filter(field => field !== 'video'), descriptionVerified: true,
+        videoUploadVerified: false, hasMediaPreview: finalSnap.hasMediaPreview }
     };
   }
   return {
@@ -1302,6 +1528,7 @@ export async function fillWechatChannelsDraft(
       uploadState: finalSnap.uploadState,
       publishTriggered: false,
       originalDeclarationTouched: false,
+      videoFileHandoff: fileHandoff,
       manualFields: [...WECHAT_CHANNELS_MANUAL_FIELDS],
       selectorEvidence: WECHAT_CHANNELS_SELECTOR_EVIDENCE,
       ...(coverWarning ? { coverWarning } : {})

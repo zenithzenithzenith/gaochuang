@@ -115,7 +115,32 @@ export async function snapshotCsdnDom(wc: WebContents): Promise<CsdnDomSnapshot>
           return r.width > 0 && r.height > 0 && txt.includes('保存草稿') && !txt.includes('发布');
         }) || null;
 
-      const mdText = mdEl ? String(mdEl.innerText || '') : '';
+      // Chromium's innerText can add a layout newline around an empty
+      // contenteditable line (<div><br></div>). Read one line per simple DIV
+      // instead, but fall back to native innerText for nested/rich editors.
+      const readMarkdownText = (root) => {
+        if (!root) return '';
+        const fallback = String(root.innerText || '');
+        const lines = [];
+        let first = '';
+        let hasLineBlocks = false;
+        for (const node of root.childNodes) {
+          if (node.nodeType === Node.TEXT_NODE && !hasLineBlocks) {
+            first += node.nodeValue || '';
+          } else if (node instanceof HTMLDivElement) {
+            const layout = getComputedStyle(node);
+            if (layout.display !== 'block' || layout.visibility !== 'visible') return fallback;
+            const isEmptyLine = node.childNodes.length === 1 && node.firstChild instanceof HTMLBRElement;
+            const isSimpleLine = isEmptyLine || [...node.childNodes].every(n => n.nodeType === Node.TEXT_NODE);
+            if (!isSimpleLine) return fallback;
+            hasLineBlocks = true;
+            lines.push(isEmptyLine ? '' : String(node.textContent || ''));
+          } else return fallback;
+        }
+        if (!hasLineBlocks) return fallback;
+        return (first ? [first, ...lines] : lines).join('\\n');
+      };
+      const mdText = readMarkdownText(mdEl);
       const links = [...mdText.matchAll(/!\\[[^\\]]*\\]\\((https?:\\/\\/[^)\\s]+)\\)/g)].map(m => m[1]);
 
       const previewImages = [...document.querySelectorAll('img')]
@@ -408,15 +433,47 @@ export async function fillCsdnDraft(
   const bodyVerified = body.length > 0 && (afterBody.text === body ||
     (uploadedImagesCount > 0 && afterBody.withoutImageAppendix === body));
   const allImagesUploaded = failedImages.length === 0 && uploadedImagesCount === requestedImages.length;
+  const textAndImagesOk = titleVerified && bodyVerified && allImagesUploaded;
+  const hasAttachedVideo = Boolean(draft.videoAssetId);
+
+  if (hasAttachedVideo) {
+    return {
+      ok: false,
+      platform: 'csdn',
+      status: textAndImagesOk ? 'manual_video_pending' : 'filled_partial',
+      message: textAndImagesOk
+        ? `CSDN 标题、正文与已选图片已填入（已上传 ${uploadedImagesCount}/${boundImages.length} 张配图），但视频未填入（当前未接入 CSDN 视频上传或正文插视频）。不得视为视频成功；本地视频与稿件仍在。`
+        : `CSDN 已尝试填入，但视频未填入（当前未接入），且部分内容待核（标题:${titleVerified ? '一致' : '待核'} / 正文:${bodyVerified ? '已落入' : '待核'} / 图片成功 ${uploadedImagesCount}/${boundImages.length}）。本地视频与稿件已保留。`,
+      details: {
+        titleVerified,
+        bodyVerified,
+        uploadedImagesCount,
+        expectedImagesCount: boundImages.length,
+        failedImages,
+        markdownImageLinks: after.markdownImageLinks,
+        videoAssetId: draft.videoAssetId,
+        videoSupported: false,
+        videoInserted: false,
+        videoReason: 'csdn_video_unintegrated',
+        textAndImagesOk
+      },
+      manualSteps: [
+        '当前 CSDN 适配器仅支持 Markdown 标题/正文与本地图片，未接入视频自动上传或插视频；视频未填入',
+        '如需发布含视频文章，请在右侧 CSDN 编辑页手动选择官方视频入口补充，本地视频仍在',
+        ...(failedImages.length > 0
+          ? [`以下图片未通过弹窗自动上传成功，请在右侧 CSDN 工具栏点击「图片」手工上传：${failedImages.join('、')}`]
+          : [])
+      ]
+    };
+  }
 
   return {
-    ok: titleVerified && bodyVerified && allImagesUploaded,
+    ok: textAndImagesOk,
     platform: 'csdn',
-    status: titleVerified && bodyVerified && allImagesUploaded ? 'filled_verified' : 'filled_partial',
-    message:
-      titleVerified && bodyVerified && allImagesUploaded
-        ? `CSDN 编辑页已填入并回读通过（标题一致、正文已落入、已上传 ${uploadedImagesCount}/${boundImages.length} 张配图外链）。下一步请点击「存为 CSDN 草稿」（绝不点发布）。`
-        : `CSDN 已填入，但存在未完成项（标题:${titleVerified ? '一致' : '待核'} / 正文:${bodyVerified ? '已落入' : '待核'} / 图片成功 ${uploadedImagesCount}/${boundImages.length}）。本地稿件已保留。`,
+    status: textAndImagesOk ? 'filled_verified' : 'filled_partial',
+    message: textAndImagesOk
+      ? `CSDN 编辑页已填入并回读通过（标题一致、正文已落入、已上传 ${uploadedImagesCount}/${boundImages.length} 张配图外链）。下一步请点击「存为 CSDN 草稿」（绝不点发布）。`
+      : `CSDN 已填入，但存在未完成项（标题:${titleVerified ? '一致' : '待核'} / 正文:${bodyVerified ? '已落入' : '待核'} / 图片成功 ${uploadedImagesCount}/${boundImages.length}）。本地稿件已保留。`,
     details: {
       titleVerified,
       bodyVerified,

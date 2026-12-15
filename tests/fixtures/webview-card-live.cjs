@@ -38,7 +38,17 @@ async function run() {
   wc.send('workflow:arrange',{layoutId:'real-card-check',platformIds:ids,dockWidth:60});
   await wait(1000);
   report({boards: await ui("Array.from(document.querySelectorAll('[data-workspace-platform]'),el=>[el.dataset.workspacePlatform,el.clientWidth,el.clientHeight])")});
+  function windowForegroundState() {
+    return { visible: main?.isVisible() ?? false, minimized: main?.isMinimized() ?? false };
+  }
+  let interrupted = false;
   async function check(stage) {
+    const before = windowForegroundState();
+    if (!before.visible || before.minimized) {
+      interrupted = true;
+      report({stage, unresolved:'parent-window-not-visible', window:before});
+      return false;
+    }
     const rows = await Promise.all(ids.map(async id => {
       const w = windows.get(id);
       const status = await ui("gaoChuangApi.inspectPlatformPage('"+id+"').then(r=>({status:r.status,upload:!!r.details?.hasVideoInput,edit:!!r.details?.hasDescriptionEditor}))");
@@ -46,7 +56,12 @@ async function run() {
       const control = await w?.executeJavaScript("({width:innerWidth,height:innerHeight,visible:document.visibilityState==='visible',editor:/^\\/(platform\\/post\\/(create|edit)|creator-micro\\/content\\/(upload|publish))/.test(location.pathname),file:[...document.querySelectorAll('input[type=file]')].some(el=>!el.disabled && /video|\\.mp4/i.test(el.accept))})").catch(()=>null);
       return {id,events,...status,control,layout:w?.lastLayout && JSON.parse(w.lastLayout),loading:w?.isLoadingMainFrame(),native:await w?.request('visibility',{})};
     }));
-    report({stage, rows, window:BaseWindow.getAllWindows().map(w=>[w.isVisible(),w.isMinimized()])});
+    const after = windowForegroundState();
+    report({stage, rows, window:after});
+    if (!after.visible || after.minimized) {
+      interrupted = true;
+      return false;
+    }
     return rows.every(r => r.events?.[0] === 'editor_ready' && r.events[1] && r.native?.handle && r.native.controller && r.native.hit && r.control?.visible && r.control.editor &&
       r.control.width > 100 && r.control.height > 100 && r.status === 'editor_ready' && (r.upload || r.edit));
   }
@@ -64,8 +79,8 @@ async function run() {
     const ready = await check('restart');
     await wait(1000);
     const stable = await check('restart-stable');
-    report({pass:ready && stable});
-    if (!ready || !stable) process.exitCode = 1;
+    report({pass:ready && stable, outcome:ready && stable ? 'pass' : interrupted ? 'inconclusive-window-hidden' : 'fail'});
+    if (!ready || !stable) process.exitCode = interrupted ? 2 : 1;
     return;
   }
   let ready = false;
@@ -92,10 +107,10 @@ async function run() {
   }
   await wait(1800);
   const stable = await check('final');
-  report({pass: pass && stable});
-  if (!pass || !stable) process.exitCode = 1;
+  report({pass:pass && stable, outcome:pass && stable ? 'pass' : interrupted ? 'inconclusive-window-hidden' : 'fail'});
+  if (!pass || !stable) process.exitCode = interrupted ? 2 : 1;
 }
 app.whenReady().then(run).catch(e => { process.exitCode = 1; report({failed:e.name}); }).finally(() => {
   clearTimeout(deadline);
-  app.quit();
+  app.exit(process.exitCode ?? 0);
 });

@@ -181,6 +181,7 @@ export interface EditorPlatformActions {
   onSaveWorkspaceDraft: () => void;
   onOpenDraftBox: () => void;
   onVerifyReopened: () => void;
+  onCheckVideoUpload?: () => void;
   onOpenEditorPage: () => void;
   onCopyBody: () => void;
   onOpenReview: () => void;

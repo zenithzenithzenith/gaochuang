@@ -37,18 +37,54 @@ const DOUYIN_TITLE_SELECTORS = [
   'input[placeholder*="填写作品标题"]',
   'input[placeholder*="作品标题"]',
   'input[placeholder*="标题"]',
+  'input[aria-label*="作品标题"]',
+  'input[name="title"]',
   '.title-input input'
 ] as const;
 
 const DOUYIN_DESC_SELECTORS = [
   '.editor-kit-editor-container [contenteditable="true"]',
   'div.zone-container[contenteditable="true"]',
-  'div[data-placeholder*="简介"]',
-  'div[contenteditable="true"]',
-  'textarea[placeholder*="简介"]'
+  '[contenteditable="true"][data-placeholder*="简介"]',
+  '[contenteditable="true"][data-placeholder*="描述"]',
+  '[contenteditable="true"][aria-label*="简介"]',
+  '[contenteditable="true"][aria-label*="描述"]',
+  'textarea[placeholder*="简介"]',
+  'textarea[placeholder*="描述"]'
 ] as const;
 
-export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<WebVideoDomSnapshot> {
+type DouyinSnapshot = WebVideoDomSnapshot & { hasSelectedVideo?: boolean; documentEpochMs?: number };
+
+const isDouyinEditorUrl = (value: string) => {
+  try {
+    const page = new URL(value);
+    return page.origin === 'https://creator.douyin.com' &&
+      /^\/creator-micro\/content\/(?:upload|publish|edit)(?:\/|$)/.test(page.pathname);
+  } catch {
+    return false;
+  }
+};
+
+// Upload and publish are two phases of the same new-video composer.
+// Do not conflate either with editing an existing work or reopening a draft.
+const isDouyinNewVideoStageUrl = (value: string) => {
+  try {
+    const page = new URL(value);
+    if (page.origin !== 'https://creator.douyin.com' ||
+        !/^\/creator-micro\/content\/(?:upload|publish)(?:\/video)?\/?$/.test(page.pathname) ||
+        /^#(?:!|\/)/.test(page.hash)) return false;
+    const existingWorkKeys = new Set(['draftid', 'itemid', 'awemeid', 'videoid', 'articleid', 'workid', 'postid', 'contentid', 'editid']);
+    return ![...page.searchParams].some(([key, value]) =>
+      Boolean(value.trim()) && existingWorkKeys.has(key.toLowerCase().replace(/[^a-z]/g, '')));
+  } catch {
+    return false;
+  }
+};
+
+const hasDouyinUploadActivity = (page: DouyinSnapshot) =>
+  page.uploadState === 'uploading' || Boolean(page.hasSelectedVideo) || page.hasMediaPreview;
+
+export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<DouyinSnapshot> {
   const url = wc.getURL() || '';
   if (wc.isDestroyed()) {
     return {
@@ -100,13 +136,11 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
           return t === '上传视频' || t === '上传';
         }) || null;
 
-        const titleEl = [...document.querySelectorAll(
-          'input[placeholder*="填写作品标题"], input[placeholder*="作品标题"], input[placeholder*="标题"], .title-input input'
-        )].find(el => isVisible(el) && usable(el)) || null;
+        const titleEl = ${JSON.stringify(DOUYIN_TITLE_SELECTORS)}.flatMap(s => [...document.querySelectorAll(s)])
+          .find(el => isVisible(el) && usable(el)) || null;
 
-        const descEl = [...document.querySelectorAll(
-          '.editor-kit-editor-container [contenteditable="true"], div.zone-container[contenteditable="true"], div[data-placeholder*="简介"], div[contenteditable="true"], textarea[placeholder*="简介"]'
-        )].find(el => isVisible(el) && usable(el) && (el.tagName === 'TEXTAREA' || el.getAttribute('contenteditable') === 'true')) || null;
+        const descEl = ${JSON.stringify(DOUYIN_DESC_SELECTORS)}.flatMap(s => [...document.querySelectorAll(s)])
+          .find(el => isVisible(el) && usable(el) && (el.tagName === 'TEXTAREA' || el.getAttribute('contenteditable') === 'true')) || null;
 
         const coverCtrl = [...document.querySelectorAll('button, [role="button"], span, div')].find((el) => {
           if (!isVisible(el)) return false;
@@ -157,6 +191,8 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
           url: href,
           state,
           hasVideoInput: Boolean(videoInput && usable(videoInput)),
+          hasSelectedVideo: Boolean(videoInput?.files?.length),
+          documentEpochMs: typeof performance !== 'undefined' ? performance.timeOrigin : undefined,
           accessLimited,
           hasUploadButton: Boolean(uploadBtn),
           hasTitleInput: Boolean(titleEl),
@@ -175,13 +211,13 @@ export async function snapshotDouyinDom(wc: AdapterWebContentsLike): Promise<Web
         };
       })()`,
       true
-    )) as WebVideoDomSnapshot;
+    )) as DouyinSnapshot;
     const page = new URL(snap.url);
-    if (page.origin !== 'https://creator.douyin.com' ||
-        !/^\/creator-micro\/content\/(?:upload|publish|edit)(?:\/|$)/.test(page.pathname)) {
+    if (!isDouyinEditorUrl(snap.url)) {
       if (snap.state === 'editor_ready' || (snap.state === 'draftbox' &&
           (page.origin !== 'https://creator.douyin.com' || page.pathname !== '/creator-micro/content/manage'))) snap.state = 'unknown';
       snap.hasVideoInput = snap.hasDescriptionEditor = snap.hasTitleInput = snap.hasDraftButton = false;
+      snap.hasSelectedVideo = false;
     }
     return snap;
   } catch {
@@ -369,6 +405,34 @@ export async function fillDouyinDraft(
     };
   }
 
+  const pendingResult = (page: DouyinSnapshot, afterPageChange = false): AdapterResult => ({
+    ok: false, platform: 'douyin', status: 'upload_pending',
+    message: afterPageChange
+      ? '抖音已切换页面且仍显示正在上传或处理。无法核实新编辑页是否属于本次任务，已保留网页，不会重复上传或自动填写；请等处理完成后在右侧核对。'
+      : '抖音仍在上传或处理当前视频，标题/简介可能还未就绪。已保留网页和本地稿件，不会重复上传，也未发布；请等待页面完成后核对。',
+    details: { uploadState: page.uploadState, hasMediaPreview: page.hasMediaPreview, publishTriggered: false }
+  });
+
+  // An existing page may contain a manually selected video or be a previous partial run.
+  // Never replace media when the site does not prove the file matches our current attempt.
+  const existingPageResult = (page: DouyinSnapshot): AdapterResult | null => {
+    if (!isDouyinEditorUrl(page.url)) return null;
+    if (page.uploadState === 'uploading') return pendingResult(page);
+    if (page.uploadState === 'failed') return {
+      ok: false, platform: 'douyin', status: 'upload_failed',
+      message: '抖音页面提示上次上传失败。未自动重传，请先处理右侧已有任务。'
+    };
+    if (page.hasMediaPreview || page.hasSelectedVideo || page.uploadState === 'completed' ||
+        page.titleValue?.trim() || page.descriptionText?.trim()) return {
+      ok: false, platform: 'douyin', status: 'existing_page_draft',
+      message: '抖音网页已有视频或文案，无法确认属于当前稿件。未替换文件、未覆盖文案，请在右侧核对。'
+    };
+    return null;
+  };
+
+  const existingBeforeNavigation = existingPageResult(snap);
+  if (existingBeforeNavigation) return existingBeforeNavigation;
+
   if (!snap.hasVideoInput && !snap.hasDescriptionEditor && !snap.url.includes('/content/upload')) {
     await wc.loadURL(DOUYIN_UPLOAD_URL);
     const waitStep = Math.min(options?.pollIntervalMs ?? 400, 400);
@@ -400,7 +464,9 @@ export async function fillDouyinDraft(
       manualSteps: fallbackManualSteps('douyin')
     };
   }
-  if (!snap.hasVideoInput && !snap.hasDescriptionEditor) {
+  const existingBeforeAttach = existingPageResult(snap);
+  if (existingBeforeAttach) return existingBeforeAttach;
+  if (!snap.hasVideoInput) {
     return {
       ok: false,
       platform: 'douyin',
@@ -410,52 +476,96 @@ export async function fillDouyinDraft(
     };
   }
 
+  if (!isDouyinNewVideoStageUrl(snap.url)) return {
+    ok: false, platform: 'douyin', status: 'existing_page_draft',
+    message: '当前不是抖音新视频上传页，不会向旧作品编辑页选择视频或填入文案。'
+  };
+  const selectedPage = snap;
+  const sameDocument = (page: DouyinSnapshot) =>
+    isDouyinNewVideoStageUrl(page.url) && (selectedPage.documentEpochMs === undefined
+      ? page.documentEpochMs === undefined && page.url === selectedPage.url
+      : page.documentEpochMs === selectedPage.documentEpochMs);
+  // A full platform handoff can keep transferring the video even though the old document
+  // no longer proves that this new composer belongs to our attempt. Leave it untouched.
+  const changed = (page: DouyinSnapshot): AdapterResult => {
+    if (page.accessLimited) return douyinLimited(page);
+    if (page.state === 'login_required' || page.manualVerificationRequired) return {
+      ok: false, platform: 'douyin',
+      status: page.state === 'login_required' ? 'login_required' : 'manual_verification_required',
+      message: '抖音页面要求登录或人工验证，已停止填写并保留本地稿件。'
+    };
+    if (isDouyinNewVideoStageUrl(page.url)) {
+      if (page.uploadState === 'uploading' || (page.uploadState === 'idle' && hasDouyinUploadActivity(page))) {
+        return pendingResult(page, true);
+      }
+      if (page.uploadState === 'completed' && page.hasMediaPreview) return {
+        ok: false, platform: 'douyin', status: 'existing_page_draft',
+        message: '抖音切换了编辑页，右侧显示视频已上传，但无法核实是否属于本次选中的文件。已保留网页，未继续写入，请在右侧核对并手动填写。',
+        details: { uploadState: page.uploadState, hasMediaPreview: true, publishTriggered: false }
+      };
+    }
+    return {
+      ok: false, platform: 'douyin', status: 'editor_changed',
+      message: '抖音编辑页已离开或重新加载，未继续填入，请核对当前网页。'
+    };
+  };
   const filledFields: string[] = [];
 
-  // 1. Attach video file
-  if (snap.hasVideoInput) {
-    const vidAttached = await attachFileToInput(wc, DOUYIN_VIDEO_INPUT_SELECTORS, [media.videoPath], options, false);
-    if (!vidAttached.ok) {
+  // Select the media once, then wait for both fields in this document.
+  const vidAttached = await attachFileToInput(wc, DOUYIN_VIDEO_INPUT_SELECTORS, [media.videoPath], options, false);
+  if (!vidAttached.ok) {
+    return {
+      ok: false,
+      platform: 'douyin',
+      status: 'upload_control_not_found',
+      message: vidAttached.error || '抖音视频上传控件注入失败，本地稿件已保留。',
+      manualSteps: fallbackManualSteps('douyin')
+    };
+  }
+
+  const startWaiting = Date.now();
+  const shortDeadline = startWaiting + Math.max(1, Math.min(options?.uploadTimeoutMs ?? 10_000, 10_000));
+  const progressDeadline = startWaiting + Math.max(1, options?.uploadTimeoutMs ?? 45_000);
+  const editorWaitStep = Math.max(1, options?.pollIntervalMs ?? 750);
+  let sawPendingUpload = false;
+  for (;;) {
+    snap = await snapshotDouyinDom(wc);
+    if (snap.accessLimited) return douyinLimited(snap);
+    if (snap.state === 'login_required' || snap.manualVerificationRequired) {
       return {
         ok: false,
         platform: 'douyin',
-        status: 'upload_control_not_found',
-        message: vidAttached.error || '抖音视频上传控件注入失败，本地稿件已保留。',
+        status: snap.state === 'login_required' ? 'login_required' : 'manual_verification_required',
+        message: '上传后触发登录或安全验证，本地稿件已保留。',
         manualSteps: fallbackManualSteps('douyin')
       };
     }
-    filledFields.push('video');
-  }
-
-  // Wait for editor controls after video selection
-  const editorWaitStep = Math.min(options?.pollIntervalMs ?? 400, 400);
-  for (let i = 0; i < 25; i += 1) {
-    snap = await snapshotDouyinDom(wc);
-    if (snap.accessLimited) return douyinLimited(snap);
-    if (snap.manualVerificationRequired || snap.hasDescriptionEditor || snap.hasTitleInput || snap.state === 'login_required' || snap.uploadState === 'failed') {
-      break;
+    // A transient failed snapshot while the same document paints does not prove navigation.
+    const transientIdentity = (snap.state === 'loading' || snap.state === 'unknown') &&
+      snap.documentEpochMs === undefined && isDouyinNewVideoStageUrl(snap.url);
+    if (!transientIdentity && !sameDocument(snap)) return changed(snap);
+    if (snap.uploadState === 'failed') return {
+      ok: false, platform: 'douyin', status: 'upload_failed',
+      message: '抖音页面报告视频上传失败，已保留页面和稿件，没有自动重传。'
+    };
+    sawPendingUpload ||= hasDouyinUploadActivity(snap);
+    if (snap.hasTitleInput && snap.hasDescriptionEditor && sameDocument(snap) &&
+        (snap.url === selectedPage.url || sawPendingUpload)) break;
+    const deadline = sawPendingUpload ? progressDeadline : shortDeadline;
+    if (Date.now() >= deadline) {
+      return snap.uploadState === 'uploading' || (snap.uploadState === 'idle' && sawPendingUpload)
+        ? pendingResult(snap)
+        : {
+            ok: false, platform: 'douyin', status: 'editor_not_found',
+            message: snap.uploadState === 'completed'
+              ? '抖音显示视频已上传，但没有找到完整、可填写的标题及简介；保留现有视频，请手动填写。'
+              : '选择视频后未找到完整、可填写的抖音标题及简介，本地稿件已保留。',
+            details: { uploadState: snap.uploadState, hasMediaPreview: snap.hasMediaPreview, publishTriggered: false }
+          };
     }
-    await pause(editorWaitStep);
+    await pause(Math.min(editorWaitStep, Math.max(1, deadline - Date.now())));
   }
-
-  if (snap.state === 'login_required' || snap.manualVerificationRequired) {
-    return {
-      ok: false,
-      platform: 'douyin',
-      status: snap.state === 'login_required' ? 'login_required' : 'manual_verification_required',
-      message: '上传后触发登录或安全验证，本地稿件已保留。',
-      manualSteps: fallbackManualSteps('douyin')
-    };
-  }
-  if (!snap.hasDescriptionEditor && !snap.hasTitleInput) {
-    return {
-      ok: false,
-      platform: 'douyin',
-      status: 'editor_not_found',
-      message: '选择视频后未出现抖音标题/简介表单（页面可能改版或仍在转码），本地稿件已保留。',
-      manualSteps: fallbackManualSteps('douyin')
-    };
-  }
+  filledFields.push('video');
 
   // 2. Fill title
   const titleRes = await fillStandardInput(wc, DOUYIN_TITLE_SELECTORS, draft.title.trim(), '抖音标题');
@@ -470,6 +580,10 @@ export async function fillDouyinDraft(
     };
   }
   filledFields.push('title');
+
+  const beforeDescription = await snapshotDouyinDom(wc);
+  if (!sameDocument(beforeDescription) || beforeDescription.accessLimited ||
+      beforeDescription.manualVerificationRequired || beforeDescription.state === 'login_required') return changed(beforeDescription);
 
   // 3. Fill description + tags
   const descRes = await fillRichTextEditorWithTags(
@@ -494,7 +608,11 @@ export async function fillDouyinDraft(
 
   // 4. Verify upload readiness (READ-ONLY — never clicks publish!)
   const readyRes = await waitForUploadReadiness(wc, 'douyin', snapshotDouyinDom, options);
+  if (!sameDocument(readyRes.snapshot as DouyinSnapshot)) return changed(readyRes.snapshot as DouyinSnapshot);
   if (!readyRes.ok) {
+    if (readyRes.status === 'upload_timeout' && readyRes.snapshot.uploadState === 'uploading') {
+      return pendingResult(readyRes.snapshot as DouyinSnapshot);
+    }
     return {
       ok: false,
       platform: 'douyin',
@@ -518,7 +636,8 @@ export async function fillDouyinDraft(
 
   const finalSnap = await snapshotDouyinDom(wc);
   if (finalSnap.accessLimited) return douyinLimited(finalSnap);
-  if (finalSnap.state !== 'editor_ready') {
+  if (!sameDocument(finalSnap)) return changed(finalSnap);
+  if (finalSnap.state !== 'editor_ready' || finalSnap.uploadState !== 'completed' || !finalSnap.hasMediaPreview) {
     return {
       ok: false, platform: 'douyin',
       status: finalSnap.manualVerificationRequired ? 'manual_verification_required' : finalSnap.state,

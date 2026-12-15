@@ -3,7 +3,7 @@ import type {
   MaterialNoteKind,
   WorkspacePlatformCard
 } from './creator-contract';
-import type { PlatformId, PlatformPageStatus, ProjectDocument } from './types';
+import type { AdapterResult, PlatformId, PlatformPageStatus, ProjectDocument } from './types';
 import { clampNoteToBoard, computeWorkflowBoardBounds } from './workspace-layout';
 
 export interface WorkflowLayoutRequest {
@@ -15,9 +15,21 @@ export interface WorkflowLayoutRequest {
 export interface WorkflowWriteUpdate {
   requestId: string;
   platformId: PlatformId;
-  state: 'queued' | 'writing' | 'written' | 'blocked';
+  state: 'queued' | 'writing' | 'written' | 'partial' | 'blocked';
   draftKey: string;
   message: string;
+}
+
+/** Only verified, same-page captions with a video preview qualify for this partial state. */
+export function editorWriteOutcome(result: AdapterResult): 'written' | 'partial' | 'blocked' {
+  if (result.ok) return 'written';
+  return result.platform === 'wechat-channels' && result.status === 'upload_preview_only' &&
+    result.details?.descriptionVerified === true && result.details?.videoUploadVerified === false &&
+    result.details?.hasMediaPreview === true ? 'partial' : 'blocked';
+}
+
+export function isRecordedWorkflowWrite(state: WorkflowWriteUpdate['state'] | undefined): boolean {
+  return state === 'written' || state === 'partial';
 }
 
 /** Local-only key. An earlier success applies only to the exact content and materials it sent. */

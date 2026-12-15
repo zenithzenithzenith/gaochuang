@@ -84,9 +84,13 @@ const BILIBILI_TITLE_SELECTORS = [
 const BILIBILI_DESC_SELECTORS = [
   'textarea[placeholder*="简介"]',
   'div[contenteditable="true"][data-placeholder*="简介"]',
+  '[contenteditable="true"][data-placeholder*="简介"]',
+  '[contenteditable="true"][placeholder*="简介"]',
+  '[contenteditable="true"][aria-label*="简介"]',
   '.video-desc [contenteditable="true"]',
+  '.video-desc textarea',
   '[class*="desc"] [contenteditable="true"]',
-  'div[contenteditable="true"]'
+  '[class*="desc"] textarea'
 ] as const;
 
 const BILIBILI_TAG_SELECTORS = [
@@ -198,15 +202,44 @@ export async function snapshotBilibiliDom(wc: AdapterWebContentsLike): Promise<B
           return r.width > 0 && r.height > 0;
         };
 
-        const videoInput = [...document.querySelectorAll(${JSON.stringify(BILIBILI_VIDEO_INPUT_SELECTORS.join(', '))})].find(isVisible) || null;
+        const hasForbiddenAncestor = (el) => {
+          let cur = el;
+          while (cur) {
+            const tag = String(cur.tagName || '').toUpperCase();
+            if (tag === 'ASIDE' || tag === 'NAV' || tag === 'HEADER') return true;
+            const role = cur.getAttribute ? cur.getAttribute('role') : null;
+            const modal = cur.getAttribute ? cur.getAttribute('aria-modal') : null;
+            if (role === 'dialog' || modal === 'true') return true;
+            cur = cur.parentElement;
+          }
+          return false;
+        };
+
+        const findFirstVisible = (selectors, guard) => {
+          for (const sel of selectors) {
+            const hit = [...document.querySelectorAll(sel)].find((el) => isVisible(el) && (!guard || guard(el)));
+            if (hit) return hit;
+          }
+          return null;
+        };
+
+        const videoInput = findFirstVisible(${JSON.stringify(BILIBILI_VIDEO_INPUT_SELECTORS)});
         const uploadBtn = [...document.querySelectorAll('button, [role="button"]')].find((b) => {
           if (!isVisible(b)) return false;
           const t = (b.innerText || b.textContent || '').trim();
           return t === '上传视频' || t === '选择视频' || t.includes('上传视频');
         }) || null;
-        const titleEl = [...document.querySelectorAll(${JSON.stringify(BILIBILI_TITLE_SELECTORS.join(', '))})].find(isVisible) || null;
-        const descEl = [...document.querySelectorAll(${JSON.stringify(BILIBILI_DESC_SELECTORS.join(', '))})].find(isVisible) || null;
-        const tagInput = [...document.querySelectorAll(${JSON.stringify(BILIBILI_TAG_SELECTORS.join(', '))})].find(isVisible) || null;
+        const titleEl = findFirstVisible(${JSON.stringify(BILIBILI_TITLE_SELECTORS)}, (el) => !hasForbiddenAncestor(el));
+        const tagInput = findFirstVisible(${JSON.stringify(BILIBILI_TAG_SELECTORS)}, (el) => !hasForbiddenAncestor(el));
+        const descEl = findFirstVisible(${JSON.stringify(BILIBILI_DESC_SELECTORS)}, (el) => {
+          if (hasForbiddenAncestor(el) || el === titleEl || el === tagInput) return false;
+          const meta = [
+            el.getAttribute ? el.getAttribute('placeholder') : '',
+            el.getAttribute ? el.getAttribute('data-placeholder') : '',
+            el.getAttribute ? el.getAttribute('aria-label') : ''
+          ].filter(Boolean).join(' ');
+          return !/标题|标签|搜索|评论|封面|活动/.test(meta);
+        });
         const tagChips = [...document.querySelectorAll(${JSON.stringify(BILIBILI_TAG_CHIP_SELECTORS)})]
           .map((el) => (el.innerText || el.textContent || '').replace(/^#/, '').trim())
           .filter(Boolean);
@@ -245,9 +278,12 @@ export async function snapshotBilibiliDom(wc: AdapterWebContentsLike): Promise<B
         else if (rawText.includes('上传中') || rawText.includes('正在上传') || rawText.includes('转码中')) uploadState = 'uploading';
         else if (['上传完成', '上传成功', '重新上传', '更换视频'].some((m) => rawText.includes(m))) uploadState = 'completed';
 
-        const descText = descEl
-          ? String(descEl.tagName === 'TEXTAREA' ? descEl.value || '' : descEl.innerText || descEl.textContent || '')
-          : '';
+        const readFieldText = (el) => {
+          if (!el) return '';
+          if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return String(el.value || '');
+          return String(el.innerText || el.textContent || '');
+        };
+        const descText = readFieldText(descEl);
         const inlineTags = [...descText.matchAll(/#([^#\\s]+)/g)].map((m) => m[1]).filter(Boolean);
         const tags = [...new Set([...tagChips, ...inlineTags])];
 
@@ -271,7 +307,7 @@ export async function snapshotBilibiliDom(wc: AdapterWebContentsLike): Promise<B
           hasExplicitUploadReceipt: receipt,
           publishButtonEnabled,
           manualVerificationRequired,
-          titleValue: titleEl ? String(titleEl.value || '') : '',
+          titleValue: readFieldText(titleEl),
           descriptionText: descText,
           tags,
           warnings: [],
@@ -607,9 +643,7 @@ export async function fillBilibiliDraft(
   for (let i = 0; i < 25; i += 1) {
     snap = await snapshotBilibiliDom(wc);
     if (
-      snap.hasTitleInput ||
-      snap.hasDescriptionEditor ||
-      snap.hasTagInput ||
+      (snap.hasTitleInput && snap.hasDescriptionEditor) ||
       snap.state === 'login_required' ||
       snap.manualVerificationRequired ||
       snap.uploadState === 'failed'
@@ -647,13 +681,19 @@ export async function fillBilibiliDraft(
       manualSteps: bilibiliManualSteps('上传失败')
     };
   }
-  if (!snap.hasTitleInput && !snap.hasDescriptionEditor && !snap.hasTagInput) {
+  if (!snap.hasTitleInput || !snap.hasDescriptionEditor) {
     return {
       ok: false,
       platform: 'bilibili',
       status: 'editor_not_found',
-      message: '选择视频后未出现 B 站标题/简介/标签表单，本地稿件已保留。',
-      manualSteps: bilibiliManualSteps('表单未出现')
+      message: `选择视频后未定位到完整的 B 站${[!snap.hasTitleInput ? '标题框' : '', !snap.hasDescriptionEditor ? '真实可见简介框' : ''].filter(Boolean).join('或')}，本地稿件和已选媒体已保留。`,
+      details: {
+        hasTitleInput: snap.hasTitleInput,
+        hasDescriptionEditor: snap.hasDescriptionEditor,
+        hasTagInput: snap.hasTagInput,
+        selectorEvidence: BILIBILI_SELECTOR_EVIDENCE
+      },
+      manualSteps: bilibiliManualSteps('表单字段不完整')
     };
   }
 
@@ -673,13 +713,15 @@ export async function fillBilibiliDraft(
     filledFields.push('title');
   }
 
+  const hadTagInput = snap.hasTagInput;
+  const expectedBody = draft.body.trim();
   const topics = (draft.topics ?? []).map(stripTag).filter(Boolean);
   if (snap.hasDescriptionEditor) {
     const descRes = await fillRichTextEditorWithTags(
       wc,
       BILIBILI_DESC_SELECTORS,
       draft.body.trim(),
-      snap.hasTagInput ? [] : topics,
+      hadTagInput ? [] : topics,
       options
     );
     if (!descRes.ok) {
@@ -693,10 +735,10 @@ export async function fillBilibiliDraft(
       };
     }
     if (draft.body.trim()) filledFields.push('description');
-    if (!snap.hasTagInput && topics.length > 0) filledFields.push('tags');
+    if (!hadTagInput && topics.length > 0) filledFields.push('tags');
   }
 
-  if (snap.hasTagInput && topics.length > 0) {
+  if (hadTagInput && topics.length > 0) {
     const tagsRes = await fillBilibiliTags(wc, topics, options);
     if (!tagsRes.ok) {
       return {
@@ -736,15 +778,148 @@ export async function fillBilibiliDraft(
   }
 
   const finalSnap = await snapshotBilibiliDom(wc);
+  if (finalSnap.state === 'login_required') {
+    return {
+      ok: false,
+      platform: 'bilibili',
+      status: 'login_required',
+      message: '上传或封面处理后 B 站登录态失效，未确认填稿成功；本地稿件和已选媒体已保留。',
+      details: { filledFields, localPreserved: true, selectorEvidence: BILIBILI_SELECTOR_EVIDENCE },
+      manualSteps: bilibiliManualSteps('最终核对时登录失效')
+    };
+  }
+  if (finalSnap.manualVerificationRequired) {
+    return {
+      ok: false,
+      platform: 'bilibili',
+      status: 'manual_verification_required',
+      message: '上传或封面处理后 B 站要求人工确认，未确认填稿成功；本地稿件和已选媒体已保留。',
+      details: { filledFields, localPreserved: true, selectorEvidence: BILIBILI_SELECTOR_EVIDENCE },
+      manualSteps: bilibiliManualSteps('最终核对时触发人工确认')
+    };
+  }
+  if (finalSnap.uploadState === 'failed') {
+    return {
+      ok: false,
+      platform: 'bilibili',
+      status: 'upload_failed',
+      message: '最终回读发现 B 站视频上传失败，未确认填稿成功；本地稿件和已选媒体已保留。',
+      details: { filledFields, uploadState: finalSnap.uploadState, localPreserved: true },
+      manualSteps: bilibiliManualSteps('最终核对时上传失败')
+    };
+  }
+
+  const uploadConfirmed =
+    finalSnap.uploadState === 'completed' &&
+    (finalSnap.hasExplicitUploadReceipt === true || (finalSnap.hasMediaPreview && finalSnap.publishButtonEnabled));
+  const titleMatch =
+    finalSnap.hasTitleInput &&
+    normalizeInlineText(finalSnap.titleValue) === normalizeInlineText(title);
+
+  const normalizedExpectedBody = normalizeInlineText(expectedBody);
+  const actualDescInline = normalizeInlineText(finalSnap.descriptionText);
+  const actualDescWithoutTags = (() => {
+    if (hadTagInput || topics.length === 0) return actualDescInline;
+    const words = actualDescInline ? actualDescInline.split(' ') : [];
+    const allowedTags = new Set(topics.map((tag) => `#${tag.toLowerCase()}`));
+    while (words.length > 0 && words.join(' ') !== normalizedExpectedBody && allowedTags.has((words.at(-1) ?? '').toLowerCase())) {
+      words.pop();
+    }
+    return words.join(' ');
+  })();
+  const expectedLines = expectedBody
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => normalizeInlineText(line))
+    .filter(Boolean);
+  let cursor = 0;
+  let allLinesInOrder = true;
+  for (const line of expectedLines) {
+    const idx = actualDescWithoutTags.indexOf(line, cursor);
+    if (idx < 0) {
+      allLinesInOrder = false;
+      break;
+    }
+    cursor = idx + line.length;
+  }
+  const descMatch =
+    finalSnap.hasDescriptionEditor &&
+    (!normalizedExpectedBody || (actualDescWithoutTags === normalizedExpectedBody && allLinesInOrder));
+
+  const visibleTagSet = new Set([...finalSnap.tags, ...finalSnap.tagChips].map((t) => stripTag(t).toLowerCase()));
+  const tagInputSet = new Set(
+    normalizeInlineText(finalSnap.tagValue)
+      .split(/[,，\s]+/)
+      .map((t) => stripTag(t).toLowerCase())
+      .filter(Boolean)
+  );
+  const missingTags = topics.filter((tag) => {
+    const key = tag.toLowerCase();
+    return hadTagInput
+      ? !visibleTagSet.has(key) && !tagInputSet.has(key)
+      : !visibleTagSet.has(key) && !actualDescInline.toLowerCase().includes(`#${key}`);
+  });
+  const tagFieldLost = hadTagInput && topics.length > 0 && !finalSnap.hasTagInput && missingTags.length > 0;
+
+  const mismatches: string[] = [];
+  if (finalSnap.state !== 'editor_ready') mismatches.push('页面已离开或重建非编辑态');
+  if (!finalSnap.hasTitleInput) mismatches.push('标题框已消失');
+  else if (!titleMatch) mismatches.push('最终标题回读与原稿不一致');
+  if (!finalSnap.hasDescriptionEditor) mismatches.push('真实可见简介框已消失');
+  else if (!descMatch) mismatches.push('最终简介回读不完整或被截断');
+  if (tagFieldLost) mismatches.push('标签框已消失');
+  else if (missingTags.length > 0) mismatches.push(`缺少标签 ${missingTags.map((t) => `#${t}`).join(' ')}`);
+  if (!uploadConfirmed) mismatches.push('当前页缺少视频上传完成回执');
+
+  if (mismatches.length > 0) {
+    const failureStatus =
+      finalSnap.state !== 'editor_ready' || !finalSnap.hasTitleInput || !finalSnap.hasDescriptionEditor || tagFieldLost
+        ? 'editor_changed'
+        : !titleMatch || !descMatch || missingTags.length > 0
+          ? 'field_verify_failed'
+          : 'upload_unverified';
+    return {
+      ok: false,
+      platform: 'bilibili',
+      status: failureStatus,
+      message: `上传与封面后在同一页复核未通过（${mismatches.join('；')}）。未报成功，本地稿件与已选媒体已完整保留。`,
+      details: {
+        stage: 'final_verify_failed',
+        mismatches,
+        localPreserved: true,
+        hasTitleInput: finalSnap.hasTitleInput,
+        hasDescriptionEditor: finalSnap.hasDescriptionEditor,
+        hasTagInput: finalSnap.hasTagInput,
+        titleMatch,
+        descMatch,
+        actualTitleLength: Array.from(finalSnap.titleValue.trim()).length,
+        expectedTitleLength: Array.from(title).length,
+        actualDescriptionLength: Array.from(actualDescWithoutTags).length,
+        expectedDescriptionLength: Array.from(normalizedExpectedBody).length,
+        missingTags,
+        uploadState: finalSnap.uploadState,
+        uploadConfirmed,
+        hasExplicitUploadReceipt: Boolean(finalSnap.hasExplicitUploadReceipt),
+        url: finalSnap.url,
+        selectorEvidence: BILIBILI_SELECTOR_EVIDENCE,
+        ...(coverWarning ? { coverWarning } : {})
+      },
+      manualSteps: bilibiliManualSteps('最终同一页回读缺证据')
+    };
+  }
   return {
     ok: true,
     platform: 'bilibili',
     status: 'filled_awaiting_confirm',
     message: coverWarning
-      ? `已填入 B 站表单（${filledFields.join(' / ')}），封面未自动应用：${coverWarning}。当前状态：已填入，待人工确认；分区与原创/转载请作者自定。`
-      : `已填入 B 站标题、简介与标签并核对视频上传完成（${filledFields.join(' / ')}）。当前状态：已填入，待人工确认；未触发投稿，分区与原创/转载由作者人工确认。`,
+      ? `已填入 B 站表单（${filledFields.join(' / ')}）并完成最终同页核对，封面未自动应用：${coverWarning}。当前状态：已填入，待人工确认；分区与原创/转载请作者自定。`
+      : `已填入 B 站标题、简介与标签，并在上传结束及封面处理后在同一页复核完整标题、完整简介与上传回执（${filledFields.join(' / ')}）。当前状态：已填入，待人工确认；未触发投稿，分区与原创/转载由作者人工确认。`,
     details: {
       stage: 'filled_awaiting_confirm',
+      finalVerified: true,
+      titleMatch,
+      descMatch,
+      uploadConfirmed,
       filledFields,
       expectedTags: topics,
       draftSupported: finalSnap.hasDraftButton,

@@ -36,9 +36,33 @@ function xhsPage({ uploaded = false, trusted = true, existingTitle = '', image =
     },
     executeJavaScript: async script => {
       if (script.includes('const href = location.href')) {
-        return { url:XHS_IMAGE_URL,state:'editor_ready',hasFileInput:true,hasTitleInput:ready,hasBodyEditor:ready,
-          titleValue, bodyText, tags:[], bannerObserved:false,bannerText:'',
-          previewImages:hasImage?[{src:'https://example.invalid/photo.jpg', width:640,height:640,insideUploadPreview:trusted}]:[] };
+        const previewImages = hasImage
+          ? [{ src: 'https://example.invalid/photo.jpg', width: 640, height: 640, insideUploadPreview: trusted }]
+          : [];
+        return {
+          url: XHS_IMAGE_URL,
+          state: 'editor_ready',
+          creationType: 'photo',
+          isBlankEditor: !titleValue.trim() && !bodyText.trim() && !previewImages.some((img) => img.insideUploadPreview),
+          bannerObserved: false,
+          bannerText: '',
+          hasFileInput: true,
+          hasImageFileInput: true,
+          hasVideoFileInput: false,
+          hasStartWritingButton: false,
+          hasArticleTab: true,
+          hasImageTab: true,
+          hasVideoTab: true,
+          hasVideoReceipt: false,
+          hasBodyMedia: false,
+          hasVideoUploading: false,
+          hasTitleInput: ready,
+          hasBodyEditor: ready,
+          titleValue,
+          bodyText,
+          tags: [],
+          previewImages
+        };
       }
       if (script.includes('(nextTitle)')) { titleValue=draft.title; writes.push('title'); return true; }
       if (script.includes('range.selectNodeContents(el)')) { writes.push('body'); return true; }

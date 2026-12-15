@@ -210,6 +210,8 @@ export interface DeliveryStageStatus {
   xhsSavedContent?: Pick<PlatformDraft, 'title' | 'body' | 'imageIds'>;
   xhsSavedImageSources?: string[];
   xhsSavedDraftUrl?: string;
+  xhsFilledCreationType?: 'photo' | 'article' | 'video';
+  xhsSavedCreationType?: 'photo' | 'article' | 'video';
   localSavedAt: string | null;
   localFilePath: string;
   xhsFilledAt: string | null;
@@ -510,6 +512,7 @@ export interface GaoChuangApi {
 
   // Platform draft adapters (explicit per-platform delivery, NEVER publish)
   inspectPlatformPage: (platform: PlatformId) => Promise<AdapterResult>;
+  checkWechatChannelsUpload: () => Promise<AdapterResult>;
   fillPlatformDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;
   savePlatformDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;
   verifyReopenedDraft: (platform: PlatformId, draft: PlatformDraft, images: ImageAsset[]) => Promise<AdapterResult>;

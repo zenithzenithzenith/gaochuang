@@ -128,6 +128,37 @@ sealed class Card : NativeWindow
     string Clean(string url) => Allowed(url) ? new Uri(url).GetLeftPart(UriPartial.Path) : "";
     bool OnCreator() => Allowed(page.Source) && new Uri(page.Source).Host == domain;
 
+    // Only the two fixed, read/observe file-input operations from the
+    // Channels adapter may call a function on the resolved DOM object.
+    static bool AllowedFileHandoffCall(JsonElement args)
+    {
+        if (args.ValueKind != JsonValueKind.Object ||
+            !args.TryGetProperty("functionDeclaration", out var declaration) || declaration.ValueKind != JsonValueKind.String ||
+            !args.TryGetProperty("objectId", out var objectId) || objectId.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(objectId.GetString()) || objectId.GetString()!.Length > 256 ||
+            !args.TryGetProperty("returnByValue", out var byValue) || byValue.ValueKind != JsonValueKind.True)
+            return false;
+        foreach (var prop in args.EnumerateObject())
+            if (prop.Name is not ("functionDeclaration" or "objectId" or "returnByValue" or "arguments")) return false;
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(declaration.GetString()!.Replace("\r\n", "\n"))));
+        const string armHash = "5DC7715D0E1D6D25F47B6198355F4AEFE499799D305B39D4D3F5BAC2D6A2373B";
+        const string readHash = "829BD56D7F1A0A60AED4685883F4680B8867512966D388219B036BF8FF2DB6AB";
+        if (digest == readHash)
+            return !args.TryGetProperty("arguments", out var empty) ||
+                (empty.ValueKind == JsonValueKind.Array && empty.GetArrayLength() == 0);
+        if (digest != armHash || !args.TryGetProperty("arguments", out var items) ||
+            items.ValueKind != JsonValueKind.Array || items.GetArrayLength() != 2) return false;
+        var a = items[0]; var b = items[1];
+        if (a.ValueKind != JsonValueKind.Object || b.ValueKind != JsonValueKind.Object ||
+            a.EnumerateObject().Count() != 1 || b.EnumerateObject().Count() != 1 ||
+            !a.TryGetProperty("value", out var filename) || filename.ValueKind != JsonValueKind.String ||
+            !b.TryGetProperty("value", out var bytes) || bytes.ValueKind != JsonValueKind.Number ||
+            !bytes.TryGetInt64(out var length) || length <= 0) return false;
+        var name = filename.GetString()!;
+        return name.Length is > 0 and <= 260 && name.IndexOfAny(new[] { '/', '\\', ':', '\0' }) < 0;
+    }
+
     async Task<object?> Run(JsonElement q)
     {
         switch (q.GetProperty("op").GetString()) {
@@ -164,12 +195,15 @@ sealed class Card : NativeWindow
             case "adapter":
                 if (!OnCreator()) throw new InvalidOperationException();
                 var method = q.GetProperty("method").GetString();
-                if (method is not ("DOM.enable" or "DOM.getDocument" or "DOM.querySelectorAll" or
-                    "DOM.setFileInputFiles" or "Runtime.evaluate")) throw new InvalidOperationException();
                 var path = new Uri(page.Source).AbsolutePath;
                 if (!path.StartsWith(dy ? "/creator-micro/content/" : "/platform/post/", StringComparison.Ordinal))
                     throw new InvalidOperationException();
-                var result = await page.CallDevToolsProtocolMethodAsync(method, q.GetProperty("args").GetRawText());
+                var args = q.GetProperty("args");
+                if (method == "Runtime.callFunctionOn") {
+                    if (dy || !AllowedFileHandoffCall(args)) throw new InvalidOperationException();
+                } else if (method is not ("DOM.enable" or "DOM.getDocument" or "DOM.querySelectorAll" or
+                    "DOM.setFileInputFiles" or "Runtime.evaluate")) throw new InvalidOperationException();
+                var result = await page.CallDevToolsProtocolMethodAsync(method, args.GetRawText());
                 // The file selector adapter needs only the root id, never the page tree.
                 if (method == "DOM.getDocument") {
                     using var doc = JsonDocument.Parse(result);

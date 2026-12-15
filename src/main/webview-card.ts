@@ -6,6 +6,13 @@ type Packet = { kind?: string; id?: number; value?: unknown; ok?: boolean; url?:
 type Job = { resolve: (value: unknown) => void; reject: (error: Error) => void; timeout: NodeJS.Timeout };
 type Layout = { visible: false } | { visible: true; x: number; y: number; width: number; height: number; exclude: number[][] };
 
+/** Hidden native pages can defer the site's own file handlers and cannot supply a reliable fill receipt. */
+export function canStartNativeDraftFill(
+  windowVisible: boolean, windowMinimized: boolean, cardVisible: boolean, pageVisible: boolean
+): boolean {
+  return windowVisible && !windowMinimized && cardVisible && pageVisible;
+}
+
 /** Private child process pipes only. The renderer cannot issue script or protocol commands. */
 export class WebViewCard implements AdapterWebContentsLike {
   private readonly child;

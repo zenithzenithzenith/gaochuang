@@ -479,7 +479,8 @@ function createWechatChannelsMockPage(opts = {}) {
 
       // 上传完成后的视频/封面预览区
       if (state.uploadState === 'completed') {
-        shadow.appendChild(createMockNode('video', { rect: { width: 320, height: 180 } }));
+        shadow.appendChild(createMockNode('video', { attrs: { src: 'blob:offline-fixture' }, rect: { width: 320, height: 180 } }));
+        shadow.appendChild(createMockNode('div', { attrs: { role: 'status' }, text: '上传完成' }));
         const coverWrap = createMockNode('div', {
           attrs: { class: state.unifiedCover ? 'vertical-cover-wrap unified' : 'vertical-cover-wrap' },
           text: state.unifiedCover ? '个人主页和分享卡片(3:4)' : '3:4 封面'
@@ -627,6 +628,9 @@ function createWechatChannelsMockPage(opts = {}) {
             return { result: { objectId: 'obj-video-input' } };
           }
           return { result: {} };
+        }
+        if (method === 'Runtime.callFunctionOn') {
+          return { result: { value: params.arguments ? { armed: true } : { trustedChange: true, fileMatches: false } } };
         }
         if (method === 'DOM.setFileInputFiles') {
           const files = params?.files || [];

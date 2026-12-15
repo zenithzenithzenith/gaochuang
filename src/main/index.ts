@@ -3,7 +3,7 @@ import { nativeVideoDeliveryKey, nativeVideoReceiptMatches, youtubeVideoTargetKe
 import { hashNativeDeliveryFile } from './native-video-delivery-file';
 import { assertRevisionRelinkTarget, relinkRevisionMedia } from './relink-revision-media';
 import { observeEditorOperations, trackEditorDocument } from './editor-document';
-import { WebViewCard } from './webview-card';
+import { WebViewCard, canStartNativeDraftFill } from './webview-card';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -123,11 +123,16 @@ import {
   type RectBounds,
   type ResolvedDropTarget,
   type WorkspaceGeometrySnapshot,
+  editorWriteOutcome,
   workflowWriteDraftKey,
   type WorkflowWriteUpdate
 } from '../shared/creator-prototype';
 import { CreatorSessionStore } from './creator-session-store';
-import { resolveXhsDeliveryDraft } from '../shared/xhs-image-bindings';
+import {
+  inferXhsDeliveryMode,
+  inferXhsSavedReceiptMode,
+  resolveXhsDeliveryDraft
+} from '../shared/xhs-image-bindings';
 import type { CreatorComposerDraft } from '../shared/creator-session';
 import { createModelHost, type ModelHost } from './services/model-host';
 import { createWindowsModelCipher } from './services/windows-model-cipher';
@@ -185,6 +190,7 @@ import {
 import {
   fillWechatChannelsDraft,
   inspectWechatChannelsPage,
+  checkWechatChannelsUpload,
   saveWechatChannelsDraft,
   snapshotWechatChannelsDom,
   verifyWechatChannelsReopenedDraft,
@@ -594,7 +600,7 @@ let creatorPreview = false;
 let creatorMotionSequence = 0;
 let workflowLayout: { id: string; finish: (ready: boolean) => void } | null = null;
 let workflowWriting = false;
-type PageFillReceipt = { draftKey: string; pageKey: string; requestId: string };
+type PageFillReceipt = { draftKey: string; pageKey: string; requestId: string; state: 'written' | 'partial' };
 let workflowWritten: { requestId: string; keys: Map<PlatformId, PageFillReceipt> } | null = null;
 const lastPageFills = new Map<PlatformId, PageFillReceipt>();
 const activePageWrites = new Set<PlatformId>();
@@ -3552,6 +3558,28 @@ function registerIpcHandlers(
     return res;
   });
 
+  ipcMain.handle('wechat-channels:check-upload', async (event): Promise<AdapterResult> => {
+    const platform = 'wechat-channels';
+    const runtime = platforms.get(platform);
+    const unavailable: AdapterResult = { ok: false, platform, status: 'editor_not_ready',
+      message: '请保持稿窗窗口可见，完整展开视频号工作卡，再核对当前视频。' };
+    if (event.sender !== dockView?.webContents || !runtime || !canRefreshPlatformCard(platform, runtime)) return unavailable;
+    if (workflowWriting || activePageWrites.has(platform)) return {
+      ok: false, platform, status: 'busy', message: '正在写入编辑页，结束后再核对当前视频。'
+    };
+    const wc = runtime.native ?? runtime.view.webContents;
+    const pageKey = runtime.editorDocument.key();
+    const isCurrent = () => Boolean(pageKey && pageKey === runtime.editorDocument.key() &&
+      canRefreshPlatformCard(platform, runtime) && mainWindow?.isVisible() && !mainWindow?.isMinimized());
+    const pageVisible = () => wc.executeJavaScript("document.visibilityState === 'visible'").catch(() => false);
+    if (!isCurrent() || !await pageVisible() || !isCurrent()) return unavailable;
+    const result = await checkWechatChannelsUpload(wc);
+    if (!isCurrent() || !await pageVisible() || !isCurrent()) return {
+      ok: false, platform, status: 'editor_changed', message: '核对期间编辑页已切换或不可见，旧页面结果未采用。'
+    };
+    return result;
+  });
+
   const fillEditorPage = async (payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }): Promise<AdapterResult & { editorKey?: string }> => {
       if (payload.platform === 'youtube') {
         return {
@@ -3573,12 +3601,26 @@ function registerIpcHandlers(
       if (!runtime || runtime.view.webContents.isDestroyed()) {
         return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
       }
+      if (runtime.native) {
+        const isAvailable = (pageVisible: boolean) => canStartNativeDraftFill(
+          Boolean(mainWindow?.isVisible()), Boolean(mainWindow?.isMinimized()),
+          canRefreshPlatformCard(payload.platform, runtime), pageVisible
+        );
+        const before = runtime.editorDocument.key();
+        const pageVisible = isAvailable(true) && await runtime.native.executeJavaScript<boolean>(
+          "document.visibilityState === 'visible'"
+        ).catch(() => false);
+        if (!before || before !== runtime.editorDocument.key() || !isAvailable(pageVisible === true)) {
+          return { ok: false, platform: payload.platform, status: 'editor_not_ready',
+            message: '请恢复稿窗窗口并让平台卡片完整展开在画布内，再填入。页面尚不可见或已切换，未选择文件、未写入网页。' };
+        }
+      }
       const observer = observeEditorOperations(runtime.view.webContents, runtime.editorDocument.key);
       const nativeObserver = runtime.native && observeEditorOperations(runtime.native, runtime.editorDocument.key);
       const editor = observer.wc;
       const finalize = async (result: AdapterResult): Promise<AdapterResult & { editorKey?: string }> => {
         await refreshPlatformStatusOnce(payload.platform).catch(() => false);
-        if (!result.ok) return result;
+        if (editorWriteOutcome(result) === 'blocked') return result;
         const editorKey = (nativeObserver ?? observer).verifiedKey();
         return editorKey ? { ...result, editorKey } : { ok:false, platform:payload.platform, status:'editor_changed',
           message:'写入期间网页已变化，不能确认当前页已写入；请核对右侧，再重试。' };
@@ -3595,11 +3637,18 @@ function registerIpcHandlers(
         const article = await fillSocialArticleDraft(editor, payload.platform, photoDraft, curProj.material.images);
         return finalize(article);
       }
+      const boundPlatformVideoId = payload.draft.videoAssetId ??
+        curProj.notes.find(note => note.kind === 'video' && note.boundPlatformIds.includes(payload.platform))?.id ??
+        null;
+      const articleDraftWithVideo = boundPlatformVideoId && !payload.draft.videoAssetId &&
+        (payload.platform === 'csdn' || payload.platform === 'zhihu' || payload.platform === 'juejin')
+        ? { ...payload.draft, videoAssetId: boundPlatformVideoId }
+        : payload.draft;
       const res =
         payload.platform === 'xhs'
           ? await fillXhsDraft(editor, (workflowWriting ? payload.draft : resolveXhsDeliveryDraft(curProj, payload.draft)), curProj.material.images, resolveVideoDraftMedia(curProj, payload.draft).videoPath)
           : payload.platform === 'csdn'
-            ? await fillCsdnDraft(editor, payload.draft, payload.images)
+            ? await fillCsdnDraft(editor, articleDraftWithVideo, payload.images)
             : payload.platform === 'douyin'
               ? await fillDouyinDraft(nativeObserver?.wc ?? editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft))
               : payload.platform === 'kuaishou'
@@ -3623,11 +3672,13 @@ function registerIpcHandlers(
           timestamp_ms: Date.now()
         });
       }
-      if (res.ok && payload.draft.videoAssetId && (payload.platform === 'zhihu' || payload.platform === 'juejin')) {
+      if (res.ok && boundPlatformVideoId && (payload.platform === 'zhihu' || payload.platform === 'juejin' || payload.platform === 'csdn')) {
         return { ...res, ok:false, status:'manual_video_pending',
           message: payload.platform === 'zhihu'
             ? '知乎文字和已验证的图片已填入；视频尚未插入正文，请在右侧「视频」入口完成封面与插入。本地视频仍在。'
-            : '掘金文字和已验证的图片已填入；视频尚未插入正文，请在右侧视频入口选择上传或视频链接。本地视频仍在。' };
+            : payload.platform === 'juejin'
+              ? '掘金文字和已验证的图片已填入；视频尚未插入正文，请在右侧视频入口选择上传或视频链接。本地视频仍在。'
+              : 'CSDN 标题、正文与已选图片已填入，但视频未填入（当前未接入 CSDN 视频上传或正文插视频）。本地视频仍在。' };
       }
       return finalize(res);
   };
@@ -3641,8 +3692,9 @@ function registerIpcHandlers(
     try {
       const draftKey = workflowWriteDraftKey(ensureProjectLoaded(), platform);
       const result = await fillEditorPage(payload);
-      if (result.ok && result.editorKey) {
-        lastPageFills.set(platform, { draftKey, pageKey: result.editorKey, requestId:'' });
+      const state = editorWriteOutcome(result);
+      if (state !== 'blocked' && result.editorKey && result.editorKey === platforms.get(platform)?.editorDocument.key()) {
+        lastPageFills.set(platform, { draftKey, pageKey: result.editorKey, requestId:'', state });
       }
       return result;
     } finally { activePageWrites.delete(platform); }
@@ -3722,24 +3774,31 @@ function registerIpcHandlers(
             continue;
           }
           const result = await fillEditorPage({ platform, draft, images: current.material.images });
+          const state = editorWriteOutcome(result);
           if (workflowWriteDraftKey(ensureProjectLoaded(), platform) !== draftKey) {
             send(platform, 'blocked', '写入期间本地稿已修改，网页回执只对应旧版。请先核对右侧，再重试；不会覆盖旧稿。');
-          } else if (result.ok && result.editorKey && result.editorKey === platforms.get(platform)?.editorDocument.key()) {
-            const receipt = { draftKey, pageKey: result.editorKey, requestId };
+          } else if (state !== 'blocked' && result.editorKey && result.editorKey === platforms.get(platform)?.editorDocument.key()) {
+            const receipt = { draftKey, pageKey: result.editorKey, requestId, state };
             written.set(platform, receipt);
             lastPageFills.set(platform, receipt);
-            send(platform, 'written', result.message, draftKey);
+            send(platform, state, result.message, draftKey);
           } else {
-            send(platform, 'blocked', result.ok ? '网页已变化，请重新核对并写入。' : [result.message, ...(result.manualSteps ?? [])].join(' '));
+            send(platform, 'blocked', state !== 'blocked' ? '网页已变化，请重新核对并写入。' : [result.message, ...(result.manualSteps ?? [])].join(' '));
           }
         } catch {
           send(platform, 'blocked', '写入中断，请检查对应编辑页后重试；不会自动发布。');
         }
       }
       const current = ensureProjectLoaded();
-      const confirmed = run.platformIds.filter(platform => verifiedWorkflowPage(platform, written.get(platform), workflowWriteDraftKey(current, platform))).length;
-      const pending = run.platformIds.length - confirmed;
-      return { ok: pending === 0, message: '已写入 '+confirmed+'/'+run.platformIds.length+' 个编辑页'+
+      const activeReceipts = run.platformIds.flatMap(platform => {
+        const receipt = written.get(platform);
+        return receipt && verifiedWorkflowPage(platform, receipt, workflowWriteDraftKey(current, platform)) ? [receipt] : [];
+      });
+      const confirmed = activeReceipts.filter(receipt => receipt.state === 'written').length;
+      const partial = activeReceipts.filter(receipt => receipt.state === 'partial').length;
+      const pending = run.platformIds.length - confirmed - partial;
+      return { ok: pending === 0 && partial === 0, message: '完整写入 '+confirmed+'/'+run.platformIds.length+' 个编辑页'+
+        (partial ? '；'+partial+' 个文案已写入、视频待确认' : '')+
         (pending ? '；'+pending+' 个需处理，见各卡片提示' : '')+'。未发布。' };
     } finally {
       workflowWriting = false;
@@ -3873,11 +3932,20 @@ function registerIpcHandlers(
       const curProj = ensureProjectLoaded();
       const res =
         payload.platform === 'xhs'
-          ? await verifyXhsReopenedDraft(runtime.view.webContents, payload.draft, curProj.material.images, {
-              draftId: curProj.status.xhsDraftId,
-              draftEditUrl: curProj.status.xhsSavedDraftUrl,
-              imageSources: curProj.status.xhsSavedImageSources
-            })
+          ? await (() => {
+              const expectedCreationType = inferXhsDeliveryMode(curProj, payload.draft);
+              const savedReceiptCreationType = inferXhsSavedReceiptMode(curProj.status);
+              const sameModeReceipt = Boolean(
+                savedReceiptCreationType && savedReceiptCreationType === expectedCreationType
+              );
+              return verifyXhsReopenedDraft(runtime.view.webContents, payload.draft, curProj.material.images, {
+                creationType: expectedCreationType,
+                savedReceiptCreationType: sameModeReceipt ? savedReceiptCreationType : undefined,
+                draftId: sameModeReceipt ? curProj.status.xhsDraftId : null,
+                draftEditUrl: sameModeReceipt ? curProj.status.xhsSavedDraftUrl : null,
+                imageSources: sameModeReceipt ? curProj.status.xhsSavedImageSources : undefined
+              });
+            })()
           : payload.platform === 'csdn'
             ? await verifyCsdnReopenedDraft(runtime.view.webContents, payload.draft, payload.images, {
                 draftEditUrl: curProj.status.csdnDraftUrl,

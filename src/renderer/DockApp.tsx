@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom';
 import { nativeVideoDeliveryKey, nativeVideoReceiptMatches } from '../shared/native-video-delivery';
-import { workflowWriteDraftKey, type WorkflowWriteUpdate } from '../shared/creator-prototype';
+import { isRecordedWorkflowWrite, workflowWriteDraftKey, type WorkflowWriteUpdate } from '../shared/creator-prototype';
 import { isBundledDemoRelease } from '../shared/fact-check';
 import type { DeliveryStep, EditorDeliveryFeedback } from '../shared/editor-delivery';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -52,6 +52,11 @@ import {
 import { FloatingToolDock, type ToolId } from './components/FloatingToolDock';
 import { EditorPlatformStrip } from './components/EditorPlatformStrip';
 import { CreatorDockPanel, type ConnectionTarget, type EditorPlatformActions, type ModelPendingAction, type NoteDraftInput, type WorkbenchSectionId } from './creator/production';
+import {
+  inferXhsDeliveryMode,
+  inferXhsSavedReceiptMode,
+  resolveXhsImageIds
+} from '../shared/xhs-image-bindings';
 import { toWorkbenchNote } from './creator/note-view';
 import type { ModelSettingsView } from '../shared/model-types';
 import type { ModelSettingsAction } from '../shared/types';
@@ -716,12 +721,43 @@ export const DockApp: React.FC = () => {
         const now = formatNowShort();
         const latest = projectRef.current ?? cur;
         if (platform === 'xhs') {
+          const filledMode =
+            res.details?.deliveryMode === 'photo' ||
+            res.details?.deliveryMode === 'article' ||
+            res.details?.deliveryMode === 'video'
+              ? res.details.deliveryMode
+              : undefined;
+          const savedMode = inferXhsSavedReceiptMode(latest.status);
+          const filledDraft = saved.project.drafts.xhs;
+          const resolvedFilledImages = resolveXhsImageIds(filledDraft, saved.project.notes, saved.project.material.images);
+          const savedContent = latest.status.xhsSavedContent;
+          const matchesSaved = Boolean(
+            savedMode &&
+            filledMode &&
+            savedMode === filledMode &&
+            savedContent &&
+            savedContent.title.trim() === filledDraft.title.trim() &&
+            savedContent.body.trim() === filledDraft.body.trim() &&
+            (filledMode !== 'photo' || JSON.stringify(resolvedFilledImages) === JSON.stringify(savedContent.imageIds))
+          );
           await persistProject({
             ...latest,
             status: {
               ...latest.status,
               xhsFilledAt: now,
               xhsFillSummary: res.message,
+              ...(filledMode ? { xhsFilledCreationType: filledMode } : {}),
+              ...(!matchesSaved
+                ? {
+                    xhsDraftVerifiedAt: null,
+                    xhsDraftId: null,
+                    xhsSavedDraftUrl: undefined,
+                    xhsSavedContent: undefined,
+                    xhsSavedImageSources: undefined,
+                    xhsSavedCreationType: undefined,
+                    xhsVerifyMethod: 'none' as const
+                  }
+                : {}),
               xhsBannerObserved: Boolean(res.details?.bannerObserved) || cur.status.xhsBannerObserved,
               xhsBannerText: String(res.details?.bannerText || cur.status.xhsBannerText || '')
             }
@@ -845,6 +881,12 @@ export const DockApp: React.FC = () => {
         const now = formatNowShort();
         const latest = projectRef.current ?? cur;
         if (platform === 'xhs') {
+          const savedCreationType =
+            res.details?.creationType === 'photo' ||
+            res.details?.creationType === 'article' ||
+            res.details?.creationType === 'video'
+              ? res.details.creationType
+              : 'photo';
           await persistProject({
             ...latest,
             status: {
@@ -854,6 +896,7 @@ export const DockApp: React.FC = () => {
               xhsSavedDraftUrl: typeof res.details?.draftEditUrl === 'string' ? res.details.draftEditUrl : undefined,
               xhsSavedContent: res.details?.savedContent as ProjectDocument['status']['xhsSavedContent'],
               xhsSavedImageSources: Array.isArray(res.details?.imageSources) ? res.details.imageSources.filter((src): src is string => typeof src === 'string') : undefined,
+              xhsSavedCreationType: savedCreationType,
               xhsVerifyMethod: 'indexeddb-receipt' as const
             }
           });
@@ -969,10 +1012,16 @@ export const DockApp: React.FC = () => {
     setBusyAction(`verify-${platform}`);
     setDelivery(platform, 'verify', 'pending', '正在核对右侧页面的稿件。');
     try {
+      const currentXhsMode = inferXhsDeliveryMode(cur, cur.drafts.xhs);
+      const savedXhsMode = inferXhsSavedReceiptMode(cur.status);
       const targetDraft =
         platform === 'csdn'
           ? { ...cur.drafts.csdn, ...cur.status.csdnSavedContent }
-          : platform === 'xhs' ? { ...cur.drafts.xhs, ...cur.status.xhsSavedContent } : cur.drafts[platform];
+          : platform === 'xhs'
+            ? savedXhsMode === currentXhsMode && cur.status.xhsSavedContent
+              ? { ...cur.drafts.xhs, ...cur.status.xhsSavedContent }
+              : cur.drafts.xhs
+            : cur.drafts[platform];
       const res = await window.gaoChuangApi.verifyReopenedDraft(
         platform,
         targetDraft,
@@ -1186,7 +1235,7 @@ export const DockApp: React.FC = () => {
     const receipt = workflowWrites[id];
     if (!project || !receipt || receipt.requestId !== workflow?.requestId) continue;
     if (receipt.draftKey === workflowWriteDraftKey(project, id)) freshReceipts[id] = receipt;
-    else if (receipt.state === 'written') staleWrites.add(id);
+    else if (isRecordedWorkflowWrite(receipt.state)) staleWrites.add(id);
   }
   const currentDeliveryFeedback = { ...deliveryFeedback };
   for (const id of staleWrites) {
@@ -1195,7 +1244,21 @@ export const DockApp: React.FC = () => {
     }
   }
   const writtenCount = workflowTargets.filter(id => freshReceipts[id]?.state === 'written').length;
-  const writable = workflowTargets.some(id => freshReceipts[id]?.state !== 'written' && workflow?.results[id]?.status === 'succeeded' && !workflow.results[id]?.conflictWithManualEdit && !creatorRuntime.pendingCandidatesByPlatform[id] && !['youtube', 'tiktok', 'wechat-mp', 'devto'].includes(id));
+  const writable = workflowTargets.some(id => !isRecordedWorkflowWrite(freshReceipts[id]?.state) && workflow?.results[id]?.status === 'succeeded' && !workflow.results[id]?.conflictWithManualEdit && !creatorRuntime.pendingCandidatesByPlatform[id] && !['youtube', 'tiktok', 'wechat-mp', 'devto'].includes(id));
+  const handleCheckVideoUpload = async () => {
+    if (busyAction || workflowWriteLock.current) return;
+    const id = 'wechat-channels';
+    setBusyAction('check-video-upload');
+    setDelivery(id, 'upload-check', 'pending', '正在读取当前投稿页，不会重新上传。');
+    try {
+      const result = await window.gaoChuangApi.checkWechatChannelsUpload();
+      setDelivery(id, 'upload-check', result.ok ? 'success' : 'warning', result.message);
+    } catch {
+      setDelivery(id, 'upload-check', 'warning', '暂时无法读取当前投稿页。没有重新选文件或改稿。');
+    } finally {
+      setBusyAction(null);
+    }
+  };
   const writeWorkflow = async () => {
     if (!workflow?.finishedAt || workflowWriteLock.current || busyAction) return;
     workflowWriteLock.current = true;
@@ -1406,6 +1469,7 @@ export const DockApp: React.FC = () => {
       onSaveWorkspaceDraft: () => void handleSavePlatformDraft(id),
       onOpenDraftBox: () => handleOpenPlatformDraftBox(id),
       onVerifyReopened: () => void handleVerifyReopened(id),
+      onCheckVideoUpload: id === 'wechat-channels' ? () => { void handleCheckVideoUpload(); } : undefined,
       onOpenEditorPage: () => {
         if (id === 'youtube') {
           window.gaoChuangApi.focusPlatformCard('youtube');
@@ -1439,7 +1503,19 @@ export const DockApp: React.FC = () => {
                   ? BILIBILI_UPLOAD_URL
                   : id === 'wechat-channels'
                     ? WECHAT_CHANNELS_UPLOAD_URL
-                    : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
+                    : (() => {
+                        const cur = projectRef.current;
+                        if (!cur) return 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=article';
+                        if (cur.drafts.xhs.videoAssetId) {
+                          return 'https://creator.xiaohongshu.com/publish/publish?target=video';
+                        }
+                        const hasImgs =
+                          resolveXhsImageIds(cur.drafts.xhs, cur.notes, cur.material.images).length > 0 ||
+                          cur.drafts.xhs.imageIds.length > 0;
+                        return hasImgs
+                          ? 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image'
+                          : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=article';
+                      })()
         );
       },
       onCopyBody: () => {
@@ -1588,7 +1664,7 @@ export const DockApp: React.FC = () => {
               const receipt = freshReceipts[id];
               const output = workflow.results[id];
               const status = staleWrites.has(id) ? '待重新写入' : receipt?.state === 'written' ? '已写入' : receipt?.state === 'writing' ? '写入中' :
-                receipt?.state === 'queued' ? '等待' : receipt?.state === 'blocked' ? '待处理' :
+                receipt?.state === 'queued' ? '等待' : receipt?.state === 'partial' ? '文案已写入 · 视频待确认' : receipt?.state === 'blocked' ? '待处理' :
                 (output?.conflictWithManualEdit || creatorRuntime.pendingCandidatesByPlatform[id]) ? '候选稿待采纳' :
                 output?.status === 'succeeded' ? (['youtube', 'tiktok', 'wechat-mp', 'devto'].includes(id) ? '卡片内交付' : '待写入') : '未生成';
               return <button key={id} type="button" title={receipt?.message ?? output?.error?.message ?? status}
@@ -1598,7 +1674,7 @@ export const DockApp: React.FC = () => {
           {workflow.finishedAt && staleWrites.size > 0 ? <p role="status">本地稿已修改，旧回执不计入当前写入。请核对网页旧稿，再重试。</p> : workflow.finishedAt && lastFeedback?.message && <p role="status">{lastFeedback.message}</p>}
           {workflow.finishedAt && workflowTargets.map(id => {
             const receipt = freshReceipts[id];
-            return receipt?.state === 'blocked'
+            return receipt?.state === 'blocked' || receipt?.state === 'partial'
               ? <p key={id}><strong>{PLATFORM_DISPLAY_NAMES[id]}：</strong>{receipt.message}</p>
               : null;
           })}

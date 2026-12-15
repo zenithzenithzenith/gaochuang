@@ -11,6 +11,7 @@ import {
 } from '../../shared/creator-contract';
 import {
   type NoteDropResult,
+  isRecordedWorkflowWrite,
   workflowWriteDraftKey,
   type WorkflowWriteUpdate,
   type WorkspaceCardSnapshot
@@ -1628,7 +1629,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             : loginPhase === 'expired' ? '二维码已过期'
             : loginPhase === 'scan' ? '等待微信扫码' : browserLoginUrl || (pageStatus?.webView2 && pageStatus.state === 'login_required') ? '需要登录' : null;
           const previous = !card.collapsed ? workflowWrites[card.platform] : undefined;
-          const stale = previous?.state === 'written' && project &&
+          const stale = previous && isRecordedWorkflowWrite(previous.state) && project &&
             previous.draftKey !== workflowWriteDraftKey(project, card.platform);
           const write = stale ? { ...previous, state:'blocked', message:'本地稿已修改，旧版回执不计入当前写入。' } : previous;
 
@@ -1699,7 +1700,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         </span>
                       ) : write ? (
                         <div className="workspace-write-badge" data-state={write.state} role="status" title={write.message}>
-                          {card.displayName} · {stale ? '待重新写入' : write.state === 'queued' ? '等待' : write.state === 'writing' ? '写入中' : write.state === 'written' ? '已写入' : '待处理'}
+                          {card.displayName} · {stale ? '待重新写入' : write.state === 'queued' ? '等待' : write.state === 'writing' ? '写入中' : write.state === 'written' ? '已写入' : write.state === 'partial' ? '文案已写入 · 视频待确认' : '待处理'}
                         </div>
                       ) : <span className="workspace-card-toolbar-label">{card.displayName}</span>}
                       {pageStatus?.webView2 && pageStatus.state === 'unknown' && !loginHint && (

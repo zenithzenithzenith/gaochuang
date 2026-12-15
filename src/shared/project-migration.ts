@@ -63,6 +63,7 @@ export const LEGACY_V5_PROJECT_VERSION = 5;
 export const MAX_PROJECT_REVISIONS = 25;
 
 const XHS_VERIFY_METHODS = new Set(['none', 'indexeddb-receipt', 'reopen-check', 'manual']);
+const XHS_CREATION_TYPES = new Set(['photo', 'article', 'video']);
 const CSDN_VERIFY_METHODS = new Set(['none', 'save-banner', 'reopen-check', 'manual']);
 const WEB_VIDEO_STAGES = new Set([
   'idle',
@@ -653,6 +654,12 @@ function sanitizeStatus(raw: unknown, projectFilePath: string): DeliveryStageSta
     ...(imageSources(raw.csdnSavedImageSources) ? { csdnSavedImageSources: imageSources(raw.csdnSavedImageSources) } : {}),
     ...(imageSources(raw.xhsSavedImageSources) ? { xhsSavedImageSources: imageSources(raw.xhsSavedImageSources) } : {}),
     ...(typeof raw.xhsSavedDraftUrl === 'string' ? { xhsSavedDraftUrl: raw.xhsSavedDraftUrl } : {}),
+    ...(typeof raw.xhsFilledCreationType === 'string' && XHS_CREATION_TYPES.has(raw.xhsFilledCreationType)
+      ? { xhsFilledCreationType: raw.xhsFilledCreationType as DeliveryStageStatus['xhsFilledCreationType'] }
+      : {}),
+    ...(typeof raw.xhsSavedCreationType === 'string' && XHS_CREATION_TYPES.has(raw.xhsSavedCreationType)
+      ? { xhsSavedCreationType: raw.xhsSavedCreationType as DeliveryStageStatus['xhsSavedCreationType'] }
+      : {}),
     ...(xhsSaved && typeof xhsSaved.title === 'string' && typeof xhsSaved.body === 'string' ? {
       xhsSavedContent: { title: xhsSaved.title, body: xhsSaved.body, imageIds: Array.isArray(xhsSaved.imageIds)
         ? xhsSaved.imageIds.filter((id): id is string => typeof id === 'string') : [] }

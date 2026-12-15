@@ -273,6 +273,9 @@ function createBilibiliPage(opts = {}) {
     clicks: [],
     attachedVideoFiles: [],
     attachedCoverFiles: [],
+    decoyValue: opts.initialDecoy ?? '',
+    descriptionMissing: Boolean(opts.descriptionMissing),
+    pageSwitched: false,
     loadURLCalls: []
   };
 
@@ -304,6 +307,11 @@ function createBilibiliPage(opts = {}) {
 
     if (state.loginRequired) return body;
 
+    if (state.pageSwitched) {
+      body.appendChild(createElement('div', { text: '稿件管理列表页' }));
+      return body;
+    }
+
     if (state.layoutBroken) {
       body.appendChild(createElement('button', { text: '立即投稿', onClick: () => recordClick('立即投稿') }));
       return body;
@@ -314,6 +322,20 @@ function createBilibiliPage(opts = {}) {
       createElement('input', { attrs: { type: 'file', accept: 'video/mp4,video/*', class: 'bili-upload-input' } })
     );
     body.appendChild(uploadWrap);
+
+    if (opts.includeDecoyEditable) {
+      const decoyWrap = createElement('div', { attrs: { class: 'activity-banner' } });
+      decoyWrap.appendChild(
+        createElement('div', {
+          attrs: { contenteditable: 'true', 'data-placeholder': '活动备注' },
+          getText: () => state.decoyValue,
+          setText: (v) => {
+            state.decoyValue = v;
+          }
+        })
+      );
+      body.appendChild(decoyWrap);
+    }
 
     const titleWrap = createElement('div', { attrs: { class: 'video-title-wrap' } });
     titleWrap.appendChild(
@@ -330,23 +352,25 @@ function createBilibiliPage(opts = {}) {
     );
     body.appendChild(titleWrap);
 
-    const descWrap = createElement('div', { attrs: { class: 'video-desc' } });
-    descWrap.appendChild(
-      createElement('div', {
-        attrs: { contenteditable: 'true', 'data-placeholder': '请输入简介' },
-        getText: () => state.descriptionValue,
-        setText: (v) => {
-          state.descriptionValue = v;
-        },
-        onFocus: (el) => {
-          activeElement = el;
-        },
-        onClick: (el) => {
-          activeElement = el;
-        }
-      })
-    );
-    body.appendChild(descWrap);
+    if (!state.descriptionMissing) {
+      const descWrap = createElement('div', { attrs: { class: 'video-desc' } });
+      descWrap.appendChild(
+        createElement('div', {
+          attrs: { contenteditable: 'true', 'data-placeholder': '请输入简介' },
+          getText: () => state.descriptionValue,
+          setText: (v) => {
+            state.descriptionValue = v;
+          },
+          onFocus: (el) => {
+            activeElement = el;
+          },
+          onClick: (el) => {
+            activeElement = el;
+          }
+        })
+      );
+      body.appendChild(descWrap);
+    }
 
     if (!state.noTagInput) {
       const tagWrap = createElement('div', { attrs: { class: 'bili-tag-area' } });
@@ -407,6 +431,7 @@ function createBilibiliPage(opts = {}) {
             recordClick('确定');
             state.coverApplied = true;
             state.coverModalOpen = false;
+            opts.onCoverConfirm?.(state);
           }
         })
       );
@@ -446,7 +471,10 @@ function createBilibiliPage(opts = {}) {
     async executeJavaScript(code) {
       if (state.uploadState === 'uploading' && String(code).includes('uploadState')) {
         state.uploadPollCount += 1;
-        if (state.uploadPollCount >= state.uploadPollsBeforeComplete) state.uploadState = 'completed';
+        if (state.uploadPollCount >= state.uploadPollsBeforeComplete) {
+          state.uploadState = 'completed';
+          opts.onUploadComplete?.(state);
+        }
       }
       const body = rebuildDom();
       const doc = {
@@ -635,6 +663,7 @@ test('验证页：停在人工确认，不绕过安全验证', async (t) => {
   assert.equal(page.state.publishClickCount, 0);
 });
 
+
 test('上传中：无完成回执时返回 upload_in_progress', async (t) => {
   const fixtures = createTempVideoFixtures();
   t.after(() => fixtures.cleanup());
@@ -649,6 +678,7 @@ test('上传中：无完成回执时返回 upload_in_progress', async (t) => {
   assertFallback(res);
   assert.equal(page.state.publishClickCount, 0);
 });
+
 
 test('上传失败：明确返回 upload_failed 并保留稿件', async (t) => {
   const fixtures = createTempVideoFixtures();
@@ -684,6 +714,7 @@ test('草稿按钮缺失：仅在明确控件存在时才允许存稿', async (t
   assert.equal(page.state.draftClickCount, 0);
   assert.equal(page.state.publishClickCount, 0);
 });
+
 
 test('存草稿→重开核对：分别报告已填入、已保存待复核、重开后已核对；重开不符要报错', async (t) => {
   const fixtures = createTempVideoFixtures();
@@ -742,5 +773,102 @@ test('无独立标签框时回退为简介内话题，仍可核对草稿', async
   for (const tag of draft.topics) assert.ok(page.state.descriptionValue.includes(`#${tag}`));
   const verified = await verifyBilibiliReopenedDraft(page.wc, draft, media);
   assert.equal(verified.ok, true, verified.message);
+  assert.equal(page.state.publishClickCount, 0);
+});
+
+test('锁定真实可见简介框：忽略前面无关的 contenteditable 区域，保持完整正文', async (t) => {
+  const fixtures = createTempVideoFixtures();
+  t.after(() => fixtures.cleanup());
+  const page = createBilibiliPage({
+    uploadPollsBeforeComplete: 0,
+    includeDecoyEditable: true,
+    initialDecoy: '无关可编辑区原有文字'
+  });
+  const draft = makeDraft({
+    body: '第一行简介完整内容\n第二行关键参数说明'
+  });
+
+  const res = await fillBilibiliDraft(page.wc, draft, withMedia(fixtures), optsFor(page));
+  assert.equal(res.ok, true, res.message);
+  assert.equal(res.status, 'filled_awaiting_confirm');
+  assert.equal(page.state.decoyValue, '无关可编辑区原有文字', '不得写入前方无关可编辑区');
+  assert.equal(page.state.descriptionValue, draft.body);
+  assert.equal(page.state.publishClickCount, 0);
+});
+
+test('上传与封面后简介截断（即使保留话题后缀）：必须判失败并保留本地稿和媒体', async (t) => {
+  const fixtures = createTempVideoFixtures();
+  t.after(() => fixtures.cleanup());
+  const page = createBilibiliPage({
+    uploadPollsBeforeComplete: 1,
+    noTagInput: true,
+    onCoverConfirm: (state) => {
+      state.descriptionValue = `${state.descriptionValue.slice(0, 6)} #视频创作 #效率工具`;
+    }
+  });
+  const draft = makeDraft({
+    body: '这是一段必须完整保留的长简介正文，不能只写进前六个字就误报成功。'
+  });
+  const media = withMedia(fixtures);
+  const beforeDraft = JSON.stringify(draft);
+
+  const res = await fillBilibiliDraft(page.wc, draft, media, optsFor(page));
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 'field_verify_failed');
+  assert.match(res.message, /简介回读不完整|截断/);
+  assert.equal(res.details.localPreserved, true);
+  assert.equal(res.details.titleMatch, true);
+  assert.equal(res.details.descMatch, false);
+  assert.equal(JSON.stringify(draft), beforeDraft);
+  assertFallback(res);
+  assert.equal(page.state.publishClickCount, 0);
+});
+
+test('上传与封面后简介框消失或页面切换重建：不得误报成功', async (t) => {
+  const fixtures = createTempVideoFixtures();
+  t.after(() => fixtures.cleanup());
+
+  const vanishedPage = createBilibiliPage({
+    uploadPollsBeforeComplete: 1,
+    onCoverConfirm: (state) => {
+      state.descriptionMissing = true;
+    }
+  });
+  const vanishedRes = await fillBilibiliDraft(vanishedPage.wc, makeDraft(), withMedia(fixtures), optsFor(vanishedPage));
+  assert.equal(vanishedRes.ok, false);
+  assert.equal(vanishedRes.status, 'editor_changed');
+  assert.match(vanishedRes.message, /简介框已消失/);
+  assert.equal(vanishedRes.details.localPreserved, true);
+
+  const rebuiltPage = createBilibiliPage({
+    uploadPollsBeforeComplete: 1,
+    onCoverConfirm: (state) => {
+      state.pageSwitched = true;
+      state.url = 'https://member.bilibili.com/platform/upload-manager/video';
+    }
+  });
+  const rebuiltRes = await fillBilibiliDraft(rebuiltPage.wc, makeDraft(), withMedia(fixtures), optsFor(rebuiltPage));
+  assert.equal(rebuiltRes.ok, false);
+  assert.equal(rebuiltRes.status, 'editor_changed');
+  assert.equal(rebuiltRes.details.localPreserved, true);
+  assert.equal(rebuiltPage.state.publishClickCount, 0);
+});
+
+test('最终页缺少上传完成回执：即使标题与简介匹配也不能报成功', async (t) => {
+  const fixtures = createTempVideoFixtures();
+  t.after(() => fixtures.cleanup());
+  const page = createBilibiliPage({
+    uploadPollsBeforeComplete: 1,
+    onCoverConfirm: (state) => {
+      state.uploadState = 'idle';
+    }
+  });
+
+  const res = await fillBilibiliDraft(page.wc, makeDraft(), withMedia(fixtures), optsFor(page));
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 'upload_unverified');
+  assert.match(res.message, /上传完成回执/);
+  assert.equal(res.details.uploadConfirmed, false);
+  assert.equal(res.details.localPreserved, true);
   assert.equal(page.state.publishClickCount, 0);
 });

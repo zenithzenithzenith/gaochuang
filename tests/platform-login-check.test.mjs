@@ -12,7 +12,7 @@ const wx = 'https://channels.weixin.qq.com/platform/post/create';
 
 function page(url, text = '', accept = '', disabled = false) {
   const file = {
-    tagName: 'INPUT', accept, disabled, getAttribute: () => null,
+    tagName: 'INPUT', accept, disabled, isConnected: true, getAttribute: () => null,
     closest: () => null, matches: () => disabled
   };
   const querySelectorAll = sel => accept && (sel === '*' || sel === 'input[type=file]' ||

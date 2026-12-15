@@ -7,18 +7,47 @@ const draft = { platform:'xhs', title:'草稿核对', body:PREFIX + '\n\n正文�
 const PHOTO = 'https://images.example.invalid/old.jpg';
 
 function xhsPage({
-  url = 'https://creator.xiaohongshu.com/publish/publish?draftId=001',
+  creationType,
+  url,
   title = draft.title, body = draft.body, src = PHOTO, trustedPreview = true,
+  previewImages, tags = [], hasTitleInput = true, hasBodyEditor = true,
+  hasStartWritingButton = false, hasBodyMedia = false,
   beforeRows, afterRows, click = null
 } = {}) {
+  let targetParam = '';
+  try {
+    targetParam = url ? new URL(url).searchParams.get('target') || '' : '';
+  } catch {}
+  const resolvedType = creationType ?? (targetParam === 'article' ? 'article' : targetParam === 'video' ? 'video' : 'photo');
+  const pageUrl = url ?? (
+    resolvedType === 'article'
+      ? 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=article'
+      : 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image&draftId=001'
+  );
+  const resolvedPreviews = previewImages ?? (
+    resolvedType === 'photo' && src
+      ? [{ src, width: 800, height: 600, insideUploadPreview: trustedPreview }]
+      : []
+  );
+  const isBlankEditor = !String(title || '').trim() && !String(body || '').trim() &&
+    tags.length === 0 && !hasBodyMedia && !resolvedPreviews.some(img => img.insideUploadPreview);
   let clicked = false;
   return {
-    getURL: () => url,
+    getURL: () => pageUrl,
     isDestroyed: () => false,
     executeJavaScript: async script => {
       if (script.includes('const href = location.href')) {
-        return { url, state:'editor_ready', hasTitleInput:true, hasBodyEditor:true,
-          titleValue:title, bodyText:body, tags:[], previewImages:[{src,insideUploadPreview:trustedPreview}], bannerObserved:false, bannerText:'' };
+        return {
+          url: pageUrl, state: 'editor_ready', creationType: resolvedType, isBlankEditor,
+          bannerObserved: false, bannerText: '',
+          hasFileInput: resolvedType === 'photo' || resolvedType === 'video',
+          hasImageFileInput: resolvedType === 'photo',
+          hasVideoFileInput: resolvedType === 'video',
+          hasStartWritingButton, hasArticleTab: true, hasImageTab: true, hasVideoTab: true,
+          hasVideoReceipt: false, hasVideoUploading: false, hasBodyMedia,
+          hasTitleInput, hasBodyEditor, titleValue: title, bodyText: body, tags,
+          previewImages: resolvedPreviews
+        };
       }
       if (script.includes("const dbName = 'draft-database-v1'")) return clicked ? afterRows : beforeRows;
       if (script.includes('const btns =')) {
@@ -86,4 +115,40 @@ test('XHS saves the current right-hand text and captures the identities actually
   assert.match(result.details.draftEditUrl, /draftId=001/);
   assert.deepEqual(result.details.imageSources, [PHOTO]);
   assert.equal(result.details.savedContent.body, edited);
+});
+
+test('XHS article mode rejects a photo receipt even with the same title and body', async () => {
+  const articleDraft = { platform:'xhs', title:draft.title, body:draft.body, imageIds:[], topics:[] };
+  const result = await verifyXhsReopenedDraft(
+    xhsPage({ creationType:'article', title:articleDraft.title, body:articleDraft.body }),
+    articleDraft,
+    [],
+    {
+      draftId:'001',
+      draftEditUrl:'https://creator.xiaohongshu.com/publish/publish?from=menu&target=image&draftId=001',
+      imageSources:[PHOTO],
+      savedReceiptCreationType:'photo'
+    }
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'reopen_mismatch');
+  assert.equal(result.details.creationType, 'article');
+  assert.equal(result.details.identityMismatch, true);
+});
+
+test('XHS article mode does not mark content-only matches as verified when save is unverified', async () => {
+  const articleDraft = { platform:'xhs', title:draft.title, body:draft.body, imageIds:[], topics:[] };
+  const result = await verifyXhsReopenedDraft(
+    xhsPage({ creationType:'article', title:articleDraft.title, body:articleDraft.body }),
+    articleDraft,
+    [],
+    { creationType:'article' }
+  );
+  assert.equal(result.ok, false);
+  assert.notEqual(result.status, 'reopen_verified');
+  assert.equal(result.status, 'article_reopen_unverified');
+  assert.equal(result.details.creationType, 'article');
+  assert.equal(result.details.titleMatch, true);
+  assert.equal(result.details.bodyMatch, true);
+  assert.equal(result.details.identityMatch, false);
 });
