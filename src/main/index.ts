@@ -107,11 +107,15 @@ import {
 import {
   clampNoteToBoard,
   computeWorkflowBoardBounds,
+  computeWorkflowChoreographyTimings,
   isWorkspaceFoldCorner,
   MIN_CAMERA_ZOOM
 } from '../shared/workspace-layout';
 import {
   computeCreatorPanelGeometry,
+  computeCreatorMotionFrame,
+  CREATOR_SHOULDER_PERCENT,
+  CREATOR_SHADOW_INSET,
   creatorViewBounds,
   resolveNoteDropTarget,
   type CreatorContourPayload,
@@ -606,12 +610,32 @@ let mainWindow: BaseWindow | null = null;
 let uiView: WebContentsView | null = null;
 let canvasClipView: View | null = null;
 let dockBackdropView: View | null = null;
-let creatorBackdropView: View | null = null;
 let dockView: WebContentsView | null = null;
 let creatorPanelView: WebContentsView | null = null;
 let dragOverlayView: WebContentsView | null = null;
 let shieldView: WebContentsView | null = null;
 let manualShieldActive = false;
+let canvasDragSequence = 0;
+let canvasDragLease: { ticket: number; owner: WebViewCard; armed: boolean } | null = null;
+
+function beginCanvasDragLease(): void {
+  if (canvasDragLease) return;
+  const owner = [...platforms.values()].find(rt => rt.nativeVisible && rt.native && !rt.native.isDestroyed())?.native;
+  if (!owner) return;
+  const ticket = ++canvasDragSequence;
+  canvasDragLease = { ticket, owner, armed: false };
+  owner.setCanvasDrag(ticket);
+}
+
+function endCanvasDragLease(notifyRenderer = false): void {
+  const lease = canvasDragLease;
+  if (!lease) return;
+  canvasDragLease = null;
+  lease.owner.setCanvasDrag(0);
+  if (notifyRenderer && lease.armed && uiView && !uiView.webContents.isDestroyed()) {
+    uiView.webContents.send('shield:pointer', { type: 'up', buttons: 0, contentX: 0, contentY: 0, screenX: 0, screenY: 0 });
+  }
+}
 let selectionShieldActive = false;
 let ctrlCameraActive = false;
 let shiftZoomActive = false;
@@ -622,7 +646,7 @@ const creatorSession = new CreatorSessionStore(options.workspaceStoreDir);
 let creatorPanelOpen = creatorSession.open;
 let creatorPreview = false;
 let creatorMotionSequence = 0;
-let creatorLiveContour: CreatorContourPayload | null = null;
+let creatorMotionPosition = creatorPanelOpen ? 0 : 1;
 let liveDockBackdrop: { x: number; y: number; width: number; height: number; radius: number } | null = null;
 let workflowLayout: { id: string; finish: (ready: boolean) => void } | null = null;
 let workflowWriting = false;
@@ -753,13 +777,29 @@ function layoutNativeCards() {
   });
 
   // 2. Active full/partial input shields and drag overlay
-  for (const v of [shieldView, dragOverlayView]) {
+  // Input-only Electron shields never punch holes in the native page pixels.
+  const shieldBounds = shieldView?.getVisible() ? shieldView.getBounds() : null;
+  const canvasMouseCapture = Boolean(shieldBounds?.width && shieldBounds.height &&
+    (ctrlCameraActive || shiftZoomActive || altFocusActive || selectionShieldActive || manualShieldActive));
+  const canvasCaptureBounds = shieldBounds && {
+    l: px(shieldBounds.x), t: px(shieldBounds.y),
+    r: px(shieldBounds.x + shieldBounds.width), b: px(shieldBounds.y + shieldBounds.height)
+  };
+  for (const v of [dragOverlayView]) {
     if (!v?.getVisible()) continue;
     const b = v.getBounds();
     if (b.width > 0 && b.height > 0) {
       overlayShapes.push({ k: 'r', l: px(b.x), t: px(b.y), r: px(b.x + b.width), b: px(b.y + b.height) });
     }
   }
+
+  // A late geometry frame must not bring the blue glass back after release.
+  const selection = manualShieldActive ? workspaceGeometry.marqueeRect : undefined;
+  const marquee = selection && selection.width > 1 && selection.height > 1 ? {
+    l: px(selection.x), t: px(selection.y),
+    r: px(selection.x+selection.width), b: px(selection.y+selection.height),
+    stroke: Math.max(1, px(1))
+  } : undefined;
 
   // 3. Left dock rounded pill/panel (exact rounded region, no square corner cutouts)
   if (dockView?.getVisible() && currentDockState !== 'hidden') {
@@ -778,41 +818,29 @@ function layoutNativeCards() {
     }
   }
 
-  // 4. Bottom creator bar: strictly exclude ONLY the visible arch/sheet silhouette (NEVER the 14px shadow inset!)
+  // The CSS sheet and the native cut use the same bottom-centered motion geometry.
   if (creatorPanelView?.getVisible()) {
-    if (creatorLiveContour) {
-      const vb = creatorPanelView.getBounds();
-      const l = vb.x + creatorLiveContour.x;
-      const t = vb.y + creatorLiveContour.y;
-      const w = creatorLiveContour.width;
-      const h = creatorLiveContour.height;
-      if (w > 0 && h > 0) {
-        overlayShapes.push({
-          k: 'arch',
-          l: px(l),
-          t: px(t),
-          r: px(l + w),
-          b: px(t + h),
-          rx: px(creatorLiveContour.rx),
-          ry: px(creatorLiveContour.ry)
-        });
-      }
-    } else {
-      const g = computeCreatorPanelGeometry(viewport, creatorPanelOpen, scale, false);
-      if (g.width > 0 && g.height > 0) {
-        const rx = creatorPanelOpen ? g.radius : g.width * 0.28;
-        const ry = creatorPanelOpen ? g.radius : g.height;
-        overlayShapes.push({
-          k: 'arch',
-          l: px(g.x),
-          t: px(g.y),
-          r: px(g.x + g.width),
-          b: px(g.y + g.height),
-          rx: px(rx),
-          ry: px(ry)
-        });
-      }
-    }
+    const host = creatorPanelView.getBounds();
+    // The committed host size is the renderer's physical clipping boundary.
+    // Do not recompute it from a newer resize than the host has received.
+    const g = computeCreatorPanelGeometry(viewport, creatorPanelOpen, scale, !!creatorMotion);
+    const sheetWidth = Math.max(0, host.width - 2 * CREATOR_SHADOW_INSET);
+    const sheetHeight = Math.max(0, host.height - CREATOR_SHADOW_INSET);
+    const f = creatorMotion
+      ? computeCreatorMotionFrame(sheetWidth, sheetHeight, creatorMotionPosition)
+      : { sx: 1, sy: 1, rx: creatorPanelOpen ? g.radius : g.width * CREATOR_SHOULDER_PERCENT / 100, ry: creatorPanelOpen ? g.radius : g.height };
+    const w = sheetWidth * f.sx;
+    const h = sheetHeight * f.sy;
+    const left = host.x + (host.width - w) / 2;
+    const bottom = host.y + host.height;
+    // Shrink by one device pixel in motion: a small overlap is preferable to
+    // exposing an unpainted crescent if Chromium commits a frame after the HWND.
+    const edge = creatorMotion ? Math.max(2, px(2)) : 0;
+    overlayShapes.push({
+      k: 'arch', l: px(left) + edge, t: px(bottom - h) + edge,
+      r: px(left + w) - edge, b: px(bottom),
+      rx: Math.max(0, px(f.rx * f.sx) - edge), ry: Math.max(0, px(f.ry * f.sy) - edge)
+    });
   }
 
   for (const [id, rt] of platforms) {
@@ -827,7 +855,7 @@ function layoutNativeCards() {
     const z = workspaceGeometry.cards.find(c => c.platform === id)?.zOrder ?? 0;
     const coverShapes: NativeExcludeShape[] = workspaceGeometry.cards
       .filter(c => (c.visible || c.collapsed) && c.zOrder > z)
-      .map(c => c.collapsed || !isWebViewPlatform(c.platform) ? c : { ...c, y: c.y - 24, height: c.height + 24 })
+      .map(c => ({ ...c, y: c.y - (c.headerInset ?? 0), height: c.height + (c.headerInset ?? 0) }))
       .filter(b => b.width > 0 && b.height > 0)
       .map(b => ({
         k: 'rr' as const,
@@ -839,7 +867,7 @@ function layoutNativeCards() {
         ry: px(12)
       }));
     const exclude = [...overlayShapes, ...coverShapes];
-    rt.native.layout({ visible: true, x: px(bounds.x), y: px(y), width: px(bounds.width), height: px(bounds.height), exclude });
+    rt.native.layout({ visible: true, x: px(bounds.x), y: px(y), width: px(bounds.width), height: px(bounds.height), exclude, canvasMouseCapture, canvasCaptureBounds, marquee });
   }
 }
 
@@ -975,40 +1003,30 @@ function solveCubicBezier(x1: number, y1: number, x2: number, y2: number, x: num
 
 function raiseTopmostViews(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  layoutNativeCards();
   const anyShield = manualShieldActive || selectionShieldActive || ctrlCameraActive || shiftZoomActive || altFocusActive;
   const shieldAboveDock = manualShieldActive || ctrlCameraActive || shiftZoomActive;
 
-  if (anyShield && !shieldAboveDock && shieldView && !shieldView.webContents.isDestroyed()) {
-    mainWindow.contentView.addChildView(shieldView);
-  }
-
-  const raiseDock = () => {
-    if (dockBackdropView) {
-      mainWindow!.contentView.addChildView(dockBackdropView);
-    }
-    if (dockView && !dockView.webContents.isDestroyed()) {
-      mainWindow!.contentView.addChildView(dockView);
-    }
+  const layers: View[] = [];
+  const append = (view: View | null) => { if (view) layers.push(view); };
+  const appendWeb = (view: WebContentsView | null) => {
+    if (view && !view.webContents.isDestroyed()) layers.push(view);
   };
+  if (anyShield && !shieldAboveDock) appendWeb(shieldView);
+  append(dockBackdropView);
+  appendWeb(dockView);
+  appendWeb(creatorPanelView);
+  if (shieldAboveDock) appendWeb(shieldView);
+  if (activeNoteDrag) appendWeb(dragOverlayView);
 
-  const raiseCreator = () => {
-    if (creatorBackdropView) mainWindow!.contentView.addChildView(creatorBackdropView);
-    if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
-      mainWindow!.contentView.addChildView(creatorPanelView);
-    }
-  };
-
-  // Keep the bottom handle reachable even when a narrow window's sidebar crosses the center.
-  raiseDock();
-  raiseCreator();
-
-  if (shieldAboveDock && shieldView && !shieldView.webContents.isDestroyed()) {
-    mainWindow.contentView.addChildView(shieldView);
-  }
-
-  if (activeNoteDrag && dragOverlayView && !dragOverlayView.webContents.isDestroyed()) {
-    mainWindow.contentView.addChildView(dragOverlayView);
+  const children = mainWindow.contentView.children;
+  const first = children.length - layers.length;
+  const changeOrder = first < 0 || layers.some((layer, i) => children[first + i] !== layer);
+  if (changeOrder) for (const layer of layers) mainWindow.contentView.addChildView(layer);
+  layoutNativeCards();
+  // Do not reparent the creator or input view on each animation/layout callback.
+  // Cross-compositor z-order only needs a native repair when the order changed.
+  if (changeOrder) for (const runtime of platforms.values()) {
+    if (runtime.nativeVisible) runtime.native?.reassertOrder();
   }
 }
 
@@ -1122,32 +1140,18 @@ const LIGHT_PILL_BACKDROP = 'rgba(238, 241, 246, 0.20)';
 const DARK_PILL_BACKDROP = 'rgba(24, 24, 26, 0.22)';
 const PILL_BLUR = 22;
 
-// Chromium's CSS blur cannot reach a sibling WebContentsView. Frost only
-// the settled sheet: the animated elliptical shoulders cannot be clipped
-// accurately by View.setBorderRadius, and must never expose a rectangle.
-function syncCreatorBackdrop(): void {
-  if (!creatorBackdropView || !mainWindow || mainWindow.isDestroyed()) return;
-  if (currentTheme !== 'dark' || !creatorPanelOpen || creatorMotion) {
-    creatorBackdropView.setVisible(false);
-    return;
-  }
-  const { x, y, width, height, radius } = computeCreatorPanelGeometry(
-    mainWindow.getContentBounds(), true, getCurrentWindowDpiScale()
-  );
-  // Extend the two lower corners past the window's flat bottom edge.
-  creatorBackdropView.setBounds({ x, y, width, height: height + radius });
-  creatorBackdropView.setBorderRadius(radius);
-  creatorBackdropView.setVisible(true);
-}
-
+// The material and shadow live in one renderer. No sibling blur layer can lag behind on resize.
 function syncCreatorPanelGeometry(broadcast = true, restoredFocusTarget: FocusRestoreTarget | null = null): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const state = buildCreatorPanelState(restoredFocusTarget);
 
   if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
-    creatorPanelView.setBounds(creatorViewBounds(state.bounds));
-    creatorPanelView.setVisible(true);
-    syncCreatorBackdrop();
+    const next = creatorViewBounds(state.bounds);
+    const previous = creatorPanelView.getBounds();
+    if (next.x !== previous.x || next.y !== previous.y || next.width !== previous.width || next.height !== previous.height) {
+      creatorPanelView.setBounds(next);
+    }
+    if (!creatorPanelView.getVisible()) creatorPanelView.setVisible(true);
   }
   raiseTopmostViews();
   if (broadcast) {
@@ -1195,7 +1199,7 @@ function finishCreatorMotion(id: number): void {
   if (!creatorMotion || creatorMotion.id !== id) return;
   clearTimeout(creatorMotion.timeout);
   creatorMotion = undefined;
-  creatorLiveContour = null;
+  creatorMotionPosition = creatorPanelOpen ? 0 : 1;
   syncCreatorPanelGeometry();
 }
 
@@ -1212,6 +1216,7 @@ function setCreatorPanelOpen(nextOpen: boolean, intent: 'explicit' | 'preview' |
   if (creatorSession.open !== persistOpen) creatorSession.setOpen(persistOpen);
   if (wasOpen !== nextOpen) {
     if (creatorMotion) clearTimeout(creatorMotion.timeout);
+    // Keep the previous committed position until the renderer paints this motion.
     const id = ++creatorMotionSequence;
     // Release the expanded hit area even if the renderer reloads or stops painting.
     creatorMotion = { id, timeout: setTimeout(() => finishCreatorMotion(id), 1200) };
@@ -1889,6 +1894,15 @@ function clearShiftHoldTimer(): void {
   }
 }
 
+function scheduleShiftZoom(): void {
+  if (shiftZoomActive || shiftHoldTimer) return;
+  // Ignore quick IME toggles or uppercase typing.
+  shiftHoldTimer = setTimeout(() => {
+    shiftHoldTimer = null;
+    setShiftZoomMode(true);
+  }, 180);
+}
+
 function setShiftZoomMode(active: boolean): void {
   if (!active) {
     clearShiftHoldTimer();
@@ -1922,7 +1936,7 @@ function attachCtrlCameraListener(wc: Electron.WebContents): void {
     }
 
     if (input.key === 'Control') {
-      if (input.type === 'keyDown' && !input.alt && !input.shift) {
+      if (input.type === 'keyDown' && !input.alt) {
         setShiftZoomMode(false);
         setCtrlCameraMode(true);
       } else if (input.type === 'keyUp') {
@@ -1933,13 +1947,7 @@ function attachCtrlCameraListener(wc: Electron.WebContents): void {
 
     if (input.key === 'Shift') {
       if (input.type === 'keyDown' && !input.alt && !input.control && !input.meta) {
-        if (!shiftZoomActive && !shiftHoldTimer) {
-          // Require a deliberate Shift long-press (>=180ms) so quick IME toggle or uppercase typing never triggers zoom
-          shiftHoldTimer = setTimeout(() => {
-            shiftHoldTimer = null;
-            setShiftZoomMode(true);
-          }, 180);
-        }
+        scheduleShiftZoom();
       } else if (input.type === 'keyUp') {
         setShiftZoomMode(false);
       }
@@ -2034,9 +2042,6 @@ function ensureShieldView(): WebContentsView {
       e.preventDefault();
       window.shieldBridge.sendPointer({ type: 'wheel', screenX: e.screenX, screenY: e.screenY, buttons: e.buttons, deltaX: e.deltaX, deltaY: e.deltaY });
     }, { passive: false });
-    window.addEventListener('blur', () => {
-      window.shieldBridge.sendPointer({ type: 'up', screenX: 0, screenY: 0, buttons: 0 });
-    });
   </script></body></html>`;
 
   attachCtrlCameraListener(shieldView.webContents);
@@ -2053,6 +2058,11 @@ function setShieldState(
 ): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   manualShieldActive = active;
+  if (active) beginCanvasDragLease();
+  else {
+    endCanvasDragLease();
+    if (workspaceGeometry.marqueeRect) workspaceGeometry = { ...workspaceGeometry, marqueeRect: undefined };
+  }
   const sv = ensureShieldView();
 
   if (!active) {
@@ -2360,7 +2370,15 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
       sendCardStatus(runtime.lastStatus);
       if (kind === 'ready') startDomVisibilityPolling(platform, runtime);
     }, (keyEv) => {
-      if (keyEv.code === 'AltLeft') {
+      if (keyEv.code === 'Control') {
+        if (keyEv.down && mainWindow?.isVisible() && !mainWindow.isMinimized()) {
+          setShiftZoomMode(false);
+          setCtrlCameraMode(true);
+        } else if (!keyEv.down) setCtrlCameraMode(false);
+      } else if (keyEv.code === 'Shift') {
+        if (keyEv.down && mainWindow?.isVisible() && !mainWindow.isMinimized() && !ctrlCameraActive) scheduleShiftZoom();
+        else if (!keyEv.down) setShiftZoomMode(false);
+      } else if (keyEv.code === 'AltLeft') {
         setAltFocusMode(keyEv.down);
       } else if (keyEv.code === 'AltClick' && keyEv.down) {
         setAltFocusMode(false);
@@ -2379,6 +2397,21 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
           uiView.webContents.send('canvas:escape');
         }
       }
+    }, (pointer) => {
+      if (pointer.ticket) {
+        if (canvasDragLease?.ticket !== pointer.ticket || canvasDragLease.owner !== runtime.native) return;
+        if (pointer.type === 'up') endCanvasDragLease();
+      } else if (canvasDragLease?.armed && (pointer.type === 'move' || pointer.type === 'up')) return;
+      if ((!ctrlCameraActive && !shiftZoomActive && !altFocusActive && !selectionShieldActive && !manualShieldActive) ||
+        !mainWindow || mainWindow.isMinimized() || !mainWindow.isVisible() || !uiView || uiView.webContents.isDestroyed()) return;
+      const dip = screen.screenToDipPoint({ x: pointer.x, y: pointer.y });
+      const content = mainWindow.getContentBounds();
+      uiView.webContents.send('shield:pointer', {
+        type: pointer.type, screenX: dip.x, screenY: dip.y, contentX: dip.x - content.x, contentY: dip.y - content.y,
+        buttons: pointer.buttons, altKey: altFocusActive, deltaX: pointer.deltaX, deltaY: pointer.deltaY
+      });
+    }, (ticket) => {
+      if (canvasDragLease?.ticket === ticket && canvasDragLease.owner === runtime.native) canvasDragLease.armed = true;
     });
     void runtime.native.loadURL(PLATFORM_INITIAL_URLS[platform]).catch(() => {});
     return view;
@@ -2432,19 +2465,12 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
   });
 
   // Keep card zoom independent; while holding Ctrl, Ctrl+Wheel controls the canvas camera instead
-  wc.setVisualZoomLevelLimits(1, 3).catch(() => null);
+  wc.setVisualZoomLevelLimits(1, 1).catch(() => null);
   attachCtrlCameraListener(wc);
   wc.on('focus', () => {
     lastNonCreatorFocus = platform;
     broadcastCreatorPanelState(null);
   });
-  wc.on('zoom-changed', (_event, zoomDirection) => {
-    if (ctrlCameraActive) return;
-    const current = wc.getZoomFactor();
-    const delta = zoomDirection === 'in' ? 0.1 : -0.1;
-    applyZoom(platform, current + delta);
-  });
-
   wc.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt) {
       if (!input.shift && input.key.toLowerCase() === 'z') {
@@ -2455,19 +2481,9 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
         // Keep the page's own Ctrl+Z path (including richer editors) and retire the old write receipt.
         invalidatePageFill(platform, 'undo');
       }
-      if (input.key === '=' || input.key === '+') {
+      if (['=', '+', '-', '0'].includes(input.key)) {
+        // Browser zoom must not share the Ctrl canvas modifier.
         event.preventDefault();
-        applyZoom(platform, wc.getZoomFactor() + 0.1);
-        return;
-      }
-      if (input.key === '-') {
-        event.preventDefault();
-        applyZoom(platform, wc.getZoomFactor() - 0.1);
-        return;
-      }
-      if (input.key === '0') {
-        event.preventDefault();
-        applyZoom(platform, 1.0);
         return;
       }
     }
@@ -3149,7 +3165,7 @@ function registerIpcHandlers(
   });
 
   // Card bounds & resize/drag shield
-  ipcMain.on('cards:sync-bounds', (_event, cards: CardBoundsPayload[]) => {
+  const applyCardBounds = (cards: CardBoundsPayload[]) => {
     if (!mainWindow || mainWindow.isDestroyed() || !Array.isArray(cards)) return;
 
     const ordered = [...cards].sort((a, b) => (a.zOrder || 0) - (b.zOrder || 0));
@@ -3169,27 +3185,25 @@ function registerIpcHandlers(
       if (zChanged && !runtime.native) {
         hostView.addChildView(runtime.view);
       }
-      runtime.view.setBounds({
-        x: Math.round(item.x || 0),
-        y: Math.round(item.y || 0) - yOffset,
-        width: Math.max(0, Math.round(item.width || 0)),
-        height: Math.max(0, Math.round(item.height || 0))
-      });
+      const bounds = {
+        x: Math.round(item.x || 0), y: Math.round(item.y || 0) - yOffset,
+        width: Math.max(0, Math.round(item.width || 0)), height: Math.max(0, Math.round(item.height || 0))
+      };
+      const old = runtime.view.getBounds();
+      if (old.x !== bounds.x || old.y !== bounds.y || old.width !== bounds.width || old.height !== bounds.height) runtime.view.setBounds(bounds);
       if (runtime.native) runtime.nativeVisible = Boolean(item.visible);
-      else runtime.view.setVisible(Boolean(item.visible));
+      else if (runtime.view.getVisible() !== Boolean(item.visible)) runtime.view.setVisible(Boolean(item.visible));
     }
-    layoutNativeCards();
-
-    if (zChanged) {
-      raiseTopmostViews();
-    }
-  });
+    if (zChanged) raiseTopmostViews();
+    else layoutNativeCards();
+  };
+  ipcMain.on('cards:sync-bounds', (_event, cards: CardBoundsPayload[]) => applyCardBounds(cards));
 
   ipcMain.on('workspace:sync-geometry', (_event, snapshot: WorkspaceGeometrySnapshot) => {
     if (!snapshot || !Array.isArray(snapshot.cards)) return;
     workspaceGeometry = snapshot;
     workspaceGeometryReceived = true;
-    layoutNativeCards();
+    applyCardBounds(snapshot.cards.filter(card => isWebViewPlatform(card.platform)));
     for (const [platform, runtime] of platforms) {
       const visible = canRefreshPlatformCard(platform, runtime);
       if (visible === runtime.statusVisible) continue;
@@ -3197,6 +3211,7 @@ function registerIpcHandlers(
       if (visible) startDomVisibilityPolling(platform, runtime);
       else stopDomVisibilityPolling(runtime);
     }
+    if (snapshot.settling) return;
     const openCards = getOpenPlatformCards();
     if (currentProject && !workflowLayout) {
       currentProject = {
@@ -3300,7 +3315,9 @@ function registerIpcHandlers(
 
   ipcMain.on('creator:contour-frame', (event, contour: CreatorContourPayload | null) => {
     if (event.sender !== creatorPanelView?.webContents) return;
-    creatorLiveContour = contour;
+    if (!creatorMotion || !contour || contour.motionId !== creatorMotion.id ||
+        !Number.isFinite(contour.position) || contour.position < 0 || contour.position > 1) return;
+    creatorMotionPosition = contour.position;
     layoutNativeCards();
   });
 
@@ -3357,14 +3374,21 @@ function registerIpcHandlers(
     workflowPreparing = true;
     try {
       const pauseStage = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-      // Stage 1 (0~350ms): collapse bottom bar and smoothly expand left dock in overlapping motion
+      // Let the composer drain before opening the dock, then cue the canvas.
       setCreatorPanelOpen(false);
+      // Wait for the actual closing frame (or its bounded watchdog), not a timer racing the renderer.
+      const closingId = creatorMotion?.id;
+      while (closingId && creatorMotion?.id === closingId) await pauseStage(16);
+      const reduced = await event.sender.executeJavaScript(
+        "matchMedia('(prefers-reduced-motion: reduce)').matches"
+      ).catch(() => false);
+      if (currentDockState === 'hidden' && !reduced) {
+        animateDockToState('pill');
+        await pauseStage(480);
+      }
       if (currentDockState !== 'expanded') {
-        setTimeout(() => {
-          if (mainWindow && !mainWindow.isDestroyed() && currentDockState !== 'expanded') {
-            animateDockToState('expanded', false);
-          }
-        }, 40);
+        animateDockToState('expanded', reduced);
+        if (!reduced) await pauseStage(460);
       }
       if (!mainWindow || mainWindow.isDestroyed()) return reject('窗口已关闭，未调用模型。');
 
@@ -3380,13 +3404,12 @@ function registerIpcHandlers(
       for (const platform of targetIds) if (isWebViewPlatform(platform)) createPlatformView(platform, true);
       broadcastToUiViews('project:updated', currentProject);
 
-      // Overlap into Stage 2 (~150ms): begin canvas camera & staggered card choreography while dock finishes expanding
-      await pauseStage(140);
       if (!mainWindow || mainWindow.isDestroyed()) return reject('窗口已关闭，未调用模型。');
 
       const id = randomUUID();
       const ready = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), 8500);
+        const budget = computeWorkflowChoreographyTimings(targetIds.length).totalDurationMs + 2600;
+        const timer = setTimeout(() => resolve(false), budget);
         workflowLayout = { id, finish: (value) => { clearTimeout(timer); resolve(value); } };
         uiView?.webContents.send('workflow:arrange', {
           layoutId: id, platformIds: targetIds, dockWidth: getDockWebViewGeometry('expanded').width
@@ -3562,7 +3585,7 @@ function registerIpcHandlers(
   ipcMain.on(
     'shield:pointer-event',
     (
-      _event,
+      event,
       payload: {
         type: 'down' | 'move' | 'up' | 'wheel' | 'dblclick';
         screenX: number;
@@ -3574,6 +3597,8 @@ function registerIpcHandlers(
       }
     ) => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (event.sender !== shieldView?.webContents ||
+        (canvasDragLease?.armed && (payload.type === 'move' || payload.type === 'up'))) return;
       const content = mainWindow.getContentBounds();
       const contentX = Math.round(payload.screenX - content.x);
       const contentY = Math.round(payload.screenY - content.y);
@@ -3759,7 +3784,7 @@ function registerIpcHandlers(
 
   ipcMain.handle('cards:undo-edit', async (event, platform: unknown): Promise<boolean> => {
     if (event.sender !== uiView?.webContents || event.senderFrame !== event.sender.mainFrame ||
-      !isPlatformId(platform) || workflowWriting || activePageWrites.has(platform) ||
+      !isPlatformId(platform) || workflowPreparing || workflowWriting || activePageWrites.has(platform) ||
       !workspaceGeometry.cards.some(card => card.platform === platform && !card.collapsed && card.visible)) return false;
     const view = platforms.get(platform)?.view;
     if (!view || !(platforms.get(platform)?.nativeVisible ?? view.getVisible()) || view.webContents.isDestroyed()) return false;
@@ -5622,6 +5647,18 @@ function registerIpcHandlers(
             }));
           })()
         ];
+      } else if (menuId === 'undo') {
+        // Explicit targets: opening a native menu transfers focus away from the editor.
+        template = workspaceGeometry.cards
+          .filter(card => isWebViewPlatform(card.platform) && !card.collapsed && card.visible)
+          .sort((a, b) => b.zOrder - a.zOrder)
+          .map(({ platform }) => ({
+            label: '撤回 · ' + PLATFORM_DISPLAY_NAMES[platform],
+            enabled: !workflowPreparing && !workflowWriting && !activePageWrites.has(platform) &&
+              canRefreshPlatformCard(platform),
+            click: () => sendMenuCommand(('undo-card-' + platform) as AppMenuCommand)
+          }));
+        if (!template.length) template = [{ label: '请先展开网页卡片', enabled: false }];
       } else if (menuId === 'window') {
       template = [
         { label: '最小化', click: () => mainWindow?.minimize() },
@@ -5688,18 +5725,10 @@ function applyWindowTheme(theme: ThemeMode): void {
     }
   }
   applyDockGlassSurface(currentDockState);
-  syncCreatorBackdrop();
+  syncCreatorPanelGeometry(false);
 }
 
 function createCreatorPanelView(): WebContentsView {
-  try {
-    creatorBackdropView = new View();
-    creatorBackdropView.setVisible(false);
-    creatorBackdropView.setBackgroundColor(DARK_PILL_BACKDROP);
-    creatorBackdropView.setBackgroundBlur(PILL_BLUR);
-  } catch {
-    creatorBackdropView = null;
-  }
   creatorPanelView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -5942,6 +5971,7 @@ function createMainWindow(): void {
   });
 
   mainWindow.on('blur', () => {
+    if (!canvasDragLease?.armed) endCanvasDragLease(true);
     if (creatorPreview) setCreatorPanelOpen(false, 'preview');
     setCtrlCameraMode(false);
     setShiftZoomMode(false);
@@ -5968,7 +5998,7 @@ function createMainWindow(): void {
   };
   mainWindow.on('focus', refreshCsdnOnReturn);
   mainWindow.on('restore', refreshCsdnOnReturn);
-  mainWindow.on('restore', () => layoutNativeCards());
+  mainWindow.on('restore', () => syncCreatorPanelGeometry());
   mainWindow.on('hide', () => {
     if (activeNoteDrag) {
       cancelNoteDragSession('window-blur');
@@ -5976,7 +6006,7 @@ function createMainWindow(): void {
   });
 
   mainWindow.on('show', () => {
-    layoutNativeCards();
+    syncCreatorPanelGeometry();
     if (showRequestedLogged) return;
     showRequestedLogged = true;
     emitPerfEvent({
@@ -6006,6 +6036,7 @@ function createMainWindow(): void {
 
   mainWindow.on('closed', () => {
     clearShiftHoldTimer();
+    endCanvasDragLease();
     shiftZoomActive = false;
     ctrlCameraActive = false;
     selectionShieldActive = false;
@@ -6035,7 +6066,7 @@ function createMainWindow(): void {
     workspaceGeometryReceived = false;
     canvasClipView = null;
     dockBackdropView = null;
-    creatorBackdropView = null;
+    creatorMotionPosition = creatorPanelOpen ? 0 : 1;
     dockView = null;
     creatorPanelView = null;
     dragOverlayView = null;

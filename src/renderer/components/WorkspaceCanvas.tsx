@@ -29,6 +29,7 @@ import {
   computeFocusedCardLayout,
   computeWorkflowBoardBounds,
   computeWorkflowChoreographyTimings,
+  sampleWorkflowLanding,
   DEFAULT_NOTE_HEIGHT,
   DEFAULT_NOTE_WIDTH,
   fitWorkflowWebViewport,
@@ -48,7 +49,7 @@ import {
   type WorkspaceResizeDir
 } from '../../shared/workspace-layout';
 import type {
-  CardBoundsPayload,
+
   CardDblClickAction,
   DevtoAuthStatusView,
   ImageAsset,
@@ -135,10 +136,6 @@ function easeInOutCubic(t: number): number {
   return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
 }
 
-function easeOutCubic(t: number): number {
-  const u = clamp(t, 0, 1);
-  return 1 - Math.pow(1 - u, 3);
-}
 
 function lerpNum(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -233,6 +230,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const workflowLayoutAck = useRef<string | null>(null);
   const workflowFramedCards = useRef(new Set<PlatformId>());
+  const workflowFitScale = useRef(1);
+  const workflowArranging = useRef(false);
   const [workflowFitVersion, setWorkflowFitVersion] = useState(0);
   const [workflowWrites, setWorkflowWrites] = useState<Partial<Record<PlatformId, WorkflowWriteUpdate>>>({});
   const bodySlotRefs = useRef<Record<PlatformId, HTMLDivElement | null>>(createPlatformRecord(null));
@@ -353,6 +352,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const cancelWorkspaceMotion = useCallback(() => {
     motionTokenRef.current += 1;
+    workflowArranging.current = false;
     if (motionRafRef.current !== null) {
       cancelAnimationFrame(motionRafRef.current);
       motionRafRef.current = null;
@@ -485,6 +485,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       board
     );
     cameraRef.current = nextCam;
+    workflowFitScale.current = nextCam.zoom;
     setCamera(nextCam);
   }, [pages, project, workspaceSize.height, workspaceSize.width]);
 
@@ -579,7 +580,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       : { left: 0, top: 0, width: viewW, height: viewH };
 
     const geometryCards: WorkspaceCardSnapshot[] = [];
-    const payload: CardBoundsPayload[] = list.map((card) => {
+    for (const card of list) {
       const slot = bodySlotRefs.current[card.platform];
       const fallbackRect = getCardScreenRect(card, cameraRef.current);
       const rect = slot
@@ -634,21 +635,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         visible,
         collapsed: card.collapsed,
         zOrder: card.zOrder,
+        headerInset: slot ? Math.max(0, Math.round(rect.top - (slot.parentElement?.getBoundingClientRect().top ?? rect.top))) : 0,
         pageState
       });
 
-      return {
-        platform: card.platform,
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        width: w,
-        height: h,
-        visible,
-        zOrder: card.zOrder
-      };
-    });
-    window.gaoChuangApi.syncCardBounds(payload.filter((item) => PLATFORM_CARD_MODE[item.platform] === 'webview'));
+    }
     window.gaoChuangApi.syncWorkspaceGeometry({
+      settling: workflowArranging.current,
+      marqueeRect: marqueeRect ? { x: marqueeRect.left, y: marqueeRect.top, width: marqueeRect.width, height: marqueeRect.height } : undefined,
       canvasRect: {
         x: Math.round(canvasRectDom.left),
         y: Math.round(canvasRectDom.top),
@@ -658,7 +652,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       camera: { ...cameraRef.current },
       cards: geometryCards
     });
-  }, [getCardScreenRect, youtubeAuth?.authorized, wechatMpAuth?.authorized, wechatMpAuth?.configured, devtoAuth?.authorized, tiktokAuth?.authorized]);
+  }, [getCardScreenRect, marqueeRect, youtubeAuth?.authorized, wechatMpAuth?.authorized, wechatMpAuth?.configured, devtoAuth?.authorized, tiktokAuth?.authorized]);
 
   useEffect(() => {
     let active = true;
@@ -695,6 +689,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       setSelectedNoteIds([]);
       setWorkflowWrites({});
       workflowFramedCards.current = new Set(platformIds);
+      workflowFitScale.current = target.camera.zoom;
       zCounterRef.current = target.cards.reduce((z, card) => Math.max(z, card.zOrder), 20);
 
       const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -732,55 +727,46 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const timings = computeWorkflowChoreographyTimings(platformIds.length);
       const token = ++motionTokenRef.current;
       const startedAt = performance.now();
-      const midCamera: CameraState = {
-        panX: lerpNum(startCamera.panX, target.camera.panX, 0.92),
-        panY: lerpNum(startCamera.panY, target.camera.panY, 0.92),
-        zoom: lerpNum(startCamera.zoom, target.camera.zoom, 0.92)
-      };
-      const settleStart = Math.max(timings.cameraLeadDurationMs, timings.totalDurationMs - timings.settleDurationMs);
+      workflowArranging.current = true;
 
       const step = (now: number) => {
         if (motionTokenRef.current !== token) return;
         const elapsed = Math.max(0, now - startedAt);
         const done = elapsed >= timings.totalDurationMs;
 
-        // Overlapping camera choreography: smooth lead move + final gentle framing micro-settle
-        let frameCamera: CameraState;
-        if (done) {
-          frameCamera = target.camera;
-        } else if (elapsed <= timings.cameraLeadDurationMs) {
-          const ct = easeInOutCubic(elapsed / timings.cameraLeadDurationMs);
-          frameCamera = {
-            panX: lerpNum(startCamera.panX, midCamera.panX, ct),
-            panY: lerpNum(startCamera.panY, midCamera.panY, ct),
-            zoom: lerpNum(startCamera.zoom, midCamera.zoom, ct)
-          };
-        } else if (elapsed < settleStart) {
-          frameCamera = midCamera;
-        } else {
-          const st = easeOutCubic((elapsed - settleStart) / Math.max(1, timings.totalDurationMs - settleStart));
-          frameCamera = {
-            panX: lerpNum(midCamera.panX, target.camera.panX, st),
-            panY: lerpNum(midCamera.panY, target.camera.panY, st),
-            zoom: lerpNum(midCamera.zoom, target.camera.zoom, st)
-          };
-        }
+        const tCam = easeInOutCubic(elapsed / timings.cameraLeadDurationMs);
+        const frameCamera = tCam >= 1 ? target.camera : {
+          panX: lerpNum(startCamera.panX, target.camera.panX, tCam),
+          panY: lerpNum(startCamera.panY, target.camera.panY, tCam),
+          zoom: lerpNum(startCamera.zoom, target.camera.zoom, tCam)
+        };
+        if (done) workflowArranging.current = false;
 
         const frameCards = done
           ? target.cards
-          : target.cards.map((card) => {
+          : target.cards.filter(card => {
+              const idx = targetOrder.get(card.platform);
+              // Never mount a new native page at full size while it is waiting for its turn.
+              return idx === undefined || existingMap.has(card.platform) ||
+                elapsed >= timings.cardStartOffsetMs + idx * timings.staggerMs;
+            }).map((card) => {
               const idx = targetOrder.get(card.platform);
               if (idx === undefined) return card;
               const origin = startMap.get(card.platform);
               if (!origin) return card;
               const cardStart = timings.cardStartOffsetMs + idx * timings.staggerMs;
+              const prev = existingMap.get(card.platform);
+              if (prev && elapsed < cardStart) return prev;
               const rawT = (elapsed - cardStart) / timings.cardDurationMs;
-              const t = easeInOutCubic(rawT);
+              if (rawT >= 1) return card;
+              const { approach: t, reboundPx } = sampleWorkflowLanding(rawT);
+              // A card already in its slot still rises and lands.
+              const lift = (prev && !prev.collapsed ? 14 * Math.sin(Math.PI * t) : 0) / frameCamera.zoom;
               return {
                 ...card,
                 collapsed: false,
                 left: lerpNum(origin.left, card.left, t),
-                top: lerpNum(origin.top, card.top, t),
+                top: lerpNum(origin.top, card.top, t) - lift + reboundPx / frameCamera.zoom,
                 width: Math.max(LOGO_TILE_SIZE, lerpNum(origin.width, card.width, t)),
                 height: Math.max(LOGO_TILE_SIZE, lerpNum(origin.height, card.height, t))
               };
@@ -1028,16 +1014,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const ackId = workflowLayoutAck.current;
       workflowLayoutAck.current = null;
       requestAnimationFrame(() => {
-        syncNativeBounds(cardsRef.current);
         window.gaoChuangApi.ackWorkflowLayout(ackId);
       });
     }
+    if (workflowArranging.current) return;
     for (const card of cards) {
-      if (PLATFORM_CARD_MODE[card.platform] !== 'webview') continue;
-      const slot = bodySlotRefs.current[card.platform]?.getBoundingClientRect();
-      const targetZoom = workflowFramedCards.current.has(card.platform) && !card.collapsed && slot
-        ? Math.round(clamp(fitWorkflowWebViewport(slot.width, slot.height) * card.userZoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100
-        : Math.round(clamp(card.userZoom * camera.zoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
+      if (PLATFORM_CARD_MODE[card.platform] !== 'webview' || card.collapsed) continue;
+      const base = workflowFramedCards.current.has(card.platform)
+        ? fitWorkflowWebViewport(card.width * workflowFitScale.current, card.height * workflowFitScale.current) : 1;
+      const targetZoom = Math.round(clamp(card.userZoom * base, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
       if (Math.abs(lastAppliedZoomRef.current[card.platform] - targetZoom) >= 0.02) {
         lastAppliedZoomRef.current[card.platform] = targetZoom;
         void window.gaoChuangApi.setCardZoom(card.platform, targetZoom);
@@ -1241,6 +1226,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       groupOrigins,
       noteOrigins
     };
+    window.gaoChuangApi.setInteractionShield(true, "grabbing");
   }, [saveNoteLayouts]);
 
   const startNoteResize = useCallback((
@@ -1359,9 +1345,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const nextUserZoom = Math.round(clamp(hit.card.userZoom * zoomFactor, 0.5, 2.0) * 100) / 100;
       if (Math.abs(nextUserZoom - hit.card.userZoom) < 0.005) return;
 
-      const slot = bodySlotRefs.current[hit.card.platform]?.getBoundingClientRect();
-      const base = workflowFramedCards.current.has(hit.card.platform) && slot && PLATFORM_CARD_MODE[hit.card.platform] === 'webview'
-        ? fitWorkflowWebViewport(slot.width, slot.height) : cameraRef.current.zoom;
+      const base = workflowFramedCards.current.has(hit.card.platform) && PLATFORM_CARD_MODE[hit.card.platform] === 'webview'
+        ? fitWorkflowWebViewport(hit.card.width * workflowFitScale.current, hit.card.height * workflowFitScale.current) : 1;
       const combinedZoom = Math.round(clamp(nextUserZoom * base, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
       lastAppliedZoomRef.current[hit.card.platform] = combinedZoom;
       if (PLATFORM_CARD_MODE[hit.card.platform] === 'webview') {
@@ -1578,6 +1563,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
 
     if (cur.kind === 'pan') {
+      window.gaoChuangApi.setInteractionShield(false);
       if (cur.movedEnough) {
         persistWorkspaceLayout(cardsRef.current, cameraRef.current, true);
       }
@@ -1694,12 +1680,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
     const offShield = window.gaoChuangApi.onShieldPointer((ev: ShieldPointerEvent) => {
       if (ev.type === 'wheel') {
-        if (shiftZoomModeRef.current) {
-          applyHoveredCardWheelZoom(ev.contentX, ev.contentY, ev.deltaX || 0, ev.deltaY || 0);
-          return;
-        }
         if (ctrlModeRef.current) {
           applyCameraWheel(ev.contentX, ev.contentY, ev.deltaX || 0, ev.deltaY || 0);
+        } else if (shiftZoomModeRef.current) {
+          applyHoveredCardWheelZoom(ev.contentX, ev.contentY, ev.deltaX || 0, ev.deltaY || 0);
         }
         return;
       }
@@ -1752,6 +1736,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             origPanY: cam.panY,
             origZoom: cam.zoom
           };
+          window.gaoChuangApi.setInteractionShield(true, 'grabbing');
           return;
         }
 
@@ -1925,6 +1910,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         origPanY: cam.panY,
         origZoom: cam.zoom
       };
+      window.gaoChuangApi.setInteractionShield(true, 'grabbing');
       return;
     }
 
@@ -1964,7 +1950,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       if (e.ctrlKey || ctrlModeRef.current) {
         e.preventDefault();
         applyCameraWheel(e.clientX, e.clientY, e.deltaX, e.deltaY);
-      } else if (e.shiftKey || shiftZoomModeRef.current) {
+      } else if (shiftZoomModeRef.current) {
         e.preventDefault();
         applyHoveredCardWheelZoom(e.clientX, e.clientY, e.deltaX, e.deltaY);
       }
@@ -2113,17 +2099,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 </button>
               ) : (
                 <>
-                  {(!isNativeCardPlatform(card.platform) || write || focusedPlatform === card.platform) && (
+                  {write && (
+                    <span role="status" className="workspace-write-receipt">
+                      {card.displayName} · {write.message}
+                    </span>
+                  )}
+                  {(loginHint || browserLoginUrl || (pageStatus?.webView2 && pageStatus.state === 'unknown') || focusedPlatform === card.platform) && (
                     <div className="workspace-card-toolbar">
                       {loginHint ? (
                         <span className="workspace-card-toolbar-label" role="status" title={loginHint}>
                           {card.displayName} · {loginHint}
                         </span>
-                      ) : write ? (
-                        <div className="workspace-write-badge" data-state={write.state} role="status" title={write.message}>
-                          {card.displayName} · {previous?.state === 'partial' && card.platform === 'douyin' ? '图片待核对' : stale ? '待重新写入' : write.state === 'queued' ? '等待' : write.state === 'compressing' ? '智能压缩中' : write.state === 'writing' ? '写入中' : write.state === 'written' ? '已写入' : write.state === 'partial' ? '文案已写入 · 视频待确认' : '待处理'}
-                        </div>
-                      ) : <span className="workspace-card-toolbar-label">{card.displayName}</span>}
+                      ) : null}
                       {focusedPlatform === card.platform && (
                         <button
                           type="button"
@@ -2194,31 +2181,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         >
                           <span>浏览器打开</span>
                         </button>
-                      ) : !isNativeCardPlatform(card.platform) && (
-                        <button
-                          type="button"
-                          className="workspace-card-undo"
-                          aria-label={`撤销 ${card.displayName} 网页编辑`}
-                          title="撤销网页编辑（Ctrl+Z）"
-                          disabled={Boolean(isBouncing || write?.state === 'writing' || write?.state === 'queued')}
-                          onMouseDown={(event) => {
-                            event.stopPropagation();
-                            // A mouse click must not move focus out of the embedded editor.
-                            event.preventDefault();
-                          }}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void window.gaoChuangApi.undoCardEdit(card.platform).then((ok) => {
-                              if (!ok) onShowToast('网页未就绪或正在写入，暂不能撤销。');
-                            }).catch(() => onShowToast('暂时无法撤销网页编辑。'));
-                          }}
-                        >
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M9 6 4 11l5 5M4 11h10a5 5 0 0 1 5 5v2" />
-                          </svg>
-                          <span>撤销</span>
-                        </button>
-                      )}
+                      ) : null}
                     </div>
                   )}
                   <div

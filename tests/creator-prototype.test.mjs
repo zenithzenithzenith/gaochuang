@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   computeCreatorPanelGeometry,
+  computeCreatorMotionFrame,
+  CREATOR_DROP,
   creatorViewBounds,
   CREATOR_SHADOW_INSET,
   formatStrictDropOutput,
@@ -10,6 +12,19 @@ import {
   TITLEBAR_HEIGHT
 } from '../dist-electron/shared/creator-prototype.js';
 
+test('creator cut and paint interpolate from the settled sheet to the bottom drop without overshoot', () => {
+  for (const [w,h] of [[640,410],[550,280],[580,388]]) {
+    let priorW=w, priorH=h;
+    for (let i=0;i<=100;i++) {
+      const f=computeCreatorMotionFrame(w,h,i/100);
+      assert.ok(w*f.sx <= priorW+1e-6 && h*f.sy <= priorH+1e-6);
+      assert.ok(f.rx <= w/2 && f.ry <= h);
+      priorW=w*f.sx; priorH=h*f.sy;
+    }
+    assert.ok(Math.abs(priorW-CREATOR_DROP.width)<1e-6);
+    assert.ok(Math.abs(priorH-CREATOR_DROP.height)<1e-6);
+  }
+});
 function makeWorkspaceSnapshot(overrides = {}) {
   return {
     canvasRect: { x: 0, y: 0, width: 1520, height: 940 },

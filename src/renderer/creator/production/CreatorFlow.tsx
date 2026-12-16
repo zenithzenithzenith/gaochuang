@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, type PointerEvent, type ReactNode } from 'react';
-import { CREATOR_DROP, CREATOR_SHADOW_INSET, PANEL_HOVER_LEAVE_DWELL_MS } from '../../../shared/creator-prototype';
+import { computeCreatorMotionFrame, CREATOR_DROP, CREATOR_SHADOW_INSET, CREATOR_SHOULDER_PERCENT, PANEL_HOVER_LEAVE_DWELL_MS } from '../../../shared/creator-prototype';
 import './creator-flow.css';
 
 // Rounded shoulders leave a short, level crown between the two arcs.
-const shoulderPercent = 28;
+const shoulderPercent = CREATOR_SHOULDER_PERCENT;
 const dropRadius = `${shoulderPercent}% ${shoulderPercent}% 0 0 / 100% 100% 0 0`;
 
 function smooth(start: number, end: number, t: number) {
@@ -96,6 +96,7 @@ export function CreatorFlow({ open, preview, motionId, onExpand, onPreview, onPi
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const start = performance.now();
     let frame = 0;
+    let committed = from;
 
     // The flat bottom stays anchored as the shoulders and height change.
     const draw = (now: number) => {
@@ -103,13 +104,7 @@ export function CreatorFlow({ open, preview, motionId, onExpand, onPreview, onPi
       const t = position.current = from + (target - from) * fraction;
       const { offsetWidth: width, offsetHeight: height } = panel;
       if (width && height) {
-        const fall = smooth(.02, .88, t);
-        const gather = smooth(.14, 1, t);
-        const round = smooth(.1, .9, t);
-        const sx = 1 - gather * (1 - Math.min(1, CREATOR_DROP.width / width));
-        const sy = 1 - fall * (1 - CREATOR_DROP.height / height);
-        const rx = 22 * (1 - round) + width * shoulderPercent / 100 * round;
-        const ry = 22 * (1 - round) + height * round;
+        const { sx, sy, rx, ry } = computeCreatorMotionFrame(width, height, t);
         const visualRx = rx * sx;
         const visualRy = ry * sy;
         liveRadii.current = { rx: visualRx, ry: visualRy };
@@ -117,20 +112,19 @@ export function CreatorFlow({ open, preview, motionId, onExpand, onPreview, onPi
         panel.style.setProperty('--motion-radius', `${rx}px ${rx}px 0 0 / ${ry}px ${ry}px 0 0`);
         panel.style.setProperty('--handle-light', String(smooth(.62, .96, t)));
         panel.style.setProperty('--content-opacity', String(1 - smooth(.1, .62, t)));
-        const rect = panel.getBoundingClientRect();
-        window.gaoChuangApi.updateCreatorContour({
-          x: Math.round(rect.left),
-          y: Math.round(rect.top),
-          width: Math.max(1, Math.round(rect.width)),
-          height: Math.max(1, Math.round(rect.height)),
-          rx: Math.round(visualRx),
-          ry: Math.round(visualRy)
-        });
+        // Opening may only cut what Chromium already painted; during closing
+        // shrink immediately rather than exposing the old, larger native hole.
+        window.gaoChuangApi.updateCreatorContour({ motionId, position: Math.max(t, committed) });
+        committed = t;
       }
       if (fraction < 1) frame = requestAnimationFrame(draw);
       else {
-        window.gaoChuangApi.updateCreatorContour(null);
-        window.gaoChuangApi.finishCreatorMotion(motionId);
+        // Commit the last frame before changing the host between its small
+        // and expanded rectangles. This also prevents a remount flare.
+        frame = requestAnimationFrame(() => {
+          window.gaoChuangApi.updateCreatorContour({ motionId, position: target });
+          window.gaoChuangApi.finishCreatorMotion(motionId);
+        });
       }
     };
 

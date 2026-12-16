@@ -91,9 +91,10 @@ export type ThemeMode = 'light' | 'dark';
 
 export type DockState = 'hidden' | 'pill' | 'expanded';
 
-export type TitleMenuId = 'file' | 'edit' | 'view' | 'platform' | 'window';
+export type TitleMenuId = 'file' | 'edit' | 'view' | 'platform' | 'window' | 'undo';
 
 export type AppMenuCommand =
+  | `undo-card-${PlatformId}`
   | 'import-note'
   | 'import-images'
   | 'load-demo'

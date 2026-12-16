@@ -44,10 +44,9 @@
   box-shadow: none;
 }
 
-/* The moving sheet and its shallow elliptical handle have no native blur
-   layer. Keep text underneath from bleeding through their curved edges. */
-[data-theme="dark"] .creator-flow:is(.is-moving, .is-resting) .creator-sheet {
-  background: var(--gc-glass-surface-elevated);
+/* Use a single composited surface at every size, never a separate native backdrop. */
+[data-theme="dark"] .creator-flow .creator-sheet {
+  background: var(--dock-pill-bg), #202022;
 }
 
 /* Keep the title bar's blue and pearl-white material on the same sheet at every size.
@@ -87,6 +86,8 @@
   margin-inline: auto;
   max-width: 100%;
 }
+
+.creator-flow.is-moving { filter: none; }
 
 .creator-flow.is-moving .creator-sheet {
   pointer-events: none;

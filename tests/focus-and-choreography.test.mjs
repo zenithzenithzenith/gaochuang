@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  arrangeWorkflowCards,
   computeFocusedCardLayout,
   computeWorkflowChoreographyTimings,
+  sampleWorkflowLanding,
   TITLEBAR_CLIP_Y
 } from '../dist-electron/shared/workspace-layout.js';
 
@@ -43,15 +45,32 @@ test('聚焦模式在左侧栏展开、胶囊态、隐藏态下正确预留空�
   assert.equal(baseCard.width, 560);
 });
 
-test('工作流编排动画节奏在 1、4、7、12 个平台下均满足错开 50~80ms、单卡 400~600ms、总时长约 1~2s', () => {
-  for (const count of [1, 4, 7, 12]) {
+test('工作流按平台逐张落位，12 张卡片在主进程等待期限内完成', () => {
+  for (let count = 1; count <= 12; count++) {
     const t = computeWorkflowChoreographyTimings(count);
-    assert.ok(t.cardDurationMs >= 400 && t.cardDurationMs <= 600, `count=${count} cardDuration=${t.cardDurationMs}`);
-    if (count > 1) {
-      assert.ok(t.staggerMs >= 50 && t.staggerMs <= 80, `count=${count} stagger=${t.staggerMs}`);
-    }
-    // Combined with ~140ms main-process dock/bottom-bar lead, total sits cleanly inside ~1.0s..2.0s
-    const totalWithLead = t.totalDurationMs + 140;
-    assert.ok(totalWithLead >= 950 && totalWithLead <= 2100, `count=${count} totalWithLead=${totalWithLead}`);
+    assert.ok(t.cardDurationMs >= 620 && t.cardDurationMs <= 820);
+    if (count > 1) assert.ok(t.staggerMs >= t.cardDurationMs + 60);
+    const last = t.cardStartOffsetMs + (count - 1) * t.staggerMs + t.cardDurationMs;
+    assert.ok(t.totalDurationMs >= last && t.totalDurationMs < 10000);
   }
+});
+
+test('逐卡落位从静止起步，最后约四分之一时长轻弹，不越八像素卡槽间距', () => {
+  assert.deepEqual(sampleWorkflowLanding(0), {approach:0,reboundPx:0});
+  assert.deepEqual(sampleWorkflowLanding(1), {approach:1,reboundPx:0});
+  assert.equal(sampleWorkflowLanding(.76).approach,1);
+  let prev=0, rebounded=false;
+  for(let i=0;i<=100;i++){
+    const f=sampleWorkflowLanding(i/100);
+    assert.ok(f.approach>=prev); prev=f.approach;
+    assert.ok(Math.abs(f.reboundPx)<5);
+    if(Math.abs(f.reboundPx)>.5) rebounded=true;
+  }
+  assert.ok(rebounded);
+});
+
+test('重新排列保留用户已经手调的网页缩放', () => {
+  const { cards }=arrangeWorkflowCards(['xhs','csdn'],[baseCard],1520,940,524);
+  assert.equal(cards.find(c=>c.platform==='xhs').userZoom,.85);
+  assert.equal(cards.find(c=>c.platform==='csdn').userZoom,1);
 });

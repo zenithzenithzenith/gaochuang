@@ -82,6 +82,7 @@ export function arrangeWorkflowCards(
   const zoom = Math.max(MIN_CAMERA_ZOOM, Math.min(1, Math.floor(best.score * 1000) / 1000));
   const camera = clampCameraToBoard({ panX: 0, panY: TITLEBAR_CLIP_Y * (1 - zoom), zoom }, viewportWidth, viewportHeight, board);
   const unselected = existing.filter(card => !targets.includes(card.platform));
+  const existingZoom = new Map(existing.map(card => [card.platform, card.userZoom]));
   const z = existing.reduce((max, card) => Math.max(max, card.zOrder), 20);
   const cards = targets.map((platform, i): WorkspaceCardLayout => {
     const row = Math.floor(i / best.cols);
@@ -94,7 +95,7 @@ export function arrangeWorkflowCards(
     return {
       platform, displayName: PLATFORM_DISPLAY_NAMES[platform],
       left: (x - camera.panX) / zoom, top: (y - camera.panY) / zoom,
-      width, height, expandedHeight: height, collapsed: false, zOrder: z + i + 1, userZoom: 1
+      width, height, expandedHeight: height, collapsed: false, zOrder: z + i + 1, userZoom: existingZoom.get(platform) ?? 1
     };
   });
   return { cards: [...unselected, ...cards], camera };
@@ -159,16 +160,13 @@ export interface WorkflowChoreographyTimings {
   totalDurationMs: number;
 }
 
-/**
- * Compute overlapping choreography timings for 1..12+ target platforms.
- * Keeps total canvas choreography in ~0.95s..1.85s (combined with ~150ms dock/bar lead = ~1.1s..2.0s).
- */
+/** Let each card land before the next one moves, even when all twelve are selected. */
 export function computeWorkflowChoreographyTimings(platformCount: number): WorkflowChoreographyTimings {
   const count = Math.max(1, Math.floor(platformCount));
-  const staggerMs = count <= 1 ? 0 : Math.round(clamp(76 - count * 2.4, 50, 76));
-  const cardDurationMs = count <= 4 ? 540 : count <= 7 ? 500 : 450;
-  const cardStartOffsetMs = 100;
-  const cameraLeadDurationMs = 450;
+  const cardDurationMs = count <= 5 ? 820 : count <= 8 ? 700 : 620;
+  const staggerMs = count === 1 ? 0 : cardDurationMs + 65;
+  const cameraLeadDurationMs = 480;
+  const cardStartOffsetMs = cameraLeadDurationMs + 70;
   const lastCardEnd = cardStartOffsetMs + (count - 1) * staggerMs + cardDurationMs;
   const settleDurationMs = 280;
   const totalDurationMs = Math.max(cameraLeadDurationMs + settleDurationMs, lastCardEnd + 220);
@@ -180,6 +178,17 @@ export function computeWorkflowChoreographyTimings(platformCount: number): Workf
     settleDurationMs,
     totalDurationMs
   };
+}
+
+/** Glide to the slot, then absorb at most five screen pixels of damped landing motion. */
+export function sampleWorkflowLanding(progress: number): { approach: number; reboundPx: number } {
+  const p = clamp(progress, 0, 1);
+  const a = Math.min(1, p / 0.76);
+  const q = clamp((p - 0.76) / 0.24, 0, 1);
+  // Quintic ease-in/out softly releases cards without a discrete velocity jump.
+  const approach = a * a * a * (a * (a * 6 - 15) + 10);
+  const reboundPx = q <= 0 || q >= 1 ? 0 : 5 * Math.sin(q * Math.PI * 2) * (1 - q) ** 2 * Math.min(1, q * 9);
+  return { approach, reboundPx };
 }
 
 export interface WorldBox {

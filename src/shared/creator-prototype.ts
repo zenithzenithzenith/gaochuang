@@ -40,14 +40,26 @@ export interface KuaishouCompressionNotice {
   effectiveDraftKey: string;
 }
 
-/** Live bottom-bar visible contour (in creatorPanelView-local DIPs) excluding shadow inset. */
+/** Progress is shared by the painted sheet and the native WebView2 cut. */
 export interface CreatorContourPayload {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  rx: number;
-  ry: number;
+  motionId: number;
+  position: number;
+}
+
+export const CREATOR_SHOULDER_PERCENT = 28;
+export const CREATOR_SHEET_RADIUS = 22;
+
+export function computeCreatorMotionFrame(width: number, height: number, t: number) {
+  const smooth = (start: number, end: number) => {
+    const u = Math.max(0, Math.min(1, (t - start) / (end - start)));
+    return u * u * (3 - 2 * u);
+  };
+  const sx = 1 - smooth(.14, 1) * (1 - Math.min(1, CREATOR_DROP.width / Math.max(1, width)));
+  const sy = 1 - smooth(.02, .88) * (1 - Math.min(1, CREATOR_DROP.height / Math.max(1, height)));
+  const round = smooth(.1, .9);
+  const rx = CREATOR_SHEET_RADIUS * (1 - round) + width * CREATOR_SHOULDER_PERCENT / 100 * round;
+  const ry = CREATOR_SHEET_RADIUS * (1 - round) + height * round;
+  return { sx, sy, rx, ry };
 }
 
 /** A Douyin file handoff can have side effects even when the caption or
@@ -107,6 +119,7 @@ export interface CreatorPanelGeometry extends RectBounds {
 export type FocusRestoreTarget = 'ui' | 'dock' | PlatformId;
 
 export interface WorkspaceCardSnapshot {
+  headerInset?: number;
   platform: PlatformId;
   displayName: string;
   x: number;
@@ -126,6 +139,8 @@ export interface WorkspaceCameraSnapshot {
 }
 
 export interface WorkspaceGeometrySnapshot {
+  settling?: boolean;
+  marqueeRect?: RectBounds;
   canvasRect: RectBounds;
   camera: WorkspaceCameraSnapshot;
   cards: WorkspaceCardSnapshot[];

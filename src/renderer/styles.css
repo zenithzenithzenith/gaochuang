@@ -682,7 +682,7 @@ body,
   corner-shape: squircle;
 }
 
-/* Whole-dock AI generation "enchantment" layer: restrained cool rim sheen + low-opacity moving aura */
+/* Whole-dock AI generation "enchantment" layer: liquid graphite, a silver crest and a restrained warm undertone */
 @property --gc-enchant-angle {
   syntax: "<angle>";
   inherits: false;
@@ -713,10 +713,11 @@ body,
   background: conic-gradient(
     from var(--gc-enchant-angle),
     transparent 0deg,
-    rgba(138, 180, 248, 0.16) 56deg,
-    rgba(165, 148, 252, 0.44) 108deg,
-    rgba(226, 238, 255, 0.58) 134deg,
-    rgba(129, 140, 248, 0.36) 166deg,
+    rgba(125, 121, 120, 0.16) 56deg,
+    rgba(195, 98, 70, 0.59) 101deg,
+    rgba(219, 151, 125, 0.49) 117deg,
+    rgba(244, 239, 233, 0.58) 134deg,
+    rgba(163, 161, 159, 0.36) 166deg,
     transparent 230deg,
     transparent 360deg
   );
@@ -731,10 +732,11 @@ body,
   background: conic-gradient(
     from var(--gc-enchant-angle),
     transparent 0deg,
-    rgba(59, 130, 246, 0.18) 56deg,
-    rgba(124, 58, 237, 0.36) 108deg,
-    rgba(96, 165, 250, 0.52) 134deg,
-    rgba(99, 102, 241, 0.28) 166deg,
+    rgba(100, 96, 95, 0.18) 56deg,
+    rgba(164, 79, 52, 0.53) 101deg,
+    rgba(177, 123, 103, 0.40) 118deg,
+    rgba(119, 115, 111, 0.52) 134deg,
+    rgba(99, 98, 97, 0.28) 166deg,
     transparent 230deg,
     transparent 360deg
   );
@@ -747,17 +749,17 @@ body,
   border-radius: inherit;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 64% 38% at 22% 16%, rgba(129, 140, 248, 0.095) 0%, transparent 66%),
-    radial-gradient(ellipse 58% 44% at 84% 78%, rgba(167, 139, 250, 0.08) 0%, transparent 68%),
-    linear-gradient(122deg, transparent 36%, rgba(214, 229, 255, 0.048) 50%, transparent 64%);
+    radial-gradient(ellipse 64% 38% at 22% 16%, rgba(163, 161, 159, 0.095) 0%, transparent 66%),
+    radial-gradient(ellipse 58% 44% at 84% 78%, rgba(202, 100, 68, 0.14) 0%, transparent 68%),
+    linear-gradient(122deg, transparent 36%, rgba(235, 227, 218, 0.048) 50%, transparent 64%);
   background-size: 130% 130%, 130% 130%, 240% 240%;
 }
 
 [data-theme="light"] .dock-enchant-frame::after {
   background:
-    radial-gradient(ellipse 64% 38% at 22% 16%, rgba(99, 102, 241, 0.08) 0%, transparent 66%),
-    radial-gradient(ellipse 58% 44% at 84% 78%, rgba(59, 130, 246, 0.07) 0%, transparent 68%),
-    linear-gradient(122deg, transparent 36%, rgba(147, 197, 253, 0.09) 50%, transparent 64%);
+    radial-gradient(ellipse 64% 38% at 22% 16%, rgba(99, 98, 97, 0.08) 0%, transparent 66%),
+    radial-gradient(ellipse 58% 44% at 84% 78%, rgba(100, 96, 95, 0.07) 0%, transparent 68%),
+    linear-gradient(122deg, transparent 36%, rgba(180, 113, 89, 0.12) 50%, transparent 64%);
   background-size: 130% 130%, 130% 130%, 240% 240%;
 }
 
@@ -2217,8 +2219,8 @@ details.disclosure[open] > summary {
   pointer-events: none;
   z-index: 90;
   background: rgba(59, 130, 246, 0.18);
-  border: 1px solid rgba(96, 165, 250, 0.88);
-  border-radius: 3px;
+  border: 1px solid #64a6fb;
+  border-radius: 0;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
 }
 

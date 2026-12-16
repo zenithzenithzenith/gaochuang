@@ -28,7 +28,8 @@ const TITLE_MENUS: Array<{ id: TitleMenuId; label: string }> = [
   { id: 'edit', label: '编辑' },
   { id: 'view', label: '视图' },
   { id: 'platform', label: '平台' },
-  { id: 'window', label: '窗口' }
+  { id: 'window', label: '窗口' },
+  { id: 'undo', label: '撤回' }
 ];
 
 function formatRecTime(sec: number): string {
@@ -314,7 +315,12 @@ export const App: React.FC = () => {
     });
 
     const offMenu = window.gaoChuangApi.onMenuCommand((cmd: AppMenuCommand) => {
-      if (cmd === 'toggle-recording') {
+      if (cmd.startsWith('undo-card-')) {
+        const pid = cmd.slice('undo-card-'.length) as PlatformId;
+        void window.gaoChuangApi.undoCardEdit(pid).then(ok => {
+          if (!ok) showToast('网页未就绪、正在写入或没有可撤回的操作。');
+        }).catch(() => showToast('暂时无法撤回网页编辑。'));
+      } else if (cmd === 'toggle-recording') {
         void toggleRecordingRef.current();
       } else if (cmd === 'theme-light') {
         document.documentElement.dataset.theme = 'light';

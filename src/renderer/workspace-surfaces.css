@@ -354,7 +354,7 @@ html .creator-native-view .ct-composer-panel textarea:focus {
   }
 }
 
-/* Batch workflow receipts stay above the embedded page rather than under its native surface. */
+/* Only transient login / focus controls reserve space; normal pages are flush. */
 .workspace-card-toolbar {
   height: 24px;
   box-sizing: border-box;
@@ -379,10 +379,7 @@ html .creator-native-view .ct-composer-panel textarea:focus {
 [data-theme="dark"] .workspace-card-toolbar {
   background: var(--dock-pill-bg);
 }
-[data-theme="dark"] .workspace-write-badge {
-  background: transparent;
-}
-.workspace-card-toolbar > :is(.workspace-card-toolbar-label, .workspace-write-badge) {
+.workspace-card-toolbar > .workspace-card-toolbar-label {
   flex: 1;
   min-width: 0;
 }
@@ -412,20 +409,14 @@ html .creator-native-view .ct-composer-panel textarea:focus {
 .workspace-card-undo:not(:disabled):hover { background: var(--panel-pill-neutral); }
 .workspace-card-undo:focus-visible { outline: 1px solid var(--gc-focus-ring); }
 .workspace-card-undo:disabled { opacity: .45; cursor: default; }
-.workspace-write-badge {
-  box-sizing: border-box;
-  height: 24px;
-  padding: 3px 7px;
+.workspace-write-receipt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--text-primary);
-  background: var(--panel-pill-neutral);
+  clip-path: inset(50%);
+  pointer-events: none;
 }
-.workspace-write-badge[data-state="writing"] { box-shadow: inset 0 -2px #789dd2; }
-.workspace-write-badge[data-state="written"] { box-shadow: inset 0 -2px #439979; }
-.workspace-write-badge:is([data-state="blocked"], [data-state="partial"]) { box-shadow: inset 0 -2px #b68445; }
 .dock-platform-tab[data-workflow-target="true"]::before {
   content: "";
   position: absolute;
