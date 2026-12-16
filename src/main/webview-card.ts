@@ -2,9 +2,14 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { AdapterWebContentsLike } from './adapters/video-adapter-contract';
 
-type Packet = { kind?: string; id?: number; value?: unknown; ok?: boolean; url?: string };
+type Packet = { kind?: string; id?: number; value?: unknown; ok?: boolean; url?: string; code?: string; down?: boolean };
 type Job = { resolve: (value: unknown) => void; reject: (error: Error) => void; timeout: NodeJS.Timeout };
-type Layout = { visible: false } | { visible: true; x: number; y: number; width: number; height: number; exclude: number[][] };
+export type NativeExcludeShape =
+  | number[]
+  | { k: 'r'; l: number; t: number; r: number; b: number }
+  | { k: 'rr' | 'arch'; l: number; t: number; r: number; b: number; rx: number; ry: number };
+type Layout = { visible: false } | { visible: true; x: number; y: number; width: number; height: number; exclude: NativeExcludeShape[] };
+export type NativeKeyEvent = { code: 'AltLeft' | 'AltClick' | 'Escape' | 'AltM'; down: boolean };
 
 /** Hidden native pages can defer the site's own file handlers and cannot supply a reliable fill receipt. */
 export function canStartNativeDraftFill(
@@ -26,7 +31,8 @@ export class WebViewCard implements AdapterWebContentsLike {
   private zoom = 1;
 
   constructor(exe: string, platform: 'douyin' | 'wechat-channels', parent: Buffer, folder: string,
-    private changed: (kind: 'navigation' | 'ready' | 'error' | 'zoom') => void) {
+    private changed: (kind: 'navigation' | 'ready' | 'error' | 'zoom') => void,
+    private onKey?: (event: NativeKeyEvent) => void) {
     const hwnd = parent.length === 8 ? parent.readBigUInt64LE().toString() : String(parent.readUInt32LE());
     this.child = spawn(exe, [platform, hwnd, String(process.pid), folder], {
       windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
@@ -52,6 +58,8 @@ export class WebViewCard implements AdapterWebContentsLike {
     } else if (msg.kind === 'zoom' && typeof msg.value === 'number') {
       this.zoom = msg.value;
       this.changed('zoom');
+    } else if (msg.kind === 'key' && (msg.code === 'AltLeft' || msg.code === 'AltClick' || msg.code === 'Escape' || msg.code === 'AltM') && typeof msg.down === 'boolean') {
+      this.onKey?.({ code: msg.code, down: msg.down });
     } else if (msg.kind === 'starting' || msg.kind === 'source' || msg.kind === 'loaded') {
       this.url = msg.url || '';
       this.stamp++;

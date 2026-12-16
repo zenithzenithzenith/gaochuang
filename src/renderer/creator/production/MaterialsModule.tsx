@@ -3,6 +3,8 @@ import type { DragEvent } from 'react';
 import { CreatorIcon } from '../Icon';
 import { useUtilityContentMotion, useUtilitySelectionRail } from '../../components/utility-motion';
 import { PlatformBrandIcon } from '../../components/PlatformBrandIcon';
+import { GlassSelect } from '../../components/GlassSelect';
+import { CollapsibleDrawer } from '../../components/CollapsibleDrawer';
 import type { PlatformId } from '../../../shared/types';
 import type {
   MaterialsModuleProps,
@@ -255,18 +257,24 @@ export const MaterialsModule = ({
         </div>
         <label className="ct-material-target-field">
           <span>键盘绑定目标</span>
-          <select
+          <GlassSelect
+            size="sm"
+            ariaLabel="键盘绑定目标平台"
+            minMenuWidth={156}
             value={selectedPlatformId ?? ''}
-            onChange={(event) => onSelectTargetPlatform((event.target.value || null) as PlatformId | null)}
-          >
-            <option value="">不指定</option>
-            {platforms.map(({ platform, displayName }) => (
-              <option key={platform} value={platform}>{displayName}</option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: '不指定' },
+              ...platforms.map(({ platform, displayName }) => ({
+                value: platform,
+                label: displayName
+              }))
+            ]}
+            onChange={(nextValue) => onSelectTargetPlatform((nextValue || null) as PlatformId | null)}
+          />
         </label>
       </div>
 
+      <CollapsibleDrawer open={Boolean(form)}>
       {form && (
         <section className="ct-note-form" aria-label={form.id ? '编辑素材便签' : '新建素材便签'}>
           <header className="ct-note-form-head">
@@ -286,20 +294,21 @@ export const MaterialsModule = ({
           <div className="ct-note-form-grid">
             <label className="ct-field">
               <span className="ct-field-label">类型</span>
-              <select
-                className="ct-input"
+              <GlassSelect
+                ariaLabel="素材类型"
                 value={form.kind}
-                onChange={(event) =>
+                options={[
+                  { value: 'text', label: '文字' },
+                  { value: 'link', label: '链接' },
+                  { value: 'image', label: '图片' },
+                  { value: 'video', label: '视频' }
+                ]}
+                onChange={(nextValue) =>
                   setForm((previous) =>
-                    previous ? { ...previous, kind: event.target.value as WorkbenchNoteKind } : previous
+                    previous ? { ...previous, kind: nextValue as WorkbenchNoteKind } : previous
                   )
                 }
-              >
-                <option value="text">文字</option>
-                <option value="link">链接</option>
-                <option value="image">图片</option>
-                <option value="video">视频</option>
-              </select>
+              />
             </label>
 
             <label className="ct-field">
@@ -366,6 +375,7 @@ export const MaterialsModule = ({
           </footer>
         </section>
       )}
+      </CollapsibleDrawer>
 
       {filtered.length === 0 ? (
         <div className="ct-empty-panel" ref={resultRef}>

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('shieldBridge', {
     screenX: number;
     screenY: number;
     buttons: number;
+    altKey?: boolean;
     deltaX?: number;
     deltaY?: number;
   }) => {

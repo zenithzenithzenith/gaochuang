@@ -7,6 +7,7 @@ import {
   type PlatformDraft,
   type VideoDraftMedia
 } from '../../shared/types';
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import type {
   AdapterWebContentsLike,
   WebVideoAdapter,
@@ -550,7 +551,8 @@ export async function fillDouyinDraft(
   media: VideoDraftMedia,
   options?: WebVideoFillOptions
 ): Promise<AdapterResult> {
-  const validation = validateDouyinDraft(draft, media);
+  const deliveryDraft = preparePlainTextDraftForPlatform('douyin', draft);
+  const validation = validateDouyinDraft(deliveryDraft, media);
   if (!validation.valid || !media.videoPath) {
     return {
       ok: false,
@@ -756,7 +758,7 @@ export async function fillDouyinDraft(
   filledFields.push('video');
 
   // 2. Fill title
-  const titleRes = await fillStandardInput(wc, DOUYIN_TITLE_SELECTORS, draft.title.trim(), '抖音标题');
+  const titleRes = await fillStandardInput(wc, DOUYIN_TITLE_SELECTORS, deliveryDraft.title.trim(), '抖音标题');
   if (!titleRes.ok) {
     return {
       ok: false,
@@ -778,8 +780,8 @@ export async function fillDouyinDraft(
   const descRes = await fillRichTextEditorWithTags(
     wc,
     DOUYIN_DESC_SELECTORS,
-    draft.body.trim(),
-    draft.topics || [],
+    deliveryDraft.body.trim(),
+    deliveryDraft.topics || [],
     options
   );
   if (!descRes.ok) {
@@ -792,8 +794,8 @@ export async function fillDouyinDraft(
       manualSteps: fallbackManualSteps('douyin')
     };
   }
-  if (draft.body.trim()) filledFields.push('description');
-  if ((draft.topics || []).length > 0) filledFields.push('tags');
+  if (deliveryDraft.body.trim()) filledFields.push('description');
+  if ((deliveryDraft.topics || []).length > 0) filledFields.push('tags');
 
   // 4. Verify upload readiness (READ-ONLY — never clicks publish!)
   let sawVisibleRemotePreview = Boolean(snap.hasRemotelyPlayablePreview && snap.pageVisible !== false);
@@ -887,10 +889,11 @@ export async function verifyDouyinReopenedDraft(
   draft: PlatformDraft,
   _media: VideoDraftMedia
 ): Promise<AdapterResult> {
+  const deliveryDraft = preparePlainTextDraftForPlatform('douyin', draft);
   return verifyReopenedWebVideoDraft(
     wc,
     'douyin',
-    { title: draft.title, body: draft.body, tags: draft.topics || [] },
+    { title: deliveryDraft.title, body: deliveryDraft.body, tags: deliveryDraft.topics || [] },
     snapshotDouyinDom
   );
 }

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { CreatorIcon } from '../Icon';
 import { useUtilitySelectionRail } from '../../components/utility-motion';
+import { GlassSelect } from '../../components/GlassSelect';
+import { CollapsibleDrawer } from '../../components/CollapsibleDrawer';
 import type {
   ApiKeyInput,
   ConnectionInput,
@@ -505,6 +507,7 @@ export const ModelsModule = ({
         </div>
       )}
 
+      <CollapsibleDrawer open={Boolean(form)}>
       {form && (
         <section
           ref={formPanelRef}
@@ -532,11 +535,15 @@ export const ModelsModule = ({
 
             <label className="ct-field">
               <span className="ct-field-label">协议</span>
-              <select
-                className="ct-input"
+              <GlassSelect
+                ariaLabel="模型接口协议"
                 value={form.protocol}
-                onChange={(event) => {
-                  const protocol = event.target.value as ModelProtocol;
+                options={[
+                  { value: 'openai-compatible', label: 'OpenAI 兼容' },
+                  { value: 'gemini', label: 'Gemini' }
+                ]}
+                onChange={(nextValue) => {
+                  const protocol = nextValue as ModelProtocol;
                   patchForm({
                     protocol,
                     baseUrl:
@@ -547,10 +554,7 @@ export const ModelsModule = ({
                           : form.baseUrl
                   });
                 }}
-              >
-                <option value="openai-compatible">OpenAI 兼容</option>
-                <option value="gemini">Gemini</option>
-              </select>
+              />
             </label>
 
             <label className="ct-field ct-field-full">
@@ -577,22 +581,24 @@ export const ModelsModule = ({
                 模型
                 <span className="ct-char-count">{formModels.length} 个</span>
               </span>
-              <select
-                className="ct-input"
+              <GlassSelect
+                ariaLabel="模型选择"
+                searchable={formModels.length >= 6}
+                searchPlaceholder="搜索模型名…"
                 value={form.model}
-                onChange={(event) => patchForm({ model: event.target.value, manualModel: '' })}
-              >
-                <option value="">选择模型</option>
-                {formModels.map((model) => (
-                  <option key={`${model.source}-${model.id}`} value={model.id}>
-                    {model.id}
-                    {model.source === 'manual' ? '（手填）' : ''}
-                  </option>
-                ))}
-                {form.model && !formModels.some((model) => model.id === form.model) && (
-                  <option value={form.model}>{form.model}（当前值）</option>
-                )}
-              </select>
+                options={[
+                  { value: '', label: '选择模型' },
+                  ...formModels.map((model) => ({
+                    value: model.id,
+                    label: model.id,
+                    badge: model.source === 'manual' ? '手填' : undefined
+                  })),
+                  ...(form.model && !formModels.some((model) => model.id === form.model)
+                    ? [{ value: form.model, label: form.model, badge: '当前值' }]
+                    : [])
+                ]}
+                onChange={(nextValue) => patchForm({ model: nextValue, manualModel: '' })}
+              />
             </label>
 
             <label className="ct-field">
@@ -617,16 +623,17 @@ export const ModelsModule = ({
 
             <label className="ct-field">
               <span className="ct-field-label">视觉能力</span>
-              <select
-                className="ct-input"
-                value={form.vision}
+              <GlassSelect
+                ariaLabel="视觉能力"
                 title="未知时按纯文本处理"
-                onChange={(event) => patchForm({ vision: event.target.value as VisionSupport })}
-              >
-                <option value="unknown">{VISION_LABEL.unknown}</option>
-                <option value="yes">{VISION_LABEL.yes}</option>
-                <option value="no">{VISION_LABEL.no}</option>
-              </select>
+                value={form.vision}
+                options={[
+                  { value: 'unknown', label: VISION_LABEL.unknown },
+                  { value: 'yes', label: VISION_LABEL.yes },
+                  { value: 'no', label: VISION_LABEL.no }
+                ]}
+                onChange={(nextValue) => patchForm({ vision: nextValue as VisionSupport })}
+              />
             </label>
 
             <div className="ct-field ct-field-action">
@@ -713,6 +720,7 @@ export const ModelsModule = ({
           </footer>
         </section>
       )}
+      </CollapsibleDrawer>
       {settings.connections.length === 0 ? (!form && (
         <div className="ct-empty-panel">
           <span className="ct-empty-icon">

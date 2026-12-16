@@ -1,4 +1,6 @@
 import React, { useId, useMemo, useRef, useState } from 'react';
+import { GlassSelect } from './GlassSelect';
+import { CollapsibleDrawer } from './CollapsibleDrawer';
 import { nativeVideoDeliveryKey, nativeVideoReceiptMatches } from '../../shared/native-video-delivery';
 import {
   composeTikTokCaption,
@@ -273,31 +275,29 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
 
           <label className="wxmp-select-field">
             <span>视频素材</span>
-            <select
+            <GlassSelect
+              size="sm"
+              ariaLabel="TikTok 视频素材"
               value={draft?.videoAssetId ?? ''}
-              onChange={(e) => void updateMediaBinding({ videoAssetId: e.target.value || null })}
-            >
-              <option value="">选择本地视频…</option>
-              {videoNotes.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.title}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: '选择本地视频…' },
+                ...videoNotes.map((v) => ({ value: v.id, label: v.title }))
+              ]}
+              onChange={(nextValue) => void updateMediaBinding({ videoAssetId: nextValue || null })}
+            />
           </label>
           <label className="wxmp-select-field">
             <span>可选封面（随发布包导出）</span>
-            <select
+            <GlassSelect
+              size="sm"
+              ariaLabel="TikTok 可选封面"
               value={draft?.coverAssetId ?? ''}
-              onChange={(e) => void updateMediaBinding({ coverAssetId: e.target.value || null })}
-            >
-              <option value="">不指定自定义封面</option>
-              {images.map((img) => (
-                <option key={img.id} value={img.id}>
-                  {img.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: '不指定自定义封面' },
+                ...images.map((img) => ({ value: img.id, label: img.name }))
+              ]}
+              onChange={(nextValue) => void updateMediaBinding({ coverAssetId: nextValue || null })}
+            />
           </label>
 
           {!validation.valid && (
@@ -382,7 +382,7 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
             </form>
           )}
 
-          {showConfig && (
+          <CollapsibleDrawer open={showConfig}>
             <form className="wxmp-config-form" onSubmit={(e) => void handleSaveConfig(e)}>
               <div className="wxmp-form-field">
                 <label htmlFor={baseUrlFieldId}>桥接服务地址 *</label>
@@ -417,7 +417,7 @@ export const TikTokCard: React.FC<TikTokCardProps> = ({ project, authStatus, onS
                 </button>
               </div>
             </form>
-          )}
+          </CollapsibleDrawer>
         </section>
 
         <section className="wxmp-section" aria-label="上传到 TikTok 收件箱与导出">

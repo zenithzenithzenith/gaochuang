@@ -6,7 +6,7 @@ import { useUtilitySelectionRail } from './utility-motion';
 
 export function EditorPlatformStrip({
   selected, onSelect, pending = {}, platformIds = KNOWN_PLATFORM_IDS,
-  label = '编辑平台', scope = 'editor', workflowTargets = []
+  label = '编辑平台', scope = 'editor', workflowTargets = [], workflowDotStates = {}
 }: {
   selected: PlatformId;
   onSelect: (platform: PlatformId) => void;
@@ -15,6 +15,7 @@ export function EditorPlatformStrip({
   label?: string;
   scope?: 'editor' | 'review';
   workflowTargets?: readonly PlatformId[];
+  workflowDotStates?: Partial<Record<PlatformId, 'green' | 'yellow'>>;
 }) {
   const editorRowRef = useRef<HTMLDivElement>(null);
   const { railRef, indicatorRef } = useUtilitySelectionRail(selected, '[aria-selected="true"]');
@@ -83,6 +84,7 @@ export function EditorPlatformStrip({
           title={PLATFORM_DISPLAY_NAMES[id]}
           className="dock-platform-tab"
           data-workflow-target={workflowTargets.includes(id) ? "true" : undefined}
+          data-workflow-dot={workflowTargets.includes(id) ? (workflowDotStates[id] ?? 'green') : undefined}
           data-platform={id}
           onClick={() => onSelect(id)}
         >

@@ -120,7 +120,7 @@ for (const wrongPicker of [false, true]) {
 }
 
 
-test('CSDN single picture can open a new editor only from exact creator home; existing Markdown is untouched', async () => {
+test('CSDN single picture never silently switches creator home to rich text; existing Markdown is untouched', async () => {
   const photo = path.resolve('tests/fixtures/creator/assets/fixture-cover.png');
   const draft = {platform:'csdn',title:'新图文',body:'正文。',topics:[],imageIds:['img']};
   for (const launchedFromHome of [true,false]) {
@@ -143,8 +143,8 @@ test('CSDN single picture can open a new editor only from exact creator home; ex
       }
     };
     const res = await fillCsdnDraft(view,draft,[{id:'img',path:photo}]);
-    assert.equal(res.status,'existing_content');
-    assert.deepEqual(loads,launchedFromHome?[CSDN_RICH_EDITOR_URL]:[]);
+    assert.equal(res.status,launchedFromHome?'editor_unavailable':'existing_content');
+    assert.deepEqual(loads,[]);
   }
 });
 

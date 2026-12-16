@@ -105,6 +105,83 @@ export function fitWorkflowWebViewport(width: number, height: number): number {
   return Math.max(MIN_CAMERA_ZOOM, Math.min(1, Math.floor(Math.min(width / 1360, height / 700) * 100) / 100));
 }
 
+export type FocusDockState = 'hidden' | 'pill' | 'expanded';
+
+export interface FocusedCardTarget {
+  camera: WorkspaceCameraState;
+  card: WorkspaceCardLayout;
+}
+
+/**
+ * Compute target camera and focused card geometry inside the existing canvas.
+ * - Expanded left dock: leaves room for the expanded dock width (544px).
+ * - Pill / hidden left dock: fills the full workspace (12px margin); pill floats above.
+ * - Always preserves the top 36px titlebar and leaves clearance for the bottom resting arch.
+ */
+export function computeFocusedCardLayout(
+  card: WorkspaceCardLayout,
+  viewportWidth: number,
+  viewportHeight: number,
+  dockState: FocusDockState,
+  topZOrder: number,
+  expandedDockWidth = 544
+): FocusedCardTarget {
+  const safeW = Math.max(420, Math.round(viewportWidth || 1520));
+  const safeH = Math.max(360, Math.round(viewportHeight || 940));
+  const board = computeWorkflowBoardBounds(safeW, safeH);
+  const leftInset = dockState === 'expanded' ? Math.min(expandedDockWidth, Math.max(12, safeW - 360)) : 12;
+  const rightInset = 12;
+  const topInset = TITLEBAR_CLIP_Y + 8;
+  const bottomInset = 24;
+  const width = Math.max(MIN_CARD_W, safeW - leftInset - rightInset);
+  const height = Math.max(MIN_CARD_H, safeH - topInset - bottomInset);
+  const camera = clampCameraToBoard({ panX: 0, panY: 0, zoom: 1 }, safeW, safeH, board);
+  const focusedCard: WorkspaceCardLayout = {
+    ...card,
+    left: Math.round((leftInset - camera.panX) / camera.zoom),
+    top: Math.round((topInset - camera.panY) / camera.zoom),
+    width: Math.round(width / camera.zoom),
+    height: Math.round(height / camera.zoom),
+    expandedHeight: Math.round(height / camera.zoom),
+    collapsed: false,
+    zOrder: topZOrder,
+    userZoom: 1
+  };
+  return { camera, card: focusedCard };
+}
+
+export interface WorkflowChoreographyTimings {
+  cameraLeadDurationMs: number;
+  cardStartOffsetMs: number;
+  staggerMs: number;
+  cardDurationMs: number;
+  settleDurationMs: number;
+  totalDurationMs: number;
+}
+
+/**
+ * Compute overlapping choreography timings for 1..12+ target platforms.
+ * Keeps total canvas choreography in ~0.95s..1.85s (combined with ~150ms dock/bar lead = ~1.1s..2.0s).
+ */
+export function computeWorkflowChoreographyTimings(platformCount: number): WorkflowChoreographyTimings {
+  const count = Math.max(1, Math.floor(platformCount));
+  const staggerMs = count <= 1 ? 0 : Math.round(clamp(76 - count * 2.4, 50, 76));
+  const cardDurationMs = count <= 4 ? 540 : count <= 7 ? 500 : 450;
+  const cardStartOffsetMs = 100;
+  const cameraLeadDurationMs = 450;
+  const lastCardEnd = cardStartOffsetMs + (count - 1) * staggerMs + cardDurationMs;
+  const settleDurationMs = 280;
+  const totalDurationMs = Math.max(cameraLeadDurationMs + settleDurationMs, lastCardEnd + 220);
+  return {
+    cameraLeadDurationMs,
+    cardStartOffsetMs,
+    staggerMs,
+    cardDurationMs,
+    settleDurationMs,
+    totalDurationMs
+  };
+}
+
 export interface WorldBox {
   left: number;
   top: number;

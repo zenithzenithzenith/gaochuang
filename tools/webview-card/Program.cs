@@ -23,9 +23,12 @@ sealed class Card : NativeWindow
     [DllImport("user32.dll")] static extern bool ShowWindow(nint window, int command);
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint window, nint after, int x, int y, int w, int h, uint flags);
     [DllImport("user32.dll")] static extern int SetWindowRgn(nint window, nint region, bool redraw);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
     [DllImport("gdi32.dll")] static extern nint CreateRectRgn(int l, int t, int r, int b);
+    [DllImport("gdi32.dll")] static extern nint CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
     [DllImport("gdi32.dll")] static extern int CombineRgn(nint dst, nint src, nint other, int op);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(nint obj);
+    bool leftAltHeld;
 
     readonly string platform;
     readonly Control dispatcher = new();
@@ -50,6 +53,20 @@ sealed class Card : NativeWindow
         if (card.Handle != 0) card.DestroyHandle();
     }
 
+    static bool IsLeftAltDown() =>
+        (GetAsyncKeyState(0xA4) & 0x8000) != 0 ||
+        ((GetAsyncKeyState(0x12) & 0x8000) != 0 && (GetAsyncKeyState(0xA5) & 0x8000) == 0);
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_PARENTNOTIFY = 0x0210;
+        const int WM_LBUTTONDOWN = 0x0201;
+        if (m.Msg == WM_PARENTNOTIFY && (((int)m.WParam) & 0xFFFF) == WM_LBUTTONDOWN && IsLeftAltDown()) {
+            Send(new { kind = "key", code = "AltClick", down = true });
+        }
+        base.WndProc(ref m);
+    }
+
     Card(string id, nint parent)
     {
         platform = id;
@@ -69,8 +86,12 @@ sealed class Card : NativeWindow
             controller.IsVisible = false;
             // Chromium may raise a transparent input HWND after repositioning a
             // sibling. Reassert our position only when an Electron child is above us.
-            using var order = new System.Windows.Forms.Timer { Interval = 300 };
+            using var order = new System.Windows.Forms.Timer { Interval = 160 };
             order.Tick += (_, _) => {
+                if (leftAltHeld && !IsLeftAltDown()) {
+                    leftAltHeld = false;
+                    Send(new { kind = "key", code = "AltLeft", down = false });
+                }
                 if (!controller.IsVisible || Handle == 0) return;
                 GetWindowThreadProcessId(GetAncestor(Handle, 2), out int owner);
                 for (nint prev = GetWindow(Handle, 3); prev != 0; prev = GetWindow(prev, 3)) {
@@ -82,8 +103,39 @@ sealed class Card : NativeWindow
                 }
             };
             order.Start();
+            controller.AcceleratorKeyPressed += (_, e) => {
+                const int VK_MENU = 0x12;
+                const int VK_ESCAPE = 0x1B;
+                const int VK_M = 0x4D;
+                bool isDown = e.KeyEventKind is CoreWebView2KeyEventKind.KeyDown or CoreWebView2KeyEventKind.SystemKeyDown;
+                bool isUp = e.KeyEventKind is CoreWebView2KeyEventKind.KeyUp or CoreWebView2KeyEventKind.SystemKeyUp;
+                if (e.VirtualKey == VK_MENU) {
+                    bool leftDown = IsLeftAltDown();
+                    if (isDown && leftDown && !leftAltHeld) {
+                        leftAltHeld = true;
+                        e.Handled = true;
+                        Send(new { kind = "key", code = "AltLeft", down = true });
+                    } else if (isUp && leftAltHeld && !leftDown) {
+                        leftAltHeld = false;
+                        e.Handled = true;
+                        Send(new { kind = "key", code = "AltLeft", down = false });
+                    }
+                } else if (e.VirtualKey == VK_M && isDown && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0) {
+                    e.Handled = true;
+                    Send(new { kind = "key", code = "AltM", down = true });
+                } else if (e.VirtualKey == VK_ESCAPE && isDown) {
+                    Send(new { kind = "key", code = "Escape", down = true });
+                }
+            };
             page.Settings.AreHostObjectsAllowed = false;
             page.Settings.IsWebMessageEnabled = false;
+            // Suppress webpage links/buttons/file-pickers during Left-Alt + Left-Click Focus Mode (zero bridge exposed).
+            await page.AddScriptToExecuteOnDocumentCreatedAsync(
+                "(function(){var t=0;" +
+                "window.addEventListener('mousedown',function(e){if(e.isTrusted&&e.altKey&&e.button===0&&!e.ctrlKey&&!e.shiftKey&&!e.metaKey){t=Date.now()+500;e.preventDefault();e.stopImmediatePropagation();}},true);" +
+                "window.addEventListener('click',function(e){if(e.isTrusted&&(e.altKey||Date.now()<=t)){e.preventDefault();e.stopImmediatePropagation();}},true);" +
+                "})();"
+            );
             if (!dy) page.WebResourceResponseReceived += (_, e) => ObserveChannelsVideoTransfer(e);
             page.NewWindowRequested += (_, e) => {
                 e.Handled = true;
@@ -286,9 +338,42 @@ sealed class Card : NativeWindow
         int w = q.GetProperty("width").GetInt32(), h = q.GetProperty("height").GetInt32();
         var region = CreateRectRgn(0, 0, w, h);
         foreach (var clip in q.GetProperty("exclude").EnumerateArray()) {
-            var cut = CreateRectRgn(clip[0].GetInt32()-x, clip[1].GetInt32()-y, clip[2].GetInt32()-x, clip[3].GetInt32()-y);
-            CombineRgn(region, region, cut, 4);
-            DeleteObject(cut);
+            nint cut = 0;
+            if (clip.ValueKind == JsonValueKind.Array && clip.GetArrayLength() >= 4) {
+                cut = CreateRectRgn(clip[0].GetInt32()-x, clip[1].GetInt32()-y, clip[2].GetInt32()-x, clip[3].GetInt32()-y);
+            } else if (clip.ValueKind == JsonValueKind.Object) {
+                int l = clip.GetProperty("l").GetInt32() - x;
+                int t = clip.GetProperty("t").GetInt32() - y;
+                int r = clip.GetProperty("r").GetInt32() - x;
+                int b = clip.GetProperty("b").GetInt32() - y;
+                if (r > l && b > t) {
+                    string kind = clip.TryGetProperty("k", out var kp) ? (kp.GetString() ?? "r") : "r";
+                    int rx = clip.TryGetProperty("rx", out var rxp) ? Math.Clamp(rxp.GetInt32(), 0, (r - l) / 2) : 0;
+                    int ry = clip.TryGetProperty("ry", out var ryp) ? Math.Clamp(ryp.GetInt32(), 0, kind == "arch" ? (b - t) : (b - t) / 2) : 0;
+                    if (kind == "arch" && (rx > 0 || ry > 0)) {
+                        // Top-elliptic arch / rounded top shoulders with flat bottom edge.
+                        var rr = CreateRoundRectRgn(l, t, r + 1, b + ry + 1, Math.Max(1, rx * 2), Math.Max(1, ry * 2));
+                        var box = CreateRectRgn(l, t, r, b);
+                        cut = CreateRectRgn(0, 0, 0, 0);
+                        CombineRgn(cut, rr, box, 1); // RGN_AND
+                        DeleteObject(rr);
+                        DeleteObject(box);
+                    } else if (kind == "rr" && (rx > 0 || ry > 0)) {
+                        var rr = CreateRoundRectRgn(l, t, r + 1, b + 1, Math.Max(1, rx * 2), Math.Max(1, ry * 2));
+                        var box = CreateRectRgn(l, t, r, b);
+                        cut = CreateRectRgn(0, 0, 0, 0);
+                        CombineRgn(cut, rr, box, 1); // RGN_AND
+                        DeleteObject(rr);
+                        DeleteObject(box);
+                    } else {
+                        cut = CreateRectRgn(l, t, r, b);
+                    }
+                }
+            }
+            if (cut != 0) {
+                CombineRgn(region, region, cut, 4);
+                DeleteObject(cut);
+            }
         }
         if (SetWindowRgn(Handle, region, true) == 0) DeleteObject(region);
         SetWindowPos(Handle, 0, x, y, w, h, 0x50); // show without stealing focus

@@ -149,11 +149,19 @@ export interface CreatorRunSnapshot {
 
 /* ======================= 编辑 ======================= */
 
-/** 每个平台的独立忙碌状态：填入、存草稿、重开互不阻塞。 */
+/** 每个平台的独立忙碌状态：填入、智能压缩、存草稿、重开互不阻塞。 */
 export interface EditorPlatformBusy {
   fill?: boolean;
+  compressing?: boolean;
   save?: boolean;
   reopen?: boolean;
+}
+
+export interface KuaishouRestoreBanner {
+  originalRevisionId: string;
+  originalLength: number;
+  compressedLength: number;
+  modelLabel?: string;
 }
 
 export interface DraftReopenRequest {
@@ -183,6 +191,8 @@ export interface EditorPlatformActions {
   onVerifyReopened: () => void;
   onCheckVideoUpload?: () => void;
   onOpenEditorPage: () => void;
+  csdnRichActive?: boolean;
+  onOpenCsdnRichEditor?: () => void;
   onCopyBody: () => void;
   onOpenReview: () => void;
   onRewrite: (instruction: string, paragraphIndex: number | null) => void;
@@ -241,6 +251,9 @@ export interface EditorModuleProps {
   onImportXhsImages?: () => void;
   /** 平台卡片内的草稿/核对/改写操作，按平台提供。 */
   platformActions?: Partial<Record<PlatformId, EditorPlatformActions>>;
+  /** 快手图文智能压缩后的恢复原文提示与回调 */
+  kuaishouRestore?: KuaishouRestoreBanner | null;
+  onRestoreKuaishouOriginal?: (revisionId: string) => void;
   /** 宿主的通用反馈，只显示在当前关注的平台卡片内。 */
   notice?: string | null;
   noticePlatform?: PlatformId | null;

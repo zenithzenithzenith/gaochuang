@@ -3,8 +3,9 @@ import type { WebContents } from 'electron';
 import type { AdapterResult, ImageAsset, PlatformDraft, PlatformPageStatus } from '../../shared/types';
 import { cdpInsertText, cdpPressShortcut, cdpSetFileInputFiles, pause } from './cdp';
 
-export const CSDN_EDITOR_URL = 'https://editor.csdn.net/md/';
-export const CSDN_RICH_EDITOR_URL = 'https://mp.csdn.net/mp_blog/creation/editor?not_checkout=1';
+import { CSDN_MARKDOWN_EDITOR_URL, CSDN_RICH_EDITOR_URL, hasCsdnInlineMedia } from '../../shared/csdn-entry';
+export const CSDN_EDITOR_URL = CSDN_MARKDOWN_EDITOR_URL;
+export { CSDN_RICH_EDITOR_URL };
 export const CSDN_DRAFTBOX_URL = 'https://mp.csdn.net/mp_blog/manage/article';
 
 export interface CsdnRichEditorSnapshot {
@@ -27,6 +28,36 @@ export interface CsdnRichEditorSnapshot {
   rejectReason: string | null;
 }
 
+export interface CsdnMarkdownDiagnostics {
+  onMarkdownRoute: boolean;
+  isFreshMarkdownRoute: boolean;
+  pageVisible: boolean;
+  hasArticleBar: boolean;
+  articleBarVisible: boolean;
+  articleBarInputCount: number;
+  articleBarTextareaCount: number;
+  articleBarContentEditableCount: number;
+  rawNamedTitleCount: number;
+  rawInputBoxControlCount: number;
+  rawPlaceholderTitleCount: number;
+  visibleNamedTitleCount: number;
+  visibleInputBoxControlCount: number;
+  visiblePlaceholderTitleCount: number;
+  hiddenTitleCandidateCount: number;
+  unwritableTitleCandidateCount: number;
+  excludedContextTitleCandidateCount: number;
+  contentEditableTitleCandidateCount: number;
+  iframeCount: number;
+  sameOriginIframeCount: number;
+  iframeTitleCandidateCount: number;
+  shadowHostCount: number;
+  shadowTitleCandidateCount: number;
+  mdEditorCount: number;
+  visibleMdEditorCount: number;
+  matchedTitleTier: number;
+  matchedTitleIsTextarea: boolean;
+}
+
 export interface CsdnDomSnapshot {
   url: string;
   state: PlatformPageStatus['state'];
@@ -39,6 +70,14 @@ export interface CsdnDomSnapshot {
   markdownImageLinks: string[];
   previewImages: Array<{ src: string; width: number; height: number }>;
   richEditor?: CsdnRichEditorSnapshot;
+  markdownControlsAmbiguous?: boolean;
+  canActivateTitle?: boolean;
+  markdownFilePinned?: boolean;
+  blankDefaultTitle?: boolean;
+  markdownModelOccupied?: boolean;
+  markdownModelMatches?: boolean;
+  markdownHasMedia?: boolean;
+  markdownDiagnostics?: CsdnMarkdownDiagnostics;
 }
 
 function normalizeText(value: string): string {
@@ -105,7 +144,22 @@ function isDefaultCsdnTemplate(text: string): boolean {
   return /^(?:#{1,6}\s*)?(?:欢迎使用\s*Markdown\s*编辑器|你好！\s*这是你第一次使用\s*Markdown\s*编辑器)[！!。]?$/i.test(t);
 }
 
-function isCsdnRichEditorRoute(rawUrl: string): boolean {
+function isFreshCsdnMarkdownRoute(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    return url.origin === 'https://editor.csdn.net' && /^\/md\/?$/.test(url.pathname) &&
+      [...url.searchParams].every(([key, value]) =>
+        /^(?:spm|from|utm_[a-z]+)$/i.test(key) || (key === 'not_checkout' && value === '1'));
+  } catch { return false; }
+}
+
+function isMarkdownFillerOnly(value: string): boolean {
+  // A visually empty contenteditable may retain CKEditor/Chromium caret markers.
+  // Never strip these from otherwise meaningful content for equality checks.
+  return !value.replace(/[\s\u200B\uFEFF]/g, '');
+}
+
+export function isCsdnRichEditorRoute(rawUrl: string): boolean {
   try {
     const url = new URL(rawUrl || '');
     return (
@@ -523,7 +577,338 @@ const CSDN_RICH_DOM_HELPERS = String.raw`
   };
 `;
 
-async function snapshotCsdnDomInternal(wc: WebContents, pinToken?: string): Promise<CsdnDomSnapshot> {
+// Loading /md/ (even with not_checkout=1) can reopen the last local file.
+// Use the editor's own New Article action and its confirmation. Keep file IDs
+// inside the page. Only a previously unknown file can qualify as newly created.
+export async function openNewCsdnMarkdown(wc: WebContents): Promise<boolean> {
+  return wc.executeJavaScript(`(async () => {
+    if (location.origin !== 'https://editor.csdn.net' || !['/md','/md/'].includes(location.pathname) ||
+        document.visibilityState !== 'visible') return false;
+    const bars = [...document.querySelectorAll('.navigation-bar--editor')].filter(e => e.offsetWidth && e.offsetHeight);
+    const nav = bars.length === 1 && bars[0].__vue__;
+    const store = nav?.$store;
+    if (typeof nav?.createArticle !== 'function' || !store?.state.file?.itemMap ||
+        !store.getters['file/current']?.id || store.state.isTpl ||
+        [...document.querySelectorAll('.modal,[role=dialog]')].some(e => e.offsetWidth && e.offsetHeight)) return false;
+    const known = new Set(Object.keys(store.state.file.itemMap));
+    known.add(store.getters['file/current'].id);
+    try { await nav.createArticle(); } catch { return false; }
+    // The editor selects its new file asynchronously after the confirmation.
+    const deadline = performance.now() + 2000;
+    do {
+      const id = store.getters['file/current']?.id;
+      if (id && !known.has(id) && store.state.file.currentId === id &&
+          store.getters['content/current']?.id === id + '/content') {
+        return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, 30));
+    } while (performance.now() < deadline);
+    return false;
+  })()`, true);
+}
+
+const CSDN_MARKDOWN_CONTROLS = String.raw`
+    const markdownFileState = (bindToken, checkToken) => {
+      const bar = document.querySelector('.article-bar')?.__vue__;
+      const store = bar?.$store;
+      const f = store?.getters?.['file/current'];
+      const c = store?.getters?.['content/current'];
+      // Reloading /md/ can restore a genuinely empty local file. Check its
+      // contents independently of how it was opened. Pin this fill to the
+      // selected file, keeping CSDN's local IDs inside the editor document.
+      const linked = Boolean(f?.id && store.state.file.currentId === f.id && c?.id === f.id + '/content');
+      if (bindToken && linked && window.__gcMarkdownFill?.token !== bindToken) {
+        window.__gcMarkdownFill = { token: bindToken, store, id: f.id };
+      }
+      const pin = window.__gcMarkdownFill;
+      const expected = checkToken || bindToken;
+      const pinned = Boolean(expected && linked && pin?.token === expected && pin.store === store && pin.id === f.id);
+      const occupied = Boolean(f && (!linked || window.articleId || f.articleid || f.articlestatus || store.state.isTpl ||
+        f.descr || f.tags?.length || f.categories?.length || f.coverimages?.length || f.sourceDownloadUrl ||
+        f.resource_id || f.vote_id || f.scheduled_time || f.originallink || f.plan?.length ||
+        Object.keys(c?.comments || {}).length || Object.keys(c?.discussions || {}).length));
+      const blank = linked && !occupied && typeof c.text === 'string' && !c.text.trim() &&
+        !store.getters['syncedContent/current']?.text?.trim() &&
+        typeof c.properties === 'string' && c.properties.trim() === store.getters['data/computedSettings']?.newFileProperties?.trim() &&
+        (!f.name || f.name === '【无标题】') && bar.title === '【无标题】' && bar.getAppointDate?.() === '【无标题】';
+      return { pinned, blank, occupied };
+    };
+    // Chromium's innerText can add a layout newline around an empty
+    // contenteditable line (<div><br></div>). Read one line per simple DIV
+    // instead, but fall back to native innerText for nested/rich editors.
+    const readMarkdownText = (root) => {
+      if (!root) return '';
+      // CLEdit keeps the literal newlines inside its section spans. innerText
+      // adds a second layout break at each section boundary.
+      if (root.tagName === 'PRE' && root.classList.contains('markdown-highlighting') &&
+          root.querySelector('.cledit-section')) return root.textContent;
+      const fallback = String(root.innerText || '');
+      const lines = [];
+      let first = '';
+      let hasLineBlocks = false;
+      for (const node of root.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE && !hasLineBlocks) {
+          first += node.nodeValue || '';
+        } else if (node instanceof HTMLDivElement) {
+          const layout = getComputedStyle(node);
+          if (layout.display !== 'block' || layout.visibility !== 'visible') return fallback;
+          const isEmptyLine = node.childNodes.length === 1 && node.firstChild instanceof HTMLBRElement;
+          const isSimpleLine = isEmptyLine || [...node.childNodes].every(n => n.nodeType === Node.TEXT_NODE);
+          if (!isSimpleLine) return fallback;
+          hasLineBlocks = true;
+          lines.push(isEmptyLine ? '' : String(node.textContent || ''));
+        } else return fallback;
+      }
+      if (!hasLineBlocks) return fallback;
+      return (first ? [first, ...lines] : lines).join('\n');
+    };
+    const findMarkdownControls = () => {
+      const parseMdRoute = () => {
+        try {
+          const rawHref = typeof location !== 'undefined' && location.href ? String(location.href) : '';
+          const u = new URL(rawHref);
+          const onMarkdownRoute = u.protocol === 'https:' &&
+            u.hostname.toLowerCase() === 'editor.csdn.net' &&
+            !u.username &&
+            !u.password &&
+            (!u.port || u.port === '443') &&
+            /^\/md(?:\/|$)/.test(u.pathname);
+          const isFreshMarkdownRoute = onMarkdownRoute &&
+            /^\/md\/?$/.test(u.pathname) &&
+            [...u.searchParams].every(([key, value]) =>
+              /^(?:spm|from|utm_[a-z]+)$/i.test(key) || (key === 'not_checkout' && value === '1'));
+          return { onMarkdownRoute, isFreshMarkdownRoute };
+        } catch {
+          return { onMarkdownRoute: false, isFreshMarkdownRoute: false };
+        }
+      };
+      const route = parseMdRoute();
+      const visible = el => {
+        if (!el || el.isConnected === false) return false;
+        if (typeof el.closest === 'function' && el.closest('[hidden],[inert]')) return false;
+        const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+        if (!r || r.width <= 0 || r.height <= 0) return false;
+        let cur = el;
+        while (cur && (cur === el || cur.nodeType === 1)) {
+          const view = cur.ownerDocument && cur.ownerDocument.defaultView;
+          const cs = (view && typeof view.getComputedStyle === 'function'
+            ? view.getComputedStyle
+            : typeof getComputedStyle === 'function' ? getComputedStyle : null);
+          if (cs) {
+            const style = cs(cur);
+            if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0')) {
+              return false;
+            }
+          }
+          if (cur.hasAttribute && (cur.hasAttribute('hidden') || cur.hasAttribute('inert'))) return false;
+          cur = cur.parentElement;
+        }
+        return true;
+      };
+      const inExcludedContext = (el, includeNav = true) => Boolean(
+        typeof el?.closest === 'function' &&
+        el.closest(includeNav
+          ? 'nav,aside,[role="dialog"],[aria-modal="true"],.editor__inner,.editor__preview,.markdown-preview,.markdown_views'
+          : 'aside,[role="dialog"],[aria-modal="true"],.editor__inner,.editor__preview,.markdown-preview,.markdown_views')
+      );
+      const isWritableTitle = el => {
+        if (!el) return false;
+        const tag = String(el.tagName || '').toUpperCase();
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
+        if (tag === 'INPUT') {
+          const type = String(el.getAttribute?.('type') || el.type || 'text').trim().toLowerCase();
+          if (type && type !== 'text') return false;
+        }
+        return !el.disabled &&
+          !el.readOnly &&
+          el.getAttribute?.('aria-disabled') !== 'true' &&
+          el.getAttribute?.('aria-readonly') !== 'true';
+      };
+      const qsa = (root, sel) => {
+        try {
+          return root && typeof root.querySelectorAll === 'function' ? [...root.querySelectorAll(sel)] : [];
+        } catch {
+          return [];
+        }
+      };
+      const dedup = list => [...new Set(list.filter(Boolean))];
+      const filterTitles = (list, includeNav = true) =>
+        dedup(list).filter(el => !inExcludedContext(el, includeNav) && visible(el) && isWritableTitle(el));
+
+      const namedSel = 'input.article-bar__title,textarea.article-bar__title,.article-bar__title input,.article-bar__title textarea';
+      const boxSel = '.article-bar__input-box input,.article-bar__input-box textarea';
+      const scopedLabelSel = '.article-bar input[placeholder*="标题"],.article-bar textarea[placeholder*="标题"],.article-bar input[aria-label*="标题"],.article-bar textarea[aria-label*="标题"],[class*="article-bar"] input[placeholder*="标题"],[class*="article-bar"] textarea[placeholder*="标题"],[class*="article-bar"] input[aria-label*="标题"],[class*="article-bar"] textarea[aria-label*="标题"]';
+      const fallbackLabelSel = 'input[placeholder*="标题"],textarea[placeholder*="标题"],input[aria-label*="标题"],textarea[aria-label*="标题"]';
+
+      const t1 = route.onMarkdownRoute ? filterTitles(qsa(document, namedSel), false) : [];
+      const t2 = route.onMarkdownRoute && !t1.length ? filterTitles(qsa(document, boxSel), false) : [];
+      const t3 = route.onMarkdownRoute && !t1.length && !t2.length ? filterTitles(qsa(document, scopedLabelSel), false) : [];
+      const matchedTitleTier = t1.length ? 1 : t2.length ? 2 : t3.length ? 3 : 0;
+      const titles = matchedTitleTier === 1 ? t1 : matchedTitleTier === 2 ? t2 : matchedTitleTier === 3 ? t3 : [];
+
+      const rawEditors = route.onMarkdownRoute ? dedup(qsa(document, '.editor__inner[contenteditable="true"]')) : [];
+      const editors = rawEditors.filter(el =>
+        visible(el) &&
+        !(typeof el.closest === 'function' && el.closest('[role="dialog"],[aria-modal="true"]')) &&
+        el.getAttribute?.('aria-disabled') !== 'true' &&
+        el.getAttribute?.('aria-readonly') !== 'true' &&
+        el.isContentEditable !== false
+      );
+      const titleEl = titles.length === 1 ? titles[0] : null;
+      const mdEl = editors.length === 1 ? editors[0] : null;
+      // CSDN swaps a visible display div for its sibling input on click.
+      // A hidden input alone is never actionable. Polling must not click or focus.
+      const displays = route.onMarkdownRoute
+        ? qsa(document, '.article-bar .article-bar__input-box .article-bar__title-display').filter(e => visible(e) && !inExcludedContext(e, false))
+        : [];
+      const candidates = displays.length ? dedup([...qsa(document, namedSel), ...qsa(document, boxSel), ...qsa(document, scopedLabelSel)]) : [];
+      const display = displays.length === 1 ? displays[0] : null;
+      const sibling = candidates.length === 1 ? candidates[0] : null;
+      const paired = display && sibling && !titleEl && isWritableTitle(sibling) &&
+        sibling.matches('input.article-bar__title.article-bar__title--input') &&
+        sibling.parentElement === display.parentElement && display.parentElement?.classList.contains('article-bar__input-box') &&
+        sibling.style?.display === 'none' && sibling.getAttribute('aria-hidden') === 'true' && !visible(sibling) &&
+        !inExcludedContext(sibling, false) && !sibling.closest('[hidden],[inert]') &&
+        (display.textContent.trim() === sibling.value.trim() || (!sibling.value && display.textContent.trim() === sibling.placeholder));
+      const titleDisplay = paired ? display : null;
+      const collapsedTitle = paired ? sibling : null;
+      const markdownControlsAmbiguous = titles.length > 1 || editors.length > 1 ||
+        displays.length > 1 || (displays.length > 0 && (candidates.length > 1 || !!titleEl));
+
+      const collectDiagnostics = () => {
+        const pageVisible = typeof document.visibilityState !== 'string' || document.visibilityState === 'visible';
+        if (!route.onMarkdownRoute) {
+          return {
+            onMarkdownRoute: false,
+            isFreshMarkdownRoute: false,
+            pageVisible,
+            hasArticleBar: false,
+            articleBarVisible: false,
+            articleBarInputCount: 0,
+            articleBarTextareaCount: 0,
+            articleBarContentEditableCount: 0,
+            rawNamedTitleCount: 0,
+            rawInputBoxControlCount: 0,
+            rawPlaceholderTitleCount: 0,
+            visibleNamedTitleCount: 0,
+            visibleInputBoxControlCount: 0,
+            visiblePlaceholderTitleCount: 0,
+            hiddenTitleCandidateCount: 0,
+            unwritableTitleCandidateCount: 0,
+            excludedContextTitleCandidateCount: 0,
+            contentEditableTitleCandidateCount: 0,
+            iframeCount: 0,
+            sameOriginIframeCount: 0,
+            iframeTitleCandidateCount: 0,
+            shadowHostCount: 0,
+            shadowTitleCandidateCount: 0,
+            mdEditorCount: 0,
+            visibleMdEditorCount: 0,
+            matchedTitleTier: 0,
+            matchedTitleIsTextarea: false
+          };
+        }
+        const articleBars = dedup(qsa(document, '.article-bar,[class*="article-bar"]'));
+        const articleBarInputs = dedup(articleBars.flatMap(bar => qsa(bar, 'input')));
+        const articleBarTextareas = dedup(articleBars.flatMap(bar => qsa(bar, 'textarea')));
+        const articleBarCes = dedup(articleBars.flatMap(bar => qsa(bar, '[contenteditable="true"],[contenteditable=""]')))
+          .filter(el => !el.classList?.contains('editor__inner') && !el.closest?.('.editor__inner'));
+        const rawNamed = dedup(qsa(document, namedSel));
+        const rawBox = dedup(qsa(document, boxSel));
+        const rawLabel = dedup(qsa(document, fallbackLabelSel));
+        const allCandidates = dedup([...rawNamed, ...rawBox, ...rawLabel]);
+
+        let iframeCount = 0;
+        let sameOriginIframeCount = 0;
+        let iframeTitleCandidateCount = 0;
+        let shadowHostCount = 0;
+        let shadowTitleCandidateCount = 0;
+        if (!titleEl) {
+          const frames = qsa(document, 'iframe');
+          iframeCount = frames.length;
+          for (const frame of frames) {
+            try {
+              const fd = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document) || null;
+              if (fd && fd.body !== undefined) {
+                sameOriginIframeCount += 1;
+                iframeTitleCandidateCount += dedup([
+                  ...qsa(fd, namedSel),
+                  ...qsa(fd, boxSel),
+                  ...qsa(fd, fallbackLabelSel)
+                ]).filter(el => !inExcludedContext(el) && visible(el) && isWritableTitle(el)).length;
+              }
+            } catch {
+              // Cross-origin frame
+            }
+          }
+          const shadowContainers = dedup([
+            ...articleBars,
+            ...qsa(document, 'header,main,body > *,.article-bar__title,.article-bar__input-box')
+          ]);
+          for (const host of shadowContainers) {
+            if (host && host.shadowRoot) {
+              shadowHostCount += 1;
+              shadowTitleCandidateCount += dedup([
+                ...qsa(host.shadowRoot, namedSel),
+                ...qsa(host.shadowRoot, boxSel),
+                ...qsa(host.shadowRoot, fallbackLabelSel)
+              ]).filter(el => !inExcludedContext(el) && visible(el) && isWritableTitle(el)).length;
+            }
+          }
+        }
+
+        const namedSet = new Set([...rawNamed, ...rawBox]);
+        const isAllowedCandidate = el => !inExcludedContext(el, !namedSet.has(el));
+        const ceTitleCandidates = !titleEl
+          ? dedup([
+              ...qsa(document, '.article-bar__title[contenteditable="true"],.article-bar__input-box [contenteditable="true"],[class*="article-bar"] [contenteditable="true"][placeholder*="标题"],[class*="article-bar"] [contenteditable="true"][data-placeholder*="标题"]')
+            ]).filter(el => !inExcludedContext(el, false) && visible(el))
+          : [];
+
+        return {
+          onMarkdownRoute: true,
+          isFreshMarkdownRoute: route.isFreshMarkdownRoute,
+          pageVisible,
+          hasArticleBar: articleBars.length > 0,
+          articleBarVisible: articleBars.some(visible),
+          articleBarInputCount: articleBarInputs.length,
+          articleBarTextareaCount: articleBarTextareas.length,
+          articleBarContentEditableCount: articleBarCes.length,
+          rawNamedTitleCount: rawNamed.length,
+          rawInputBoxControlCount: rawBox.length,
+          rawPlaceholderTitleCount: rawLabel.length,
+          visibleNamedTitleCount: rawNamed.filter(el => !inExcludedContext(el, false) && visible(el)).length,
+          visibleInputBoxControlCount: rawBox.filter(el => !inExcludedContext(el, false) && visible(el)).length,
+          visiblePlaceholderTitleCount: rawLabel.filter(el => !inExcludedContext(el, true) && visible(el)).length,
+          hiddenTitleCandidateCount: allCandidates.filter(el => isAllowedCandidate(el) && !visible(el)).length,
+          unwritableTitleCandidateCount: allCandidates.filter(el => isAllowedCandidate(el) && visible(el) && !isWritableTitle(el)).length,
+          excludedContextTitleCandidateCount: allCandidates.filter(el => !isAllowedCandidate(el)).length,
+          contentEditableTitleCandidateCount: ceTitleCandidates.length,
+          iframeCount,
+          sameOriginIframeCount,
+          iframeTitleCandidateCount,
+          shadowHostCount,
+          shadowTitleCandidateCount,
+          mdEditorCount: rawEditors.length,
+          visibleMdEditorCount: editors.length,
+          matchedTitleTier,
+          matchedTitleIsTextarea: Boolean(titleEl && String(titleEl.tagName || '').toUpperCase() === 'TEXTAREA')
+        };
+      };
+
+      return {
+        titleEl, titleDisplay, collapsedTitle,
+        mdEl,
+        visible,
+        markdownControlsAmbiguous,
+        isMarkdownRoute: route.onMarkdownRoute,
+        isFreshMarkdownRoute: route.isFreshMarkdownRoute,
+        markdownDiagnostics: collectDiagnostics()
+      };
+    };
+`;
+
+async function snapshotCsdnDomInternal(wc: WebContents, pinToken?: string, checkMarkdownToken?: string): Promise<CsdnDomSnapshot> {
   const url = wc.getURL() || '';
   if (wc.isDestroyed()) {
     return {
@@ -552,8 +937,12 @@ async function snapshotCsdnDomInternal(wc: WebContents, pinToken?: string): Prom
       const rawText = (document.body && document.body.innerText) ? document.body.innerText : '';
       const loginHit = /passport\\.csdn\\.net/i.test(href) || /\\/login(?:[/?#]|$)/i.test(href);
 
-      const titleEl = document.querySelector('input.article-bar__title, input[placeholder*="标题"]');
-      const mdEl = document.querySelector('.editor__inner[contenteditable="true"], .editor__inner');
+      ${CSDN_MARKDOWN_CONTROLS}
+      const { titleEl, titleDisplay, collapsedTitle, mdEl, visible, markdownControlsAmbiguous, markdownDiagnostics } = findMarkdownControls();
+      const mediaSelector = 'img,video,audio,iframe,object,embed,canvas,svg,source,track,table';
+      const markdownHasMedia = Boolean(mdEl && mdEl.querySelector?.(mediaSelector)) ||
+        [...document.querySelectorAll('.editor__preview,.markdown-preview,.markdown_views')]
+          .filter(visible).some(preview => Boolean(preview.querySelector?.(mediaSelector)));
       const saveBtn = [...document.querySelectorAll('button.btn-save, button[data-title="保存草稿"], button[title="保存草稿"], button')]
         .find(b => {
           const r = b.getBoundingClientRect();
@@ -561,32 +950,11 @@ async function snapshotCsdnDomInternal(wc: WebContents, pinToken?: string): Prom
           return r.width > 0 && r.height > 0 && txt.includes('保存草稿') && !txt.includes('发布');
         }) || null;
 
-      // Chromium's innerText can add a layout newline around an empty
-      // contenteditable line (<div><br></div>). Read one line per simple DIV
-      // instead, but fall back to native innerText for nested/rich editors.
-      const readMarkdownText = (root) => {
-        if (!root) return '';
-        const fallback = String(root.innerText || '');
-        const lines = [];
-        let first = '';
-        let hasLineBlocks = false;
-        for (const node of root.childNodes) {
-          if (node.nodeType === Node.TEXT_NODE && !hasLineBlocks) {
-            first += node.nodeValue || '';
-          } else if (node instanceof HTMLDivElement) {
-            const layout = getComputedStyle(node);
-            if (layout.display !== 'block' || layout.visibility !== 'visible') return fallback;
-            const isEmptyLine = node.childNodes.length === 1 && node.firstChild instanceof HTMLBRElement;
-            const isSimpleLine = isEmptyLine || [...node.childNodes].every(n => n.nodeType === Node.TEXT_NODE);
-            if (!isSimpleLine) return fallback;
-            hasLineBlocks = true;
-            lines.push(isEmptyLine ? '' : String(node.textContent || ''));
-          } else return fallback;
-        }
-        if (!hasLineBlocks) return fallback;
-        return (first ? [first, ...lines] : lines).join('\\n');
-      };
       const mdText = readMarkdownText(mdEl);
+      const file = markdownFileState(markdownDiagnostics.onMarkdownRoute && ${safeJsonArg(pinToken ?? null)}, ${safeJsonArg(checkMarkdownToken ?? null)});
+      const modelText = document.querySelector('.article-bar')?.__vue__?.$store?.getters?.['content/current']?.text;
+      const markdownModelMatches = mdEl?.tagName !== 'PRE' || !mdEl.classList.contains('markdown-highlighting') ||
+        (typeof modelText === 'string' && modelText.trimEnd() === mdText.trimEnd());
       const links = [...mdText.matchAll(/!\\[[^\\]]*\\]\\((https?:\\/\\/[^)\\s]+)\\)/g)].map(m => m[1]);
 
       const previewImages = [...document.querySelectorAll('img')]
@@ -616,7 +984,7 @@ async function snapshotCsdnDomInternal(wc: WebContents, pinToken?: string): Prom
       let state = 'unknown';
       if (loginHit) state = 'login_required';
       else if (href.includes('mp.csdn.net/mp_blog/manage')) state = 'draftbox';
-      else if (mdEl && mdEl.getBoundingClientRect().width > 0) state = 'editor_ready';
+      else if ((titleEl || titleDisplay) && mdEl && !markdownControlsAmbiguous && markdownDiagnostics.pageVisible) state = 'editor_ready';
 
       return {
         url: href,
@@ -624,11 +992,19 @@ async function snapshotCsdnDomInternal(wc: WebContents, pinToken?: string): Prom
         hasTitleInput: Boolean(titleEl),
         hasMdEditor: Boolean(mdEl && mdEl.getBoundingClientRect().width > 0),
         hasSaveButton: Boolean(saveBtn),
-        titleValue: titleEl ? String(titleEl.value || '') : '',
+        canActivateTitle: Boolean(titleDisplay && markdownDiagnostics.pageVisible),
+        markdownFilePinned: file.pinned,
+        blankDefaultTitle: file.blank,
+        markdownModelOccupied: file.occupied,
+        markdownModelMatches,
+        titleValue: String((titleEl || collapsedTitle)?.value || ''),
         mdText,
         saveStatusText,
         markdownImageLinks: links,
-        previewImages: dedupImgs
+        previewImages: dedupImgs,
+        markdownControlsAmbiguous,
+        markdownHasMedia,
+        markdownDiagnostics
       };
     })()`, true)) as CsdnDomSnapshot;
   } catch {
@@ -742,7 +1118,9 @@ export async function inspectCsdnPage(wc: WebContents): Promise<AdapterResult> {
           ? `CSDN Markdown 编辑器就绪（已检测图片外链 ${snap.markdownImageLinks.length} 处，保存草稿按钮:${snap.hasSaveButton ? '可用' : '未见'}）。`
           : snap.state === 'draftbox'
             ? '当前位于 CSDN 内容管理/草稿箱页，点击「编辑」将直接在当前卡片内重开。'
-            : `CSDN 页面加载中或位于其他页（${snap.url}）。`,
+            : snap.hasMdEditor && !snap.hasTitleInput && (snap.markdownDiagnostics?.hiddenTitleCandidateCount ?? 0) > 0
+              ? 'CSDN 正文已加载，但标题栏不可见，暂不能自动填稿。'
+              : `CSDN 页面加载中或位于其他页（${snap.url}）。`,
     details: snap as unknown as Record<string, unknown>
   };
 }
@@ -1001,7 +1379,7 @@ async function fillCsdnRichEditorDraft(
     }
 
     const requestedImages = [...new Set(draft.imageIds)];
-    const hasEmbeddedImageRef = /!\[[^\]]*\]\(image:[^)\s]+\)/i.test(draft.body);
+    const hasEmbeddedImageRef = hasCsdnInlineMedia(draft.body);
     const hasImages = requestedImages.length > 0 || Boolean(draft.coverAssetId) || hasEmbeddedImageRef;
     const hasVideo = Boolean(draft.videoAssetId);
     let richImagePath: string | undefined;
@@ -1021,7 +1399,7 @@ async function fillCsdnRichEditorDraft(
         ok: false,
         platform: 'csdn',
         status: 'rich_editor_media_unsupported',
-        message: `CSDN 新版富文本编辑器尚未接入${missingParts}写入（未猜测视频工具、未丢弃本地素材，也未改写、保存或发布网页）。当前支持纯文字或单张正文图片，不支持多图、封面或视频。`,
+        message: `CSDN 新版富文本编辑器尚未接入${missingParts}写入（未猜测视频工具、未丢弃本地素材，也未改写、保存或发布网页）。当前支持纯文字或单张正文图片，不支持多图、内联图、封面或视频。`,
         details: {
           richEditor: true,
           url: initialSnap.url,
@@ -1321,7 +1699,8 @@ export async function fillCsdnDraft(
 
   let snap = await snapshotCsdnDomInternal(wc, richPinToken);
   if (snap.richEditor?.detected || isCsdnRichEditorRoute(snap.url)) {
-    return fillCsdnRichEditorDraft(wc, snap, draft, richTitle, richBody, richPinToken, allImages);
+    await clearCsdnRichPin(wc);
+    return { ok:false, platform:'csdn', status:'navigation_changed', message:'页面已切到富文本，未写入。请先确认格式与媒体限制。' };
   }
   if (snap.state === 'login_required') {
     return {
@@ -1334,101 +1713,226 @@ export async function fillCsdnDraft(
   }
 
 
-  // Only a known, empty creator landing page may navigate to a fresh rich
-  // editor. Never replace an open Markdown/rich draft to add a picture.
-  const creatorHome = /^https:\/\/mp\.csdn\.net\/mp_blog\/creation\/home\/?$/i;
-  if (requestedImages.length === 1 && !draft.videoAssetId && !draft.coverAssetId &&
-      !/!\[[^\]]*\]\(image:[^)\s]+\)/i.test(draft.body) &&
-      creatorHome.test(snap.url) && wc.getURL() === snap.url && !wc.isDestroyed() &&
-      !snap.hasTitleInput && !snap.hasMdEditor && !snap.titleValue.trim() && !snap.mdText.trim() &&
-      !snap.markdownImageLinks.length) {
-    try {
-      await wc.loadURL(CSDN_RICH_EDITOR_URL);
-    } catch {
-      return { ok:false, platform:'csdn', status:'editor_unavailable', message:'无法打开 CSDN 新建图文页，本地稿件与图片仍在。' };
-    }
-    const deadline = Date.now() + 12000;
-    do {
-      snap = await snapshotCsdnDomInternal(wc, richPinToken);
-      if (snap.state === 'editor_ready' || snap.state === 'login_required' ||
-          !isCsdnRichEditorRoute(snap.url) ||
-          (snap.richEditor && !['editor_iframe_missing', 'title_input_missing', 'editable_body_missing'].includes(snap.richEditor.rejectReason ?? ''))) break;
-      await pause(300);
-    } while (Date.now() < deadline && !wc.isDestroyed());
-    return fillCsdnRichEditorDraft(wc, snap, draft, richTitle, richBody, richPinToken, allImages);
+  if (/^https:\/\/mp\.csdn\.net\/mp_blog\/creation\/home\/?$/.test(snap.url)) {
+    return { ok: false, platform: 'csdn', status: 'editor_unavailable',
+      message: '请先打开 Markdown 编辑页，或明确选择「打开富文本备用页」。未切页或写入。' };
   }
 
-  if (!snap.hasMdEditor || !snap.url.includes('editor.csdn.net/md')) {
-    if ((snap.titleValue.trim() && snap.titleValue.trim() !== title) ||
-        (normalizeText(snap.mdText) && !isDefaultCsdnTemplate(snap.mdText))) {
-      return {
-        ok: false, platform: 'csdn', status: 'existing_content',
-        message: '右侧 CSDN 页面有未确认的内容，未跳转或覆盖。请先保存或打开空白编辑页。'
-      };
-    }
-    await wc.loadURL(CSDN_EDITOR_URL);
-    const deadline = Date.now() + 14000;
-    while (Date.now() < deadline) {
-      await pause(350);
-      snap = await snapshotCsdnDom(wc);
-      if (snap.state === 'login_required') {
-        return {
-          ok: false,
-          platform: 'csdn',
-          status: 'login_required',
-          message: '打开 CSDN Markdown 编辑器时跳转到登录页，请先登录。'
-        };
-      }
-      if (snap.hasMdEditor) break;
-    }
-  }
-
-  if (!snap.hasMdEditor) {
+  if (snap.markdownControlsAmbiguous) {
     return {
       ok: false,
       platform: 'csdn',
       status: 'editor_unavailable',
-      message: '未能在 14 秒内等到 CSDN Markdown 编辑器就绪，请在右侧页面检查网络或手动粘贴。',
-      manualSteps: ['确认右侧 CSDN 卡片已打开 https://editor.csdn.net/md/', '点击左侧「一键复制正文」手动粘贴到编辑器']
+      message: '无法唯一确定 CSDN 标题或正文输入框，未修改网页。请使用「打开新编辑页」。',
+      details: {
+        hasTitleInput: snap.hasTitleInput,
+        hasMdEditor: snap.hasMdEditor,
+        ambiguous: true,
+        markdownDiagnostics: snap.markdownDiagnostics ?? null
+      }
     };
   }
-
-  // Existing-content safety guard (allows clearing CSDN's built-in welcome guide)
-  const existingMd = normalizeText(snap.mdText);
-  const existingTitle = snap.titleValue.trim();
-  const sameBody = reopenMarkdown(snap.mdText).text === body;
-  const differentTitle = !!existingTitle && existingTitle !== title;
-  const differentBody = !!existingMd && !sameBody && (Boolean(existingTitle) || !isDefaultCsdnTemplate(existingMd));
-  if (differentTitle || differentBody) {
+  const onMarkdownRoute = (raw: string) => {
+    try {
+      const url = new URL(raw);
+      return url.origin === 'https://editor.csdn.net' && /^\/md(?:\/|$)/.test(url.pathname);
+    } catch { return false; }
+  };
+  if (onMarkdownRoute(snap.url) && !isFreshCsdnMarkdownRoute(snap.url)) {
     return {
       ok: false,
       platform: 'csdn',
       status: 'existing_content',
       message: '右侧 CSDN 编辑器中已有其他文章草稿，已按安全护栏阻止覆盖。',
-      manualSteps: ['如需新填本篇，请点击左侧「写新文章」打开全新 CSDN 编辑器', '或一键复制正文在右侧手工合并']
+      details: {
+        hasTitleInput: snap.hasTitleInput,
+        hasMdEditor: snap.hasMdEditor,
+        markdownDiagnostics: snap.markdownDiagnostics ?? null
+      },
+      manualSteps: ['如需新填本篇，请点击左侧「打开新编辑页」', '或一键复制正文在右侧手工合并']
+    };
+  }
+  const markdownReady = () => onMarkdownRoute(snap.url) && snap.hasMdEditor && (snap.hasTitleInput || snap.canActivateTitle) && !snap.markdownControlsAmbiguous && snap.markdownDiagnostics?.pageVisible !== false;
+  const blockedLogin = (): AdapterResult => ({
+    ok: false, platform: 'csdn', status: 'login_required',
+    message: '打开 CSDN Markdown 编辑器时跳转到登录页，请先登录。'
+  });
+  if (!markdownReady()) {
+    // A partially mounted editor is not a reason to reload it. Wait for both
+    // fields in the same page; do not stop polling as soon as the body appears.
+    if (!onMarkdownRoute(snap.url)) {
+      if (snap.markdownHasMedia || snap.markdownImageLinks.length || csdnReceiptId(snap.url) ||
+          snap.hasMdEditor || snap.hasTitleInput ||
+          (snap.titleValue.trim() && snap.titleValue.trim() !== title) ||
+          (normalizeText(snap.mdText) && !isDefaultCsdnTemplate(snap.mdText)) ||
+          wc.isDestroyed() || wc.getURL() !== snap.url) {
+        return {
+          ok: false, platform: 'csdn', status: 'existing_content',
+          message: '右侧 CSDN 页面有未确认的内容，未跳转或覆盖。请先保存或打开空白编辑页。'
+        };
+      }
+      try { await wc.loadURL(CSDN_EDITOR_URL); }
+      catch {
+        return { ok: false, platform: 'csdn', status: 'editor_unavailable',
+          message: 'CSDN Markdown 编辑页没有加载成功，未写入。请在右侧确认页面是否能打开。' };
+      }
+      snap = await snapshotCsdnDomInternal(wc, richPinToken);
+    }
+    const waitingUrl = snap.url;
+    const deadline = Date.now() + 14000;
+    while (!markdownReady() && onMarkdownRoute(waitingUrl) && snap.url === waitingUrl &&
+           snap.state !== 'login_required' && !snap.markdownControlsAmbiguous &&
+           Date.now() < deadline && !wc.isDestroyed()) {
+      await pause(350);
+      snap = await snapshotCsdnDomInternal(wc, richPinToken);
+    }
+    if (snap.state === 'login_required') return blockedLogin();
+    if (snap.url !== waitingUrl || wc.isDestroyed() || wc.getURL() !== waitingUrl) {
+      return { ok: false, platform: 'csdn', status: 'editor_unavailable',
+        message: '等待时 CSDN 编辑页已切换，未写入。请确认右侧是目标页面后再试。' };
+    }
+  }
+
+  if (!markdownReady()) {
+    const missing = !onMarkdownRoute(snap.url) ? '右侧尚未进入 CSDN Markdown 页'
+      : snap.markdownControlsAmbiguous ? '页面上有多个候选输入框，无法安全选择'
+      : !snap.hasTitleInput && !snap.hasMdEditor ? '没识别到标题和正文输入框'
+      : !snap.hasTitleInput ? ((snap.markdownDiagnostics?.hiddenTitleCandidateCount ?? 0) > 0
+        ? '识别到正文，但 CSDN 标题栏不可见' : '识别到正文，但没识别到标题输入框')
+        : '识别到标题，但没识别到 Markdown 正文输入框';
+    return {
+      ok: false, platform: 'csdn', status: 'editor_unavailable',
+      message: missing + '，未写入。请核对右侧页面，或用「打开新编辑页」。',
+      details: {
+        hasTitleInput: snap.hasTitleInput,
+        hasMdEditor: snap.hasMdEditor,
+        ambiguous: !!snap.markdownControlsAmbiguous,
+        markdownDiagnostics: snap.markdownDiagnostics ?? null
+      }
+    };
+  }
+
+  // Existing-content safety guard (allows clearing CSDN's built-in welcome guide)
+  const fresh = isFreshCsdnMarkdownRoute(snap.url);
+  const existingMd = fresh && isMarkdownFillerOnly(snap.mdText) ? '' : normalizeText(snap.mdText);
+  const existingTitle = fresh && isMarkdownFillerOnly(snap.titleValue) ? '' : snap.titleValue.trim();
+  const markdownToken = snap.markdownFilePinned ? richPinToken : undefined;
+  const replaceDefault = Boolean(markdownToken && snap.blankDefaultTitle && !existingMd && snap.titleValue === '【无标题】');
+  const sameBody = reopenMarkdown(snap.mdText).text === body;
+  const differentTitle = !!existingTitle && existingTitle !== title && !replaceDefault;
+  const differentBody = !!existingMd && !sameBody && (Boolean(existingTitle) || !isDefaultCsdnTemplate(existingMd));
+  if (!fresh || wc.isDestroyed() || wc.getURL() !== snap.url || snap.markdownModelOccupied ||
+      snap.markdownModelMatches === false || snap.markdownHasMedia || snap.markdownImageLinks.length ||
+      differentTitle || differentBody) {
+    return {
+      ok: false,
+      platform: 'csdn',
+      status: 'existing_content',
+      message: existingTitle === '【无标题】' && !existingMd
+        ? '标题为【无标题】，但未能确认文件身份和内容都符合空白稿条件，已停止写入。'
+        : differentTitle && !existingMd
+        ? '右侧 Markdown 页已有不同标题，即使正文为空也不会覆盖。请核对标题，或另开空白页。'
+        : '右侧 CSDN 编辑器中已有其他文章草稿，已按安全护栏阻止覆盖。',
+      manualSteps: ['如需新填本篇，请点击左侧「打开新编辑页」', '或一键复制正文在右侧手工合并']
     };
   }
 
   // Step 1: Fill title via native setter + focus + input event
-  await wc.executeJavaScript(`((nextTitle) => {
-    const el = document.querySelector('input.article-bar__title, input[placeholder*="标题"]');
-    if (!el) return false;
+  const mdTitleOutcome = (await wc.executeJavaScript(`(async (nextTitle) => {
+    ${CSDN_MARKDOWN_CONTROLS}
+    const before = findMarkdownControls();
+    const unchanged = c => {
+      const file = markdownFileState(null, ${safeJsonArg(markdownToken ?? null)});
+      return c.isFreshMarkdownRoute && c.markdownDiagnostics.pageVisible &&
+        !file.occupied && (!${!!markdownToken} || file.pinned) && (!${replaceDefault} || file.blank) &&
+        location.href === ${safeJsonArg(snap.url)} && !c.markdownControlsAmbiguous && c.mdEl &&
+        readMarkdownText(c.mdEl) === ${safeJsonArg(snap.mdText)} &&
+        (c.titleEl || c.collapsedTitle)?.value === ${safeJsonArg(snap.titleValue)};
+    };
+    if (!before.isFreshMarkdownRoute) return { ok: false, reason: 'not_fresh_route' };
+    if (!unchanged(before)) return { ok: false, reason: 'controls_unavailable' };
+    if (before.titleDisplay) {
+      before.titleDisplay.click();
+      await Promise.resolve();
+    }
+    const current = findMarkdownControls();
+    const el = current.titleEl;
+    if (!el || !unchanged(current) || current.mdEl !== before.mdEl ||
+        el !== (before.titleEl || before.collapsedTitle) || el.getAttribute?.('aria-hidden') === 'true') {
+      return { ok: false, reason: 'controls_unavailable' };
+    }
+    const attrMax = Number(el.getAttribute && el.getAttribute('maxlength'));
+    const propMax = typeof el.maxLength === 'number' && el.maxLength > 0 ? el.maxLength : 0;
+    const maxLen = Number.isFinite(attrMax) && attrMax > 0 ? attrMax : propMax;
+    if (maxLen > 0 && nextTitle.length > maxLen) {
+      return { ok: false, reason: 'over_limit', maxLen };
+    }
     el.focus();
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    if (document.activeElement !== el || !current.visible(el) || !unchanged(current)) {
+      return { ok: false, reason: 'controls_unavailable' };
+    }
+    const isTextarea = String(el.tagName || '').toUpperCase() === 'TEXTAREA';
+    const proto = isTextarea
+      ? (typeof HTMLTextAreaElement !== 'undefined' ? HTMLTextAreaElement.prototype : null)
+      : (typeof HTMLInputElement !== 'undefined' ? HTMLInputElement.prototype : null);
+    const setter = proto ? Object.getOwnPropertyDescriptor(proto, 'value')?.set : null;
     if (setter) setter.call(el, nextTitle);
     else el.value = nextTitle;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
-    return true;
-  })(${JSON.stringify(title)})`, true);
+    const EvCtor = typeof Event === 'function' ? Event : null;
+    const InputCtor = typeof InputEvent === 'function' ? InputEvent : EvCtor;
+    if (InputCtor) {
+      el.dispatchEvent(new InputCtor('input', { bubbles: true, inputType: 'insertText', data: nextTitle }));
+    }
+    if (EvCtor) {
+      el.dispatchEvent(new EvCtor('change', { bubbles: true }));
+    }
+    if (typeof KeyboardEvent === 'function') {
+      el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
+    }
+    return { ok: true };
+  })(${JSON.stringify(title)})`, true)) as { ok: boolean; reason?: string; maxLen?: number } | null;
+  if (!mdTitleOutcome?.ok) {
+    if (mdTitleOutcome?.reason === 'over_limit') {
+      return {
+        ok: false,
+        platform: 'csdn',
+        status: 'over_limit',
+        message: `CSDN Markdown 标题超过页面上限（${mdTitleOutcome.maxLen ?? 0} 字），未截断或写入。`,
+        details: { maxLength: mdTitleOutcome.maxLen ?? 0 }
+      };
+    }
+    if (mdTitleOutcome?.reason === 'not_fresh_route') {
+      return {
+        ok: false,
+        platform: 'csdn',
+        status: 'existing_content',
+        message: '右侧 CSDN 页面已不再是空白新建 Markdown 路由，已中止写入。'
+      };
+    }
+    return {ok:false,platform:'csdn',status:'editor_unavailable',message:'CSDN 标题框或正文框已变化，未写入正文。'};
+  }
   await pause(250);
 
-  // Step 2: Focus Markdown editor, select all, clear, and insert Markdown body via CDP
-  await wc.executeJavaScript(`(() => {
-    const md = document.querySelector('.editor__inner[contenteditable="true"]');
-    if (!md) return false;
+  // CSDN's CLEdit maps Chromium's generated DIV/BR layout back to plain text,
+  // collapsing empty lines. Its own paste handler takes text/plain verbatim.
+  const mdFocused = await wc.executeJavaScript(`(() => {
+    ${CSDN_MARKDOWN_CONTROLS}
+    const {mdEl:md, titleEl, collapsedTitle, markdownControlsAmbiguous, isFreshMarkdownRoute} = findMarkdownControls();
+    const sameFile = () => !${!!markdownToken} || markdownFileState(null, ${safeJsonArg(markdownToken ?? null)}).pinned;
+    if (!md || markdownControlsAmbiguous || !isFreshMarkdownRoute || location.href !== ${safeJsonArg(snap.url)} ||
+        !sameFile() ||
+        (titleEl || collapsedTitle)?.value !== ${safeJsonArg(title)} || readMarkdownText(md) !== ${safeJsonArg(snap.mdText)}) return false;
     md.focus();
+    if (document.activeElement !== md) return false;
+    if (md.tagName === 'PRE' && md.classList.contains('markdown-highlighting') &&
+        ${isMarkdownFillerOnly(snap.mdText)}) {
+      if (readMarkdownText(md) !== ${safeJsonArg(snap.mdText)} || !sameFile()) return false;
+      const data = new DataTransfer();
+      data.setData('text/plain', ${safeJsonArg(body)});
+      const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+      md.dispatchEvent(event);
+      return event.defaultPrevented ? 'paste' : false;
+    }
     const sel = window.getSelection();
     if (sel) {
       const range = document.createRange();
@@ -1438,15 +1942,17 @@ export async function fillCsdnDraft(
     }
     return true;
   })()`, true);
-  await pause(120);
-  await cdpPressShortcut(wc, 'a', 'KeyA', 65, 2); // Ctrl+A
-  await pause(100);
-  await cdpPressShortcut(wc, 'Backspace', 'Backspace', 8, 0);
-  await pause(150);
-
-  // Insert the complete Markdown in a single text event. Raw synthetic Enter
-  // is not guaranteed to create paragraph breaks in Chromium contenteditable.
-  await cdpInsertText(wc, body);
+  if (mdFocused !== true && mdFocused !== 'paste') {
+    return {ok:false,platform:'csdn',status:'editor_unavailable',message:'未能确认焦点在 CSDN 正文框，未发送清空指令。'};
+  }
+  if (mdFocused === true) {
+    await pause(120);
+    await cdpPressShortcut(wc, 'a', 'KeyA', 65, 2);
+    await pause(100);
+    await cdpPressShortcut(wc, 'Backspace', 'Backspace', 8, 0);
+    await pause(150);
+    await cdpInsertText(wc, body);
+  }
   await pause(350);
 
   // Step 3: Upload bound local images through CSDN image dialog -> <input type="file">
@@ -1454,13 +1960,21 @@ export async function fillCsdnDraft(
   const failedImages: string[] = [];
 
   for (const img of boundImages) {
-    const beforeSnap = await snapshotCsdnDom(wc);
+    const beforeSnap = await snapshotCsdnDomInternal(wc, undefined, markdownToken);
+    const beforeBody = reopenMarkdown(beforeSnap.mdText, uploadedImagesCount);
+    if (beforeSnap.url !== snap.url || (markdownToken && !beforeSnap.markdownFilePinned) ||
+        beforeSnap.titleValue.trim() !== title || beforeSnap.markdownControlsAmbiguous || beforeSnap.markdownModelMatches === false ||
+        (beforeBody.text !== body && beforeBody.withoutImageAppendix !== body)) {
+      failedImages.push(img.name);
+      break;
+    }
     const linksBefore = beforeSnap.markdownImageLinks.length;
 
     // Move caret to end and add newline
     await wc.executeJavaScript(`(() => {
-      const md = document.querySelector('.editor__inner[contenteditable="true"]');
-      if (!md) return;
+      ${CSDN_MARKDOWN_CONTROLS}
+      const { mdEl: md, markdownControlsAmbiguous } = findMarkdownControls();
+      if (!md || markdownControlsAmbiguous) return;
       md.focus();
       const sel = window.getSelection();
       if (sel) {
@@ -1489,12 +2003,21 @@ export async function fillCsdnDraft(
     }
     await pause(1100);
 
-    const fileRes = await cdpSetFileInputFiles(
-      wc,
-      'input[type="file"]:not(.cfw-file-input):not([accept=".md"])',
-      [img.path],
-      true
-    );
+    const picker = '.modal .uploadPicture input[type="file"]';
+    const pickerReady = await wc.executeJavaScript(`(() => {
+      ${CSDN_MARKDOWN_CONTROLS}
+      const { visible, mdEl, markdownControlsAmbiguous, titleEl, collapsedTitle } = findMarkdownControls();
+      const inputs = document.querySelectorAll(${safeJsonArg(picker)});
+      const file = inputs[0];
+      return location.href === ${safeJsonArg(snap.url)} && document.visibilityState === 'visible' &&
+        (!${!!markdownToken} || markdownFileState(null, ${safeJsonArg(markdownToken ?? null)}).pinned) && !!mdEl && !markdownControlsAmbiguous &&
+        (titleEl || collapsedTitle)?.value === ${safeJsonArg(title)} &&
+        inputs.length === 1 && visible(file.closest('.uploadPicture')) &&
+        !file.disabled && !file.files.length && /image/i.test(file.accept);
+    })()`, true);
+    const fileRes = pickerReady && wc.getURL() === snap.url
+      ? await cdpSetFileInputFiles(wc, picker, [img.path])
+      : { ok: false };
 
     if (!fileRes.ok) {
       failedImages.push(img.name);
@@ -1524,10 +2047,11 @@ export async function fillCsdnDraft(
   }
 
   // Final readback
-  const after = await snapshotCsdnDom(wc);
-  const titleVerified = after.titleValue.trim() === title;
+  const after = await snapshotCsdnDomInternal(wc, undefined, markdownToken);
+  const titleVerified = after.url === snap.url && (!markdownToken || after.markdownFilePinned === true) &&
+    !after.markdownControlsAmbiguous && after.titleValue.trim() === title;
   const afterBody = reopenMarkdown(after.mdText, uploadedImagesCount);
-  const bodyVerified = body.length > 0 && (afterBody.text === body ||
+  const bodyVerified = after.markdownModelMatches !== false && body.length > 0 && (afterBody.text === body ||
     (uploadedImagesCount > 0 && afterBody.withoutImageAppendix === body));
   const allImagesUploaded = failedImages.length === 0 && uploadedImagesCount === requestedImages.length;
   const textAndImagesOk = titleVerified && bodyVerified && allImagesUploaded;
@@ -1799,17 +2323,30 @@ export async function probeCsdnInputEcho(wc: WebContents): Promise<AdapterResult
       message: focusedRich ? 'CSDN 富文本标题输入框（textarea#txtTitle）可正常获焦。' : 'CSDN 富文本标题框未能获焦。'
     };
   }
-  if (!snap.hasTitleInput || !snap.hasMdEditor) {
+  if ((!snap.hasTitleInput && !snap.canActivateTitle) || !snap.hasMdEditor) {
     return {
       ok: false,
       platform: 'csdn',
       status: 'editor_not_ready',
-      message: 'CSDN 标题框或 Markdown 编辑区尚未就绪。'
+      message: 'CSDN 标题框或 Markdown 编辑区尚未就绪。',
+      details: {
+        hasTitleInput: snap.hasTitleInput,
+        hasMdEditor: snap.hasMdEditor,
+        ambiguous: !!snap.markdownControlsAmbiguous,
+        markdownDiagnostics: snap.markdownDiagnostics ?? null
+      }
     };
   }
-  const focused = (await wc.executeJavaScript(`(() => {
-    const el = document.querySelector('input.article-bar__title, input[placeholder*="标题"]');
-    if (!el) return false;
+  const focused = (await wc.executeJavaScript(`(async () => {
+    ${CSDN_MARKDOWN_CONTROLS}
+    const before = findMarkdownControls();
+    if (!before.mdEl || before.markdownControlsAmbiguous) return false;
+    if (before.titleDisplay) {
+      before.titleDisplay.click();
+      await Promise.resolve();
+    }
+    const { titleEl: el, markdownControlsAmbiguous } = findMarkdownControls();
+    if (!el || el !== (before.titleEl || before.collapsedTitle) || markdownControlsAmbiguous) return false;
     el.focus();
     return document.activeElement === el;
   })()`, true)) as boolean;

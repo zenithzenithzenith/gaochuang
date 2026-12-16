@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Script } from 'node:vm';
-import { fillSocialArticleDraft, classifyKuaishouPhotoFeedback } from '../dist-electron/main/adapters/social-article.js';
+import { fillSocialArticleDraft, classifyKuaishouPhotoFeedback, hasEmptyArticleEntry } from '../dist-electron/main/adapters/social-article.js';
 
 const draft = { platform:'kuaishou', title:'标题', body:'快手测试正文', imageIds:['a'] };
 function mockKuaishou({ photoAccept = 'image/jpeg', afterUpload = {}, initial = {}, wrongPicker = false } = {}) {
@@ -50,6 +50,51 @@ function mockKuaishou({ photoAccept = 'image/jpeg', afterUpload = {}, initial = 
   };
   return { wc, status:() => ({ file, attaches, writes }) };
 }
+
+test('复查快手图文入口只读识别唯一可用的选图框，跳过登录、验证和旧稿', async () => {
+  for (const [initial,expected] of [[{},true],[{login:true},false],[{verification:true},false],
+    [{existing:true},false],[{photoPreviewCount:1},false],[{photoInputAmbiguous:true},false]]) {
+    const {wc,status}=mockKuaishou({initial});
+    assert.equal(await hasEmptyArticleEntry(wc,'kuaishou'),expected);
+    assert.equal(status().attaches + status().writes,0);
+  }
+});
+
+test('快手未登录、验证、已有内容、缺图或不可用的选图入口均不调用压缩 API', async () => {
+  for (const initial of [{login:true},{verification:true},{existing:true},{photoUploading:true},
+    {hasImageInput:false},{photoInputAmbiguous:true},{photoPreviewCount:1},{editorReady:true},{}]) {
+    const {wc,status} = mockKuaishou({initial});
+    let calls=0;
+    const res=await fillSocialArticleDraft(wc,'kuaishou',{...draft,body:'长'.repeat(501)},[],async()=>{
+      calls++;
+      return draft;
+    });
+    assert.equal(res.ok,false);
+    assert.equal(calls,0);
+    assert.equal(status().attaches + status().writes,0);
+  }
+});
+
+test('快手图文通过入口检查才压缩一次，再选择合成图和读回正文', async () => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gaochuang-compress-'));
+  const photo=path.join(dir,'test.jpg');
+  fs.writeFileSync(photo, Buffer.from([0xff,0xd8,0xff,0xe0,0,0,0xff,0xd9]));
+  try {
+    const {wc,status}=mockKuaishou();
+    let calls=0;
+    const res=await fillSocialArticleDraft(wc,'kuaishou',{...draft,body:'长'.repeat(501)},[{id:'a',path:photo}],async ready=>{
+      assert.equal(await ready(),true);
+      assert.equal(status().attaches + status().writes,0);
+      calls++;
+      return draft;
+    });
+    assert.equal(res.status,'filled_verified');
+    assert.deepEqual([calls,status().attaches,status().writes],[1,1,1]);
+  } finally {
+    fs.unlinkSync(photo);
+    fs.rmdirSync(dir);
+  }
+});
 
 test('快手以实际 JPEG 字节匹配选择框：只在临时副本修正 .png 文件名，且预览就绪才填正文', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'gaochuang-test-photo-'));
@@ -119,4 +164,21 @@ test('快手真实选图器若返回未认领控件，严格零上传零填稿',
     fs.unlinkSync(photo);
     fs.rmdirSync(dir);
   }
+});
+
+
+test('快手图文超过 500 字时保留原稿，在进入网页、选图和写入之前阻止', async () => {
+  let accesses = 0;
+  const wc = {
+    getURL: () => 'https://cp.kuaishou.com/article/publish/video',
+    isDestroyed: () => false,
+    async executeJavaScript() { accesses++; throw new Error('must not touch the editor'); }
+  };
+  const original = '字'.repeat(499);
+  const longDraft = {...draft, title:'标题', body:original};
+  const result = await fillSocialArticleDraft(wc,'kuaishou',longDraft,[]);
+  assert.equal(result.status,'over_limit');
+  assert.match(result.message,/500/);
+  assert.equal(longDraft.body,original);
+  assert.equal(accesses,0);
 });

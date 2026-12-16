@@ -1,4 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { GlassSelect } from './GlassSelect';
+import { CollapsibleDrawer } from './CollapsibleDrawer';
 import {
   createDefaultWechatMpStatus,
   WECHAT_MP_HOME_URL,
@@ -278,17 +280,16 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
 
           <label className="wxmp-select-field">
             <span>封面图</span>
-            <select
+            <GlassSelect
+              size="sm"
+              ariaLabel="微信公众号封面图"
               value={draft?.coverAssetId ?? ''}
-              onChange={(e) => void updateCoverBinding(e.target.value || null)}
-            >
-              <option value="">选择封面图…</option>
-              {images.map((img) => (
-                <option key={img.id} value={img.id}>
-                  {img.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: '选择封面图…' },
+                ...images.map((img) => ({ value: img.id, label: img.name }))
+              ]}
+              onChange={(nextValue) => void updateCoverBinding(nextValue || null)}
+            />
           </label>
 
           {selectedCover?.previewDataUrl && (
@@ -347,7 +348,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
             </div>
           )}
 
-          {showConfig && (
+          <CollapsibleDrawer open={showConfig}>
             <form className="wxmp-config-form" onSubmit={(e) => void handleSaveConfig(e)}>
               <div className="wxmp-form-field">
                 <label htmlFor={baseUrlFieldId}>桥接服务地址 *</label>
@@ -385,7 +386,7 @@ export const WechatMpCard: React.FC<WechatMpCardProps> = ({ project, authStatus,
                 </button>
               </div>
             </form>
-          )}
+          </CollapsibleDrawer>
         </section>
 
         <section className="wxmp-section" aria-label="存入草稿箱">

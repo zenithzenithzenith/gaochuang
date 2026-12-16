@@ -1,15 +1,15 @@
 /* Canvas material paper and panel glass. */
 :root {
-  --panel-pill-neutral: #eeeef0;
-  --panel-neutral-highlight: rgba(255, 255, 255, .58);
-  --panel-neutral-well: rgba(24, 24, 32, .055);
-  --panel-neutral-well-active: rgba(255, 255, 255, .58);
+  --panel-pill-neutral: var(--gc-glass-surface);
+  --panel-neutral-highlight: var(--gc-glass-highlight);
+  --panel-neutral-well: var(--gc-glass-well);
+  --panel-neutral-well-active: var(--gc-glass-well-active);
 }
 [data-theme="dark"] {
-  --panel-pill-neutral: #1b1b1d;
-  --panel-neutral-highlight: rgba(255, 255, 255, .055);
-  --panel-neutral-well: rgba(0, 0, 0, .19);
-  --panel-neutral-well-active: rgba(0, 0, 0, .27);
+  --panel-pill-neutral: var(--gc-glass-surface);
+  --panel-neutral-highlight: var(--gc-glass-highlight);
+  --panel-neutral-well: var(--gc-glass-well);
+  --panel-neutral-well-active: var(--gc-glass-well-active);
 }
 
 .card-logo-tile:has(.platform-brand-icon) {
@@ -138,11 +138,11 @@
   cursor: pointer;
 }
 
-/* Same light material as .dock-vessel.is-pill, over its native glass backdrop. */
+/* Unified glass cabinet for expanded dock & bottom bar, benchmarked to dark collapsed pill. */
 html .dock-vessel.is-expanded {
-  border: 0;
-  background: var(--dock-pill-bg);
-  box-shadow: var(--dock-pill-shadow);
+  border: 1px solid var(--gc-glass-border);
+  background: var(--gc-glass-surface);
+  box-shadow: inset 0 1px 0 var(--gc-glass-highlight), var(--gc-glass-shadow);
 }
 html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-composer-panel {
   animation: none;
@@ -155,9 +155,30 @@ html[data-theme] .creator-native-view .ct-composer-dock.is-open .ct-composer-pan
 html[data-theme="light"] .dock-vessel.is-expanded .dock-panel-header {
   background: transparent;
 }
+@media (forced-colors: none) {
+  html[data-theme="light"] .dock-vessel.is-expanded {
+    background: var(--gc-light-sheet);
+  }
+}
 html[data-theme="dark"] .dock-vessel.is-expanded {
-  background: var(--dock-pill-bg), var(--panel-pill-neutral);
-  box-shadow: inset 0 1px var(--panel-neutral-highlight), var(--dock-pill-shadow);
+  border: 0;
+  background: var(--gc-glass-surface);
+  box-shadow: var(--dock-pill-shadow);
+  corner-shape: round;
+}
+/* Preserve secondary text contrast on the bright side of the glass. */
+html[data-theme="dark"] :is(.dock-expanded-layer, .creator-sheet) {
+  --text-secondary: #dedee1;
+  --text-muted: #c4c4c9;
+}
+/* Nested panels share the sheen. Keep --gc-card-bg a color for color-mix(). */
+html[data-theme="dark"] .dock-expanded-layer .creator-native-dock
+  :is(.ct-note-form, .ct-model-form, .ct-model-row, .ct-review-card, .ct-edit-card, .ct-native-toolbar) {
+  background: var(--gc-glass-well-bg);
+  box-shadow: inset 0 1px var(--gc-glass-highlight);
+}
+html[data-theme="dark"] .dock-expanded-layer .creator-native-dock .ct-model-row:hover {
+  background: var(--dock-pill-bg), var(--gc-glass-well-hover);
 }
 /* The expanded editor is a single borderless document, not stacked accordions. */
 html .dock-panel-header.is-platform-header {
@@ -349,6 +370,18 @@ html .creator-native-view .ct-composer-panel textarea:focus {
   height: calc(100% - 24px);
   border-radius: 0 0 14px 14px;
 }
+/* WebView2 clips a hole for overlapping glass. The separate HWND cannot
+   contribute pixels to Chromium blur. Give the exposed underlay a diffuse
+   light page tone without reading or copying any page content. */
+[data-theme="dark"] .card-board-surface[data-native-glass="true"] {
+  background: linear-gradient(160deg, #dddde0, #b7b7ba);
+}
+[data-theme="dark"] .workspace-card-toolbar {
+  background: var(--dock-pill-bg);
+}
+[data-theme="dark"] .workspace-write-badge {
+  background: transparent;
+}
 .workspace-card-toolbar > :is(.workspace-card-toolbar-label, .workspace-write-badge) {
   flex: 1;
   min-width: 0;
@@ -401,7 +434,12 @@ html .creator-native-view .ct-composer-panel textarea:focus {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #47977a;
+  background: #42b983;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+.dock-platform-tab[data-workflow-target="true"][data-workflow-dot="yellow"]::before {
+  background: #e8a735;
+  box-shadow: 0 0 0 2px rgba(232, 167, 53, 0.24);
 }
 .workflow-execution-strip {
   margin: 4px 10px 8px;

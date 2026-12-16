@@ -252,6 +252,7 @@ export function createCsdnPage(options = {}) {
 
   function makeContext() {
     return vm.createContext({
+      URL,
       location: { href: state.url },
       document: documentRef,
       window: { getSelection: () => null },

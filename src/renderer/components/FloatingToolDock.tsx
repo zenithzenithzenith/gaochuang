@@ -26,6 +26,8 @@ interface FloatingToolDockProps {
   onChangeDockState: (state: DockState) => void;
   onSelectTool: (tool: ToolId) => void;
   editorHeader?: React.ReactNode;
+  aiGenerating?: boolean;
+  aiStatusText?: string | null;
   children: React.ReactNode;
 }
 
@@ -104,6 +106,8 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
   onChangeDockState,
   onSelectTool,
   editorHeader,
+  aiGenerating = false,
+  aiStatusText = null,
   children
 }) => {
   const surfaceRef = useRef<HTMLElement | null>(null);
@@ -307,12 +311,14 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
 
       {/* Single continuous liquid glass vessel: inflates seamlessly hidden -> pill -> expanded and deflates back */}
       <div
-        className={`dock-vessel is-${visualState} morph-${morphKind}`}
+        className={`dock-vessel is-${visualState} morph-${morphKind}${aiGenerating ? ' is-ai-enchanted' : ''}`}
         data-tool={activeTool}
+        data-ai-generating={aiGenerating ? 'true' : 'false'}
         style={vesselStyle}
         onMouseEnter={handlePointerEnter}
         onMouseLeave={handlePointerLeave}
       >
+        <div className="dock-enchant-frame" aria-hidden="true" />
         <div
           className={`dock-pill-layer ${visualState === 'pill' ? 'is-visible' : ''}`}
           style={{ height: pillH }}
@@ -328,9 +334,9 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                   {showDivider && <div className="dock-divider" role="separator" />}
                   <button
                     type="button"
-                    className={`dock-tool-btn ${tool.isAi ? 'is-ai gc-molten-hover' : ''} ${isSelected ? 'is-active' : ''}`}
-                    title={tool.label}
-                    aria-label={tool.label}
+                    className={`dock-tool-btn ${tool.isAi ? 'is-ai gc-molten-hover' : ''} ${tool.isAi && aiGenerating ? 'is-ai-running' : ''} ${isSelected ? 'is-active' : ''}`}
+                    title={tool.isAi && aiGenerating && aiStatusText ? aiStatusText : tool.label}
+                    aria-label={tool.isAi && aiGenerating && aiStatusText ? aiStatusText : tool.label}
                     tabIndex={visualState === 'pill' ? 0 : -1}
                     onClick={() => handleToolClick(tool.id)}
                   >
@@ -368,6 +374,13 @@ export const FloatingToolDock: React.FC<FloatingToolDockProps> = ({
                 </svg>
               </button>
             </header>
+
+            {aiGenerating && aiStatusText && (
+              <div className="dock-ai-live-banner" role="status" aria-live="polite">
+                <span className="dock-ai-live-dot" aria-hidden="true" />
+                <span>{aiStatusText}</span>
+              </div>
+            )}
 
             <div className="sidebar-scroll dock-panel-body">
               {children}

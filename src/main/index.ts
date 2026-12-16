@@ -1,9 +1,11 @@
+import { runDouyinPhotoQa } from './qa-douyin-photo';
+import { captureEditorCards, compareCsdnViewport, summarizeEditorFill } from './editor-card-diagnostic';
 import { loginDiagnosticHome, makeLoginNavigationTrace, observeLoginNavigation, observeLoginSession } from './login-navigation-trace';
 import { nativeVideoDeliveryKey, nativeVideoReceiptMatches, youtubeVideoTargetKey } from '../shared/native-video-delivery';
 import { hashNativeDeliveryFile } from './native-video-delivery-file';
 import { assertRevisionRelinkTarget, relinkRevisionMedia } from './relink-revision-media';
 import { observeEditorOperations, trackEditorDocument } from './editor-document';
-import { WebViewCard, canStartNativeDraftFill } from './webview-card';
+import { WebViewCard, canStartNativeDraftFill, type NativeExcludeShape } from './webview-card';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -112,6 +114,7 @@ import {
   computeCreatorPanelGeometry,
   creatorViewBounds,
   resolveNoteDropTarget,
+  type CreatorContourPayload,
   type CreatorPanelStatePayload,
   type FocusRestoreTarget,
   type NoteDragCancelEvent,
@@ -127,6 +130,12 @@ import {
   workflowWriteDraftKey,
   type WorkflowWriteUpdate
 } from '../shared/creator-prototype';
+import {
+  batchPageBlock,
+  validateWorkflowBatchRequest,
+  type WorkflowWriteRequest,
+  type WorkflowWriteSource
+} from '../shared/workflow-batch';
 import { CreatorSessionStore } from './creator-session-store';
 import {
   inferXhsDeliveryMode,
@@ -135,6 +144,11 @@ import {
 } from '../shared/xhs-image-bindings';
 import type { CreatorComposerDraft } from '../shared/creator-session';
 import { createModelHost, type ModelHost } from './services/model-host';
+import {
+  compressKuaishouPhotoIfNeeded,
+  KUAISHOU_PRE_COMPRESS_REVISION_REASON,
+  type KuaishouCompressionReceipt
+} from './services/kuaishou-compress';
 import { createWindowsModelCipher } from './services/windows-model-cipher';
 import { createSafeStorageCipher } from './services/model-store';
 import { readPublicLink } from './services/link-reader';
@@ -146,8 +160,11 @@ import { buildImageAsset, formatLocalTimestamp, LocalStore } from './store';
 import { resolveWindowRecordingSource, saveRecordingFile } from './recorder';
 import {
   CSDN_EDITOR_URL,
+  CSDN_RICH_EDITOR_URL,
   fillCsdnDraft,
   inspectCsdnPage,
+  isCsdnRichEditorRoute,
+  openNewCsdnMarkdown,
   probeCsdnInputEcho,
   saveCsdnDraft,
   snapshotCsdnDom,
@@ -212,7 +229,7 @@ import {
   snapshotZhihuDom,
   verifyZhihuReopenedDraft
 } from './adapters/zhihu';
-import { fillSocialArticleDraft } from './adapters/social-article';
+import { fillSocialArticleDraft, hasEmptyArticleEntry } from './adapters/social-article';
 import { exportArticlePublishBundle } from './adapters/article-export';
 import { exportVideoPublishBundle } from './adapters/video-export';
 import { YouTubeDesktopService } from './services/youtube-service';
@@ -582,10 +599,14 @@ function flushPendingCanvasPersistence(broadcast = true): void {
   }
 }
 
+const photoQaEnabled = process.argv.includes('--qa-douyin-photo-fill');
+const photoQaLatch = { used: false };
+const editorFillDiagnostics = new Map<string, ReturnType<typeof summarizeEditorFill>>();
 let mainWindow: BaseWindow | null = null;
 let uiView: WebContentsView | null = null;
 let canvasClipView: View | null = null;
 let dockBackdropView: View | null = null;
+let creatorBackdropView: View | null = null;
 let dockView: WebContentsView | null = null;
 let creatorPanelView: WebContentsView | null = null;
 let dragOverlayView: WebContentsView | null = null;
@@ -594,12 +615,15 @@ let manualShieldActive = false;
 let selectionShieldActive = false;
 let ctrlCameraActive = false;
 let shiftZoomActive = false;
+let altFocusActive = false;
 let shiftHoldTimer: NodeJS.Timeout | null = null;
 let currentDockState: DockState = 'hidden';
 const creatorSession = new CreatorSessionStore(options.workspaceStoreDir);
 let creatorPanelOpen = creatorSession.open;
 let creatorPreview = false;
 let creatorMotionSequence = 0;
+let creatorLiveContour: CreatorContourPayload | null = null;
+let liveDockBackdrop: { x: number; y: number; width: number; height: number; radius: number } | null = null;
 let workflowLayout: { id: string; finish: (ready: boolean) => void } | null = null;
 let workflowWriting = false;
 type PageFillReceipt = { draftKey: string; pageKey: string; requestId: string; state: 'written' | 'partial' };
@@ -608,7 +632,9 @@ const lastPageFills = new Map<PlatformId, PageFillReceipt>();
 const activePageWrites = new Set<PlatformId>();
 let candidateCheckpointWarning: string | undefined;
 
-function invalidatePageFill(platform: PlatformId): void {
+function invalidatePageFill(platform: PlatformId, reason: 'navigation' | 'undo' = 'navigation'): void {
+  // Undoing a caption does not revoke a file already handed to the browser.
+  if (reason === 'undo' && platform === 'douyin' && isPartialOnCurrentPage(platform)) return;
   const receipts = new Set([lastPageFills.get(platform), workflowWritten?.keys.get(platform)]);
   lastPageFills.delete(platform);
   workflowWritten?.keys.delete(platform);
@@ -623,6 +649,10 @@ function invalidatePageFill(platform: PlatformId): void {
 
 function verifiedWorkflowPage(platform: PlatformId, receipt: PageFillReceipt | undefined, draftKey: string): boolean {
   return Boolean(receipt && receipt.draftKey === draftKey && receipt.pageKey === platforms.get(platform)?.editorDocument.key());
+}
+function isPartialOnCurrentPage(platform: PlatformId): boolean {
+  const receipt = lastPageFills.get(platform);
+  return receipt?.state === 'partial' && receipt.pageKey === platforms.get(platform)?.editorDocument.key();
 }
 let workflowPreparing = false;
 let creatorMotion: { id: number; timeout: NodeJS.Timeout } | undefined;
@@ -702,16 +732,89 @@ function useNativeCard(platform: PlatformId): boolean {
 }
 
 // Native child windows sit above the Chromium compositor. Exclude overlying
-// cards, title bar, floating panels and input shields in physical pixels.
+// cards, title bar, floating panels and input shields in physical pixels,
+// using shaped regions so curved/rounded contours never carve rectangular holes.
 function layoutNativeCards() {
   if (!mainWindow || mainWindow.isDestroyed() || ![...platforms.values()].some(rt => rt.native)) return;
   const scale = getCurrentWindowDpiScale();
-  const px = (x: number) => Math.round(x * scale);
+  const px = (v: number) => Math.round(v * scale);
+  const pxCeil = (v: number) => Math.ceil(v * scale);
   const viewport = mainWindow.getContentBounds();
-  const overlays = [creatorPanelView, shieldView, dragOverlayView]
-    .filter(v => v?.getVisible()).map(v => v!.getBounds());
-  if (dockView?.getVisible()) overlays.push(getDockBackdropGeometry(currentDockState));
-  overlays.push({ x: 0, y: 0, width: viewport.width, height: TITLEBAR_HEIGHT });
+
+  const overlayShapes: NativeExcludeShape[] = [];
+
+  // 1. Strict top titlebar exclusion (ceil to prevent 1px bleed at fractional DPI)
+  overlayShapes.push({
+    k: 'r',
+    l: 0,
+    t: 0,
+    r: pxCeil(viewport.width),
+    b: pxCeil(TITLEBAR_HEIGHT)
+  });
+
+  // 2. Active full/partial input shields and drag overlay
+  for (const v of [shieldView, dragOverlayView]) {
+    if (!v?.getVisible()) continue;
+    const b = v.getBounds();
+    if (b.width > 0 && b.height > 0) {
+      overlayShapes.push({ k: 'r', l: px(b.x), t: px(b.y), r: px(b.x + b.width), b: px(b.y + b.height) });
+    }
+  }
+
+  // 3. Left dock rounded pill/panel (exact rounded region, no square corner cutouts)
+  if (dockView?.getVisible() && currentDockState !== 'hidden') {
+    const dockGeo = liveDockBackdrop ?? getDockBackdropGeometry(currentDockState);
+    if (dockGeo.width > 0 && dockGeo.height > 0) {
+      const r = px(dockGeo.radius);
+      overlayShapes.push({
+        k: 'rr',
+        l: px(dockGeo.x),
+        t: px(dockGeo.y),
+        r: px(dockGeo.x + dockGeo.width),
+        b: px(dockGeo.y + dockGeo.height),
+        rx: r,
+        ry: r
+      });
+    }
+  }
+
+  // 4. Bottom creator bar: strictly exclude ONLY the visible arch/sheet silhouette (NEVER the 14px shadow inset!)
+  if (creatorPanelView?.getVisible()) {
+    if (creatorLiveContour) {
+      const vb = creatorPanelView.getBounds();
+      const l = vb.x + creatorLiveContour.x;
+      const t = vb.y + creatorLiveContour.y;
+      const w = creatorLiveContour.width;
+      const h = creatorLiveContour.height;
+      if (w > 0 && h > 0) {
+        overlayShapes.push({
+          k: 'arch',
+          l: px(l),
+          t: px(t),
+          r: px(l + w),
+          b: px(t + h),
+          rx: px(creatorLiveContour.rx),
+          ry: px(creatorLiveContour.ry)
+        });
+      }
+    } else {
+      const g = computeCreatorPanelGeometry(viewport, creatorPanelOpen, scale, false);
+      if (g.width > 0 && g.height > 0) {
+        const rx = creatorPanelOpen ? g.radius : g.width * 0.28;
+        const ry = creatorPanelOpen ? g.radius : g.height;
+        overlayShapes.push({
+          k: 'arch',
+          l: px(g.x),
+          t: px(g.y),
+          r: px(g.x + g.width),
+          b: px(g.y + g.height),
+          rx: px(rx),
+          ry: px(ry)
+        });
+      }
+    }
+  }
+
   for (const [id, rt] of platforms) {
     if (!rt.native) continue;
     const bounds = rt.view.getBounds();
@@ -722,10 +825,20 @@ function layoutNativeCards() {
       continue;
     }
     const z = workspaceGeometry.cards.find(c => c.platform === id)?.zOrder ?? 0;
-    const cover = workspaceGeometry.cards.filter(c => (c.visible || c.collapsed) && c.zOrder > z)
-      .map(c => c.collapsed || !isWebViewPlatform(c.platform) ? c : { ...c, y: c.y - 24, height: c.height + 24 });
-    const exclude = [...overlays, ...cover].filter(b => b.width > 0 && b.height > 0)
-      .map(b => [px(b.x), px(b.y), px(b.x+b.width), px(b.y+b.height)]);
+    const coverShapes: NativeExcludeShape[] = workspaceGeometry.cards
+      .filter(c => (c.visible || c.collapsed) && c.zOrder > z)
+      .map(c => c.collapsed || !isWebViewPlatform(c.platform) ? c : { ...c, y: c.y - 24, height: c.height + 24 })
+      .filter(b => b.width > 0 && b.height > 0)
+      .map(b => ({
+        k: 'rr' as const,
+        l: px(b.x),
+        t: px(b.y),
+        r: px(b.x + b.width),
+        b: px(b.y + b.height),
+        rx: px(12),
+        ry: px(12)
+      }));
+    const exclude = [...overlayShapes, ...coverShapes];
     rt.native.layout({ visible: true, x: px(bounds.x), y: px(y), width: px(bounds.width), height: px(bounds.height), exclude });
   }
 }
@@ -863,7 +976,7 @@ function solveCubicBezier(x1: number, y1: number, x2: number, y2: number, x: num
 function raiseTopmostViews(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   layoutNativeCards();
-  const anyShield = manualShieldActive || selectionShieldActive || ctrlCameraActive || shiftZoomActive;
+  const anyShield = manualShieldActive || selectionShieldActive || ctrlCameraActive || shiftZoomActive || altFocusActive;
   const shieldAboveDock = manualShieldActive || ctrlCameraActive || shiftZoomActive;
 
   if (anyShield && !shieldAboveDock && shieldView && !shieldView.webContents.isDestroyed()) {
@@ -880,6 +993,7 @@ function raiseTopmostViews(): void {
   };
 
   const raiseCreator = () => {
+    if (creatorBackdropView) mainWindow!.contentView.addChildView(creatorBackdropView);
     if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
       mainWindow!.contentView.addChildView(creatorPanelView);
     }
@@ -1005,6 +1119,26 @@ function broadcastCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | nu
 }
 
 const LIGHT_PILL_BACKDROP = 'rgba(238, 241, 246, 0.20)';
+const DARK_PILL_BACKDROP = 'rgba(24, 24, 26, 0.22)';
+const PILL_BLUR = 22;
+
+// Chromium's CSS blur cannot reach a sibling WebContentsView. Frost only
+// the settled sheet: the animated elliptical shoulders cannot be clipped
+// accurately by View.setBorderRadius, and must never expose a rectangle.
+function syncCreatorBackdrop(): void {
+  if (!creatorBackdropView || !mainWindow || mainWindow.isDestroyed()) return;
+  if (currentTheme !== 'dark' || !creatorPanelOpen || creatorMotion) {
+    creatorBackdropView.setVisible(false);
+    return;
+  }
+  const { x, y, width, height, radius } = computeCreatorPanelGeometry(
+    mainWindow.getContentBounds(), true, getCurrentWindowDpiScale()
+  );
+  // Extend the two lower corners past the window's flat bottom edge.
+  creatorBackdropView.setBounds({ x, y, width, height: height + radius });
+  creatorBackdropView.setBorderRadius(radius);
+  creatorBackdropView.setVisible(true);
+}
 
 function syncCreatorPanelGeometry(broadcast = true, restoredFocusTarget: FocusRestoreTarget | null = null): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -1013,6 +1147,7 @@ function syncCreatorPanelGeometry(broadcast = true, restoredFocusTarget: FocusRe
   if (creatorPanelView && !creatorPanelView.webContents.isDestroyed()) {
     creatorPanelView.setBounds(creatorViewBounds(state.bounds));
     creatorPanelView.setVisible(true);
+    syncCreatorBackdrop();
   }
   raiseTopmostViews();
   if (broadcast) {
@@ -1060,6 +1195,7 @@ function finishCreatorMotion(id: number): void {
   if (!creatorMotion || creatorMotion.id !== id) return;
   clearTimeout(creatorMotion.timeout);
   creatorMotion = undefined;
+  creatorLiveContour = null;
   syncCreatorPanelGeometry();
 }
 
@@ -1525,12 +1661,12 @@ function applyDockGlassSurface(state: DockState): void {
     if (state === 'hidden') {
       dockBackdropView.setVisible(false);
     } else if (state === 'pill') {
-      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(24, 24, 26, 0.22)' : LIGHT_PILL_BACKDROP);
-      dockBackdropView.setBackgroundBlur(22);
+      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? DARK_PILL_BACKDROP : LIGHT_PILL_BACKDROP);
+      dockBackdropView.setBackgroundBlur(PILL_BLUR);
       dockBackdropView.setVisible(true);
     } else {
-      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(20, 20, 22, 0.24)' : 'rgba(226, 234, 244, 0.24)');
-      dockBackdropView.setBackgroundBlur(24);
+      dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? DARK_PILL_BACKDROP : 'rgba(226, 234, 244, 0.24)');
+      dockBackdropView.setBackgroundBlur(currentTheme === 'dark' ? PILL_BLUR : 24);
       dockBackdropView.setVisible(true);
     }
   } catch {
@@ -1669,10 +1805,13 @@ function animateDockToState(nextState: DockState, instant = false): void {
       try {
         dockBackdropView.setBorderRadius(radius);
       } catch {}
+      liveDockBackdrop = { x, y, width, height, radius };
+      layoutNativeCards();
 
       if (rawT >= 1) {
         if (dockAnimTimer) clearInterval(dockAnimTimer);
         dockAnimTimer = null;
+        liveDockBackdrop = null;
         dockBackdropView.setBounds({
           x: targetBackdrop.x,
           y: targetBackdrop.y,
@@ -1702,7 +1841,7 @@ function animateDockToState(nextState: DockState, instant = false): void {
 
 function updateModifierShield(overrideCursor?: string): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (ctrlCameraActive || shiftZoomActive || selectionShieldActive) {
+  if (ctrlCameraActive || shiftZoomActive || altFocusActive || selectionShieldActive) {
     const content = mainWindow.getContentBounds();
     const sv = ensureShieldView();
     sv.setBounds({
@@ -1712,7 +1851,7 @@ function updateModifierShield(overrideCursor?: string): void {
       height: Math.max(1, content.height - TITLEBAR_HEIGHT)
     });
     sv.setVisible(true);
-    const cursor = overrideCursor || (ctrlCameraActive ? 'grab' : shiftZoomActive ? 'zoom-in' : 'default');
+    const cursor = overrideCursor || (ctrlCameraActive ? 'grab' : shiftZoomActive ? 'zoom-in' : altFocusActive ? 'pointer' : 'default');
     sv.webContents.executeJavaScript(`document.documentElement.style.cursor = ${JSON.stringify(cursor)};`).catch(() => null);
     raiseTopmostViews();
   } else if (!manualShieldActive && shieldView && !shieldView.webContents.isDestroyed()) {
@@ -1724,7 +1863,7 @@ function updateModifierShield(overrideCursor?: string): void {
 
 function setSelectionShield(active: boolean, cursor?: string): void {
   selectionShieldActive = active;
-  if (!active && !ctrlCameraActive && !shiftZoomActive && !manualShieldActive) {
+  if (!active && !ctrlCameraActive && !shiftZoomActive && !altFocusActive && !manualShieldActive) {
     if (shieldView && !shieldView.webContents.isDestroyed()) {
       shieldView.setVisible(false);
       shieldView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
@@ -1738,6 +1877,7 @@ function setSelectionShield(active: boolean, cursor?: string): void {
 function setCtrlCameraMode(active: boolean): void {
   if (ctrlCameraActive === active) return;
   ctrlCameraActive = active;
+  if (active) setAltFocusMode(false);
   broadcastToUiViews('canvas:ctrl-mode', active);
   updateModifierShield();
 }
@@ -1755,7 +1895,15 @@ function setShiftZoomMode(active: boolean): void {
   }
   if (shiftZoomActive === active) return;
   shiftZoomActive = active;
+  if (active) setAltFocusMode(false);
   broadcastToUiViews('canvas:shift-zoom-mode', active);
+  updateModifierShield();
+}
+
+function setAltFocusMode(active: boolean): void {
+  if (altFocusActive === active) return;
+  altFocusActive = active;
+  broadcastToUiViews('canvas:alt-focus-mode', active);
   updateModifierShield();
 }
 
@@ -1796,6 +1944,31 @@ function attachCtrlCameraListener(wc: Electron.WebContents): void {
         setShiftZoomMode(false);
       }
       return;
+    }
+
+    if (input.code === 'AltLeft' || (input.key === 'Alt' && input.code !== 'AltRight')) {
+      if (input.type === 'keyDown' && !input.control && !input.meta && !input.shift) {
+        event.preventDefault();
+        setAltFocusMode(true);
+      } else if (input.type === 'keyUp') {
+        if (altFocusActive) event.preventDefault();
+        setAltFocusMode(false);
+      }
+      return;
+    }
+
+    if (input.type === 'keyDown' && input.alt && !input.control && !input.meta && !input.shift && input.code === 'KeyM') {
+      event.preventDefault();
+      setAltFocusMode(false);
+      if (uiView && !uiView.webContents.isDestroyed()) {
+        uiView.webContents.send('canvas:alt-fold');
+      }
+      return;
+    }
+
+    if (input.type === 'keyDown' && altFocusActive && input.code !== 'AltLeft' && input.key !== 'Alt') {
+      // Any key combo like Alt+Tab or Alt+F4 immediately releases the Alt focus shield
+      setAltFocusMode(false);
     }
 
     if (input.type === 'keyDown' && input.key === 'Escape') {
@@ -1846,7 +2019,7 @@ function ensureShieldView(): WebContentsView {
     html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;user-select:none;-webkit-user-select:none;}
   </style></head><body><script>
     window.addEventListener('mousedown', (e) => {
-      window.shieldBridge.sendPointer({ type: 'down', screenX: e.screenX, screenY: e.screenY, buttons: e.buttons });
+      window.shieldBridge.sendPointer({ type: 'down', screenX: e.screenX, screenY: e.screenY, buttons: e.buttons, altKey: e.altKey });
     });
     window.addEventListener('mousemove', (e) => {
       window.shieldBridge.sendPointer({ type: 'move', screenX: e.screenX, screenY: e.screenY, buttons: e.buttons });
@@ -1883,11 +2056,11 @@ function setShieldState(
   const sv = ensureShieldView();
 
   if (!active) {
-    if (!ctrlCameraActive && !shiftZoomActive && !selectionShieldActive) {
+    if (!ctrlCameraActive && !shiftZoomActive && !altFocusActive && !selectionShieldActive) {
       sv.setVisible(false);
       sv.setBounds({ x: 0, y: 0, width: 0, height: 0 });
       layoutNativeCards();
-    } else if (selectionShieldActive || ctrlCameraActive || shiftZoomActive) {
+    } else if (selectionShieldActive || ctrlCameraActive || shiftZoomActive || altFocusActive) {
       updateModifierShield();
     }
     return;
@@ -2018,12 +2191,16 @@ async function refreshPlatformStatusOnce(platform: PlatformId): Promise<boolean>
               : await snapshotWechatChannelsDom(source);
       verificationActive = snap.manualVerificationRequired || !!snap.accessLimited;
       const loginPhase = snap.accessLimited ? 'access-limited'
-        : (platform === 'douyin' || platform === 'wechat-channels') && snap.manualVerificationRequired ? 'verification'
+        : snap.manualVerificationRequired ? 'verification'
         : platform === 'wechat-channels' && snap.state === 'login_required' && 'qrScanned' in snap
         ? ('qrExpired' in snap && snap.qrExpired ? 'expired' : snap.qrScanned ? 'phone-confirmation' : 'scan')
         : undefined;
       const douyinDraft = platform === 'douyin' ? currentProject?.drafts.douyin : undefined;
       let articleReady = false;
+      if ((platform === 'kuaishou' || platform === 'bilibili') && !currentProject?.drafts[platform].videoAssetId &&
+          snap.state === 'unknown' && !verificationActive) {
+        articleReady = await hasEmptyArticleEntry(wc, platform).catch(() => false);
+      }
       if (douyinDraft && !douyinDraft.videoAssetId && snap.state === 'unknown' && !verificationActive) {
         const mode = douyinDraft.imageIds.length ? 'photo' : 'text';
         const candidate = await inspectDouyinArticleEntry(source, mode).catch(() => null);
@@ -2182,6 +2359,26 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
       };
       sendCardStatus(runtime.lastStatus);
       if (kind === 'ready') startDomVisibilityPolling(platform, runtime);
+    }, (keyEv) => {
+      if (keyEv.code === 'AltLeft') {
+        setAltFocusMode(keyEv.down);
+      } else if (keyEv.code === 'AltClick' && keyEv.down) {
+        setAltFocusMode(false);
+        if (uiView && !uiView.webContents.isDestroyed()) {
+          uiView.webContents.send('canvas:alt-focus-card', platform);
+        }
+      } else if (keyEv.code === 'AltM' && keyEv.down) {
+        setAltFocusMode(false);
+        if (uiView && !uiView.webContents.isDestroyed()) {
+          uiView.webContents.send('canvas:alt-fold');
+        }
+      } else if (keyEv.code === 'Escape' && keyEv.down) {
+        if (creatorPanelOpen) {
+          setCreatorPanelOpen(false);
+        } else if (uiView && !uiView.webContents.isDestroyed()) {
+          uiView.webContents.send('canvas:escape');
+        }
+      }
     });
     void runtime.native.loadURL(PLATFORM_INITIAL_URLS[platform]).catch(() => {});
     return view;
@@ -2256,7 +2453,7 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
           return;
         }
         // Keep the page's own Ctrl+Z path (including richer editors) and retire the old write receipt.
-        invalidatePageFill(platform);
+        invalidatePageFill(platform, 'undo');
       }
       if (input.key === '=' || input.key === '+') {
         event.preventDefault();
@@ -3024,7 +3221,8 @@ function registerIpcHandlers(
 
   ipcMain.handle('creator:get-state', () => buildCreatorPanelState(null));
   ipcMain.handle('creator:refresh-platform-status', async (event, platform: unknown) => {
-    if (event.sender !== creatorPanelView?.webContents || !isPlatformId(platform) ||
+    if (!isPlatformId(platform) ||
+      (event.sender !== creatorPanelView?.webContents && !(event.sender === dockView?.webContents && isWebViewPlatform(platform))) ||
       !getOpenPlatformCards().some((card) => card.platform === platform && !card.collapsed && card.visible)) return false;
 
     let authorized: boolean;
@@ -3060,8 +3258,14 @@ function registerIpcHandlers(
         authorized = status.authorized;
         break;
       }
-      default:
-        return refreshPlatformStatusOnce(platform);
+      default: {
+        const refreshed = await refreshPlatformStatusOnce(platform).catch(() => false);
+        const current = platforms.get(platform);
+        if (refreshed && current && event.sender === dockView?.webContents) {
+          event.sender.send('cards:status-changed', current.lastStatus);
+        }
+        return refreshed;
+      }
     }
 
     const state = authorized ? 'editor_ready' : 'login_required';
@@ -3094,6 +3298,42 @@ function registerIpcHandlers(
     if (event.sender === creatorPanelView?.webContents) finishCreatorMotion(id);
   });
 
+  ipcMain.on('creator:contour-frame', (event, contour: CreatorContourPayload | null) => {
+    if (event.sender !== creatorPanelView?.webContents) return;
+    creatorLiveContour = contour;
+    layoutNativeCards();
+  });
+
+  ipcMain.on('creator:pass-through-pointer', (event, payload: { localX: number; localY: number; button: 'left' | 'right' }) => {
+    if (event.sender !== creatorPanelView?.webContents || !creatorPanelView || !mainWindow || mainWindow.isDestroyed()) return;
+    const vb = creatorPanelView.getBounds();
+    const contentX = Math.round(vb.x + (payload?.localX ?? 0));
+    const contentY = Math.round(vb.y + (payload?.localY ?? 0));
+    const button: 'left' | 'right' = payload?.button === 'right' ? 'right' : 'left';
+    // Find topmost visible Electron platform card under the point; otherwise forward to uiView.
+    const sorted = [...workspaceGeometry.cards]
+      .filter((c) => !c.collapsed && c.visible && isWebViewPlatform(c.platform))
+      .sort((a, b) => b.zOrder - a.zOrder);
+    for (const card of sorted) {
+      if (contentX >= card.x && contentX <= card.x + card.width && contentY >= card.y && contentY <= card.y + card.height) {
+        const rt = platforms.get(card.platform);
+        if (rt && !rt.native && !rt.view.webContents.isDestroyed()) {
+          const lx = Math.max(0, contentX - card.x);
+          const ly = Math.max(0, contentY - card.y);
+          rt.view.webContents.focus();
+          rt.view.webContents.sendInputEvent({ type: 'mouseDown', x: lx, y: ly, button, clickCount: 1 });
+          rt.view.webContents.sendInputEvent({ type: 'mouseUp', x: lx, y: ly, button, clickCount: 1 });
+          return;
+        }
+      }
+    }
+    if (uiView && !uiView.webContents.isDestroyed()) {
+      uiView.webContents.focus();
+      uiView.webContents.sendInputEvent({ type: 'mouseDown', x: contentX, y: contentY, button, clickCount: 1 });
+      uiView.webContents.sendInputEvent({ type: 'mouseUp', x: contentX, y: contentY, button, clickCount: 1 });
+    }
+  });
+
   ipcMain.handle('creator:get-runtime-state', () => ({ ...creatorOrchestrator.getRuntimeState(), candidateCheckpointWarning }));
 
   ipcMain.handle('creator:run', (_event, req: CreatorRunSubmitInput) => {
@@ -3117,25 +3357,21 @@ function registerIpcHandlers(
     workflowPreparing = true;
     try {
       const pauseStage = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+      // Stage 1 (0~350ms): collapse bottom bar and smoothly expand left dock in overlapping motion
       setCreatorPanelOpen(false);
-      // Wait for the sheet's actual animation acknowledgement, including its bounded fallback.
-      while (creatorMotion && mainWindow && !mainWindow.isDestroyed()) await pauseStage(25);
-      await pauseStage(150);
-      if (!mainWindow || mainWindow.isDestroyed()) return reject('窗口已关闭，未调用模型。');
-      if (currentDockState === 'hidden') {
-        animateDockToState('pill', false);
-        await pauseStage(620);
-      }
       if (currentDockState !== 'expanded') {
-        animateDockToState('expanded', false);
-        await pauseStage(590);
+        setTimeout(() => {
+          if (mainWindow && !mainWindow.isDestroyed() && currentDockState !== 'expanded') {
+            animateDockToState('expanded', false);
+          }
+        }, 40);
       }
       if (!mainWindow || mainWindow.isDestroyed()) return reject('窗口已关闭，未调用模型。');
 
       flushPendingCanvasPersistence(false);
       const current = ensureProjectLoaded();
       const next = { ...current, openPlatforms: [...new Set([...current.openPlatforms, ...targetIds])] };
-    const saved = saveProjectPreservingWechatReceipt(next);
+      const saved = saveProjectPreservingWechatReceipt(next);
       if (!saved.ok) {
         setCreatorPanelOpen(true);
         return reject(saved.error || '无法保存工作区，未调用模型。');
@@ -3143,9 +3379,14 @@ function registerIpcHandlers(
       currentProject = saved.project;
       for (const platform of targetIds) if (isWebViewPlatform(platform)) createPlatformView(platform, true);
       broadcastToUiViews('project:updated', currentProject);
+
+      // Overlap into Stage 2 (~150ms): begin canvas camera & staggered card choreography while dock finishes expanding
+      await pauseStage(140);
+      if (!mainWindow || mainWindow.isDestroyed()) return reject('窗口已关闭，未调用模型。');
+
       const id = randomUUID();
       const ready = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), 5000);
+        const timer = setTimeout(() => resolve(false), 8500);
         workflowLayout = { id, finish: (value) => { clearTimeout(timer); resolve(value); } };
         uiView?.webContents.send('workflow:arrange', {
           layoutId: id, platformIds: targetIds, dockWidth: getDockWebViewGeometry('expanded').width
@@ -3273,6 +3514,20 @@ function registerIpcHandlers(
   );
 
   ipcMain.on(
+    'platform:alt-focus-click',
+    (event) => {
+      if (!mainWindow || mainWindow.isDestroyed() || !uiView || uiView.webContents.isDestroyed()) return;
+      for (const [platform, runtime] of platforms.entries()) {
+        if (!runtime.view.webContents.isDestroyed() && runtime.view.webContents === event.sender) {
+          setAltFocusMode(false);
+          uiView.webContents.send('canvas:alt-focus-card', platform);
+          return;
+        }
+      }
+    }
+  );
+
+  ipcMain.on(
     'platform:dblclick',
     (event, payload: { screenX: number; screenY: number }) => {
       if (!mainWindow || mainWindow.isDestroyed() || !uiView || uiView.webContents.isDestroyed()) return;
@@ -3313,6 +3568,7 @@ function registerIpcHandlers(
         screenX: number;
         screenY: number;
         buttons: number;
+        altKey?: boolean;
         deltaX?: number;
         deltaY?: number;
       }
@@ -3325,6 +3581,7 @@ function registerIpcHandlers(
       if (
         !ctrlCameraActive &&
         !shiftZoomActive &&
+        !altFocusActive &&
         !selectionShieldActive &&
         (payload.type === 'up' || (payload.type === 'move' && payload.buttons === 0))
       ) {
@@ -3338,6 +3595,7 @@ function registerIpcHandlers(
           contentX,
           contentY,
           buttons: payload.buttons,
+          altKey: Boolean(payload.altKey || altFocusActive),
           deltaX: payload.deltaX,
           deltaY: payload.deltaY
         });
@@ -3420,7 +3678,8 @@ function registerIpcHandlers(
     });
   });
 
-  ipcMain.on('cards:navigate', (event, payload: unknown) => {
+  let csdnNavigationConfirmationPending = false;
+  ipcMain.on('cards:navigate', async (event, payload: unknown) => {
     if (!payload || typeof payload !== 'object') return;
 
     const request = payload as { platform?: unknown; url?: unknown };
@@ -3439,10 +3698,63 @@ function registerIpcHandlers(
     }
 
     const runtime = platforms.get(platform);
-    if (runtime && !runtime.view.webContents.isDestroyed()) {
-      loginTrace?.(platform, runtime.view.webContents.id, 'app-open', request.url);
-      (runtime.native ?? runtime.view.webContents).loadURL(request.url).catch(() => null);
+    if (!runtime || runtime.view.webContents.isDestroyed()) return;
+    const currentUrl = runtime.view.webContents.getURL();
+    const toRich = request.url === CSDN_RICH_EDITOR_URL;
+    if (platform === 'csdn' && (toRich || isCsdnEditorUrl(currentUrl) || isCsdnRichEditorRoute(currentUrl))) {
+      if (!mainWindow || mainWindow.isDestroyed() || csdnNavigationConfirmationPending ||
+          workflowWriting || activePageWrites.has('csdn')) return;
+      const key = runtime.editorDocument.key();
+      if (!key) return;
+      csdnNavigationConfirmationPending = true;
+      try {
+        // A missing or collapsed title cannot prove that the right-hand draft is blank.
+        // Use an explicit confirmation rather than reading or discarding any draft.
+        const answer = await dialog.showMessageBox(mainWindow, {
+          type: 'warning', message: toRich ? '要打开 CSDN 富文本备用页吗？' : '要离开当前 CSDN 编辑页吗？',
+          detail: (toRich ? '只支持纯文字或一张正文图，不转换 Markdown，不支持多图、内联图片、封面或视频。切换后需另点「填入编辑页」。\n' : '') +
+            '右侧未保存的内容可能丢失。左侧稿窗本地稿件不会改变。',
+          buttons: ['取消', '仍然切换'], cancelId: 0, defaultId: 0, noLink: true
+        });
+        if (answer.response !== 1 || workflowWriting || activePageWrites.has('csdn') ||
+            platforms.get(platform) !== runtime || runtime.view.webContents.isDestroyed() ||
+            runtime.editorDocument.key() !== key) return;
+        const wc = runtime.view.webContents;
+        if (wc.getURL() !== currentUrl) return;
+        if (request.url === CSDN_EDITOR_URL && /^https:\/\/editor\.csdn\.net\/md\/?(?:[?#]|$)/.test(currentUrl)) {
+          const opened = await openNewCsdnMarkdown(wc);
+          if (platforms.get(platform) === runtime && !wc.isDestroyed()) {
+            if (opened) startDomVisibilityPolling('csdn', runtime);
+            else if (mainWindow && !mainWindow.isDestroyed()) {
+              void dialog.showMessageBox(mainWindow, {
+                message: '未确认新建 Markdown 文章',
+                detail: '已取消或未识别到新的空白文件。请核对右侧页面，稿窗没有写入内容。'
+              });
+            }
+          }
+          return;
+        }
+        // Electron cancels CSDN's beforeunload by default. Honour only this
+        // explicitly confirmed switch, never a later navigation or window close.
+        const confirmed = (event: Electron.Event) => {
+          if (!workflowWriting && !activePageWrites.has('csdn') && platforms.get(platform) === runtime &&
+              !wc.isDestroyed() && wc.getURL() === currentUrl && runtime.editorDocument.key() === key) event.preventDefault();
+        };
+        if (toRich || request.url === CSDN_EDITOR_URL) wc.once('will-prevent-unload', confirmed);
+        try {
+          await wc.loadURL(request.url);
+        } finally {
+          wc.removeListener('will-prevent-unload', confirmed);
+        }
+        return;
+      } catch {
+        return;
+      } finally {
+        csdnNavigationConfirmationPending = false;
+      }
     }
+    loginTrace?.(platform, runtime.view.webContents.id, 'app-open', request.url);
+    void (runtime.native ?? runtime.view.webContents).loadURL(request.url).catch(() => null);
   });
 
   ipcMain.handle('cards:undo-edit', async (event, platform: unknown): Promise<boolean> => {
@@ -3456,14 +3768,14 @@ function registerIpcHandlers(
     const native = platforms.get(platform)?.native;
     if (native) {
       native.focus();
-      invalidatePageFill(platform);
+      invalidatePageFill(platform, 'undo');
       return native.executeJavaScript<boolean>("document.execCommand('undo')").catch(() => false);
     }
     wc.focus();
     const modifiers: NonNullable<Electron.KeyboardInputEvent['modifiers']> = [process.platform === 'darwin' ? 'meta' : 'control'];
     wc.sendInputEvent({ type: 'rawKeyDown', keyCode: 'Z', modifiers });
     wc.sendInputEvent({ type: 'keyUp', keyCode: 'Z', modifiers });
-    invalidatePageFill(platform);
+    invalidatePageFill(platform, 'undo');
     return true;
   });
 
@@ -3591,7 +3903,14 @@ function registerIpcHandlers(
     return result;
   });
 
-  const fillEditorPage = async (payload: { platform: PlatformId; draft: PlatformDraft; images: ImageAsset[] }): Promise<AdapterResult & { editorKey?: string }> => {
+  const fillEditorPage = async (
+    payload: {
+      platform: PlatformId;
+      draft: PlatformDraft;
+      images: ImageAsset[];
+      onProgress?: (phase: 'compressing' | 'filling', message: string) => void;
+    }
+  ): Promise<AdapterResult & { editorKey?: string; effectiveDraftKey?: string; kuaishouCompression?: KuaishouCompressionReceipt }> => {
       if (payload.platform === 'youtube') {
         return {
           ok: false,
@@ -3611,6 +3930,10 @@ function registerIpcHandlers(
       const runtime = platforms.get(payload.platform);
       if (!runtime || runtime.view.webContents.isDestroyed()) {
         return { ok: false, platform: payload.platform, status: 'view_missing', message: '目标平台视图未创建。' };
+      }
+      if (payload.platform === 'douyin' && isPartialOnCurrentPage('douyin')) {
+        return { ok:false, platform:'douyin', status:'photo_review_required', editorKey:runtime.editorDocument.key() ?? undefined,
+          message:'本页已有未核实的图片交接。请核对右侧，如需重新填入请先打开新的空白编辑页。' };
       }
       if (runtime.native) {
         const isAvailable = (pageVisible: boolean) => canStartNativeDraftFill(
@@ -3632,7 +3955,8 @@ function registerIpcHandlers(
       const finalize = async (result: AdapterResult): Promise<AdapterResult & { editorKey?: string }> => {
         await refreshPlatformStatusOnce(payload.platform).catch(() => false);
         if (editorWriteOutcome(result) === 'blocked') return result;
-        const editorKey = (nativeObserver ?? observer).verifiedKey();
+        const editorKey = (nativeObserver ?? observer).verifiedKey() ??
+          (result.platform === 'douyin' && editorWriteOutcome(result) === 'partial' ? runtime.editorDocument.key() : null);
         return editorKey ? { ...result, editorKey } : { ok:false, platform:payload.platform, status:'editor_changed',
           message:'写入期间网页已变化，不能确认当前页已写入；请核对右侧，再重试。' };
       };
@@ -3640,13 +3964,125 @@ function registerIpcHandlers(
       const resumeManualKuaishou = payload.platform === 'kuaishou' && !workflowWriting &&
         canResumeKuaishouVideo(await snapshotKuaishouDom(editor));
       if (!resumeManualKuaishou && (payload.platform === 'kuaishou' || payload.platform === 'bilibili') && !payload.draft.videoAssetId) {
+        const activeDraft = payload.draft;
+        const compression: { receipt?: KuaishouCompressionReceipt } = {};
         const photoDraft = payload.platform === 'kuaishou' && !workflowWriting ? {
-          ...payload.draft,
-          imageIds: [...new Set([...payload.draft.imageIds, ...curProj.notes.flatMap(note =>
+          ...activeDraft,
+          imageIds: [...new Set([...activeDraft.imageIds, ...curProj.notes.flatMap(note =>
             note.kind === 'image' && note.imageAssetId && note.boundPlatformIds.includes('kuaishou') ? [note.imageAssetId] : [])])]
-        } : payload.draft;
-        const article = await fillSocialArticleDraft(editor, payload.platform, photoDraft, curProj.material.images);
-        return finalize(article);
+        } : activeDraft;
+        const article = await fillSocialArticleDraft(
+          editor, payload.platform, photoDraft, curProj.material.images,
+          async (stillReady) => {
+            const initialDraftKey = workflowWriteDraftKey(curProj, 'kuaishou');
+            const initialPageKey = runtime.editorDocument.key();
+            const canCompress = async () => {
+              const current = await snapshotKuaishouDom(editor);
+              return !!initialPageKey && current.state !== 'login_required' && current.state !== 'loading' &&
+                current.state !== 'draftbox' && !current.manualVerificationRequired && !current.accessLimited &&
+                await stillReady() && initialPageKey === platforms.get('kuaishou')?.editorDocument.key();
+            };
+            if (!await canCompress()) {
+              return { ok: false, platform: 'kuaishou', status: 'editor_not_ready',
+                message: '请核对快手登录状态和图文编辑页，尚未调用智能压缩。' };
+            }
+            const compressed = await compressKuaishouPhotoIfNeeded({
+              draft: activeDraft,
+              initialDraftKey,
+              getCurrentDraftKey: () => workflowWriteDraftKey(ensureProjectLoaded(), 'kuaishou'),
+              initialPageKey,
+              getCurrentPageKey: () => platforms.get('kuaishou')?.editorDocument.key() ?? null,
+              callModel: (req) => modelHost.callConfiguredModelText(req),
+              onStatus: (message) => {
+                payload.onProgress?.('compressing', message);
+                broadcastToUiViews('adapter:fill-progress', {
+                  platform: 'kuaishou',
+                  phase: 'compressing',
+                  message
+                });
+              },
+              commitCompressedDraft: async (nextDraft) => {
+                if (!await canCompress()) {
+                  return { ok: false, error: '压缩期间快手图文页或登录状态已变化，未改动原稿。' };
+                }
+                const latest = ensureProjectLoaded();
+                if (workflowWriteDraftKey(latest, 'kuaishou') !== initialDraftKey) {
+                  return { ok: false, error: '智能压缩期间本地稿件已被修改，未覆盖你的最新内容。' };
+                }
+                const savedOriginal = saveProjectPreservingWechatReceipt(
+                  latest,
+                  KUAISHOU_PRE_COMPRESS_REVISION_REASON,
+                  'kuaishou'
+                );
+                if (!savedOriginal.ok) {
+                  return { ok: false, error: savedOriginal.error || '未能保留原稿版本，已停止写入。' };
+                }
+                const originalRevisionId = savedOriginal.project.revisions[0]?.id;
+                if (!originalRevisionId) {
+                  return { ok: false, error: '未能生成原稿版本记录，已停止写入。' };
+                }
+                const withCompressed: ProjectDocument = {
+                  ...savedOriginal.project,
+                  drafts: {
+                    ...savedOriginal.project.drafts,
+                    kuaishou: nextDraft
+                  }
+                };
+                const savedCompressed = saveProjectPreservingWechatReceipt(withCompressed);
+                if (!savedCompressed.ok) {
+                  return { ok: false, error: savedCompressed.error || '未能保存压缩稿件，原稿已保留。' };
+                }
+                currentProject = savedCompressed.project;
+                broadcastToUiViews('project:updated', currentProject);
+                return {
+                  ok: true,
+                  originalRevisionId,
+                  effectiveDraftKey: workflowWriteDraftKey(currentProject, 'kuaishou')
+                };
+              }
+            });
+            if (compressed.status === 'failed') {
+              return {
+                ok: false,
+                platform: 'kuaishou',
+                status: compressed.reason === 'still_over_limit' ? 'over_limit' : `compress_${compressed.reason}`,
+                message: compressed.message
+              };
+            }
+            if (compressed.status === 'compressed') {
+              compression.receipt = compressed.receipt;
+              broadcastToUiViews('kuaishou:compressed', compressed.receipt);
+              const resumeMsg = `已智能压缩至 ${compressed.receipt.compressedLength} 字，正在继续填入快手图文编辑页…`;
+              payload.onProgress?.('filling', resumeMsg);
+              broadcastToUiViews('adapter:fill-progress', {
+                platform: 'kuaishou',
+                phase: 'filling',
+                message: resumeMsg
+              });
+            }
+            return compressed.draft;
+          }
+        );
+        const kuaishouCompression = compression.receipt;
+        const effectiveDraftKey = kuaishouCompression?.effectiveDraftKey;
+        const enrichedArticle: AdapterResult = kuaishouCompression
+          ? {
+              ...article,
+              message: article.ok
+                ? `已智能压缩至 ${kuaishouCompression.compressedLength} 字（原稿已保留）并${article.message}`
+                : `已智能压缩至 ${kuaishouCompression.compressedLength} 字（原稿已保留），但填入未完成：${article.message}`,
+              details: {
+                ...(article.details ?? {}),
+                kuaishouCompression
+              }
+            }
+          : article;
+        const finalized = await finalize(enrichedArticle);
+        return {
+          ...finalized,
+          ...(effectiveDraftKey ? { effectiveDraftKey } : {}),
+          ...(kuaishouCompression ? { kuaishouCompression } : {})
+        };
       }
       const boundPlatformVideoId = payload.draft.videoAssetId ??
         curProj.notes.find(note => note.kind === 'video' && note.boundPlatformIds.includes(payload.platform))?.id ??
@@ -3673,6 +4109,9 @@ function registerIpcHandlers(
                     : payload.platform === 'zhihu'
                       ? await fillZhihuDraft(editor, payload.draft, payload.images)
                       : await fillWechatChannelsDraft(nativeObserver?.wc ?? editor, payload.draft, resolveVideoDraftMedia(curProj, payload.draft));
+      if (payload.platform === 'csdn' || payload.platform === 'douyin') {
+        editorFillDiagnostics.set(payload.platform, summarizeEditorFill(res));
+      }
       if (res.ok && !runtime.inputEchoReported) {
         runtime.inputEchoReported = true;
         emitPerfEvent({
@@ -3702,12 +4141,67 @@ function registerIpcHandlers(
     }
     const platform = payload.platform;
     activePageWrites.add(platform);
+    const activeRun = creatorOrchestrator.getRuntimeState().activeRun;
+    const activeWorkflowId = activeRun?.workspaceWorkflow && activeRun.finishedAt ? activeRun.requestId : null;
+    const activeSource: WorkflowWriteSource =
+      activeRun?.platformIds.includes(platform) ? 'workflow' : 'local-draft';
+    const emitSync = (state: WorkflowWriteUpdate['state'], message: string, draftKey: string) => {
+      if (!activeWorkflowId) return;
+      broadcastToUiViews('workflow:write-update', {
+        requestId: activeWorkflowId,
+        platformId: platform,
+        state,
+        message,
+        draftKey,
+        source: activeSource
+      } satisfies WorkflowWriteUpdate);
+    };
     try {
       const draftKey = workflowWriteDraftKey(ensureProjectLoaded(), platform);
-      const result = await fillEditorPage(payload);
+      if (activeWorkflowId) {
+        if (workflowWritten?.requestId !== activeWorkflowId) {
+          workflowWritten = { requestId: activeWorkflowId, keys: new Map() };
+        }
+        emitSync('writing', '正在写入编辑页，不会发布。', draftKey);
+      }
+      const result = await fillEditorPage({
+        ...payload,
+        onProgress: (phase, message) => {
+          emitSync(
+            phase === 'compressing' ? 'compressing' : 'writing',
+            message,
+            workflowWriteDraftKey(ensureProjectLoaded(), platform)
+          );
+        }
+      });
+      const effectiveDraftKey = result.effectiveDraftKey ?? draftKey;
       const state = editorWriteOutcome(result);
-      if (state !== 'blocked' && result.editorKey && result.editorKey === platforms.get(platform)?.editorDocument.key()) {
-        lastPageFills.set(platform, { draftKey, pageKey: result.editorKey, requestId:'', state });
+      const pageStillMatches = Boolean(
+        result.editorKey && result.editorKey === platforms.get(platform)?.editorDocument.key()
+      );
+      if (state !== 'blocked' && pageStillMatches && result.editorKey) {
+        const receipt: PageFillReceipt = {
+          draftKey: effectiveDraftKey,
+          pageKey: result.editorKey,
+          requestId: activeWorkflowId ?? '',
+          state
+        };
+        lastPageFills.set(platform, receipt);
+        if (activeWorkflowId && workflowWritten?.requestId === activeWorkflowId) {
+          workflowWritten.keys.set(platform, receipt);
+        }
+        emitSync(state, result.message, effectiveDraftKey);
+      } else {
+        if (activeWorkflowId && workflowWritten?.requestId === activeWorkflowId) {
+          workflowWritten.keys.delete(platform);
+        }
+        emitSync(
+          'blocked',
+          state !== 'blocked'
+            ? '网页已变化，请重新核对并写入。'
+            : [result.message, ...(result.manualSteps ?? [])].join(' '),
+          effectiveDraftKey
+        );
       }
       return result;
     } finally { activePageWrites.delete(platform); }
@@ -3734,85 +4228,147 @@ function registerIpcHandlers(
       page.tags.length || page.hasMediaPreview || page.uploadState === 'uploading' || page.uploadState === 'completed'));
   };
 
-  ipcMain.handle('workflow:write', async (event, requestId: string) => {
+  ipcMain.handle('workflow:write', async (event, request: WorkflowWriteRequest) => {
     const runtime = creatorOrchestrator.getRuntimeState();
     const run = runtime.activeRun;
+    const requestId = typeof request?.requestId === 'string' ? request.requestId : '';
     if (event.sender !== dockView?.webContents || workflowWriting || activePageWrites.size > 0 || workflowPreparing || !run?.workspaceWorkflow ||
         !run.finishedAt || run.requestId !== requestId || runtime.readOnlyFutureVersion) {
       return { ok: false, message: '本次任务尚不可写入，或已有写入正在执行。' };
     }
-    workflowWriting = true;
     if (workflowWritten?.requestId !== requestId) workflowWritten = { requestId, keys: new Map() };
     const written = workflowWritten.keys;
-    const send = (platformId: PlatformId, state: WorkflowWriteUpdate['state'], message: string,
-      draftKey = workflowWriteDraftKey(ensureProjectLoaded(), platformId)) =>
-      broadcastToUiViews('workflow:write-update', { requestId, platformId, state, message, draftKey } satisfies WorkflowWriteUpdate);
     const initial = ensureProjectLoaded();
-    const eligible = run.platformIds.filter(platform => !verifiedWorkflowPage(platform, written.get(platform), workflowWriteDraftKey(initial, platform)));
-    for (const platform of eligible) written.delete(platform);
-    const queued: Array<{ platform: PlatformId; draft: PlatformDraft; draftKey: string }> = [];
+    const validation = validateWorkflowBatchRequest(request, {
+      requestId,
+      run,
+      project: initial,
+      pendingCandidatesByPlatform: runtime.pendingCandidatesByPlatform,
+      pageStatus: platform => platforms.get(platform)?.lastStatus,
+      isAlreadyVerified: (platform, dk) =>
+        verifiedWorkflowPage(platform, written.get(platform), dk) && written.get(platform)?.state === 'written',
+      isPartialOnCurrentPage: isPartialOnCurrentPage
+    });
+    if (!validation.ok) {
+      return { ok: false, message: validation.error || '请先选择至少一个待填入的平台。' };
+    }
+
+    workflowWriting = true;
+    const send = (
+      platformId: PlatformId,
+      state: WorkflowWriteUpdate['state'],
+      message: string,
+      source: WorkflowWriteSource,
+      draftKey = workflowWriteDraftKey(ensureProjectLoaded(), platformId)
+    ) =>
+      broadcastToUiViews('workflow:write-update', {
+        requestId,
+        platformId,
+        state,
+        message,
+        draftKey,
+        source
+      } satisfies WorkflowWriteUpdate);
+
+    const queued: Array<{ platform: PlatformId; source: WorkflowWriteSource; draft: PlatformDraft; draftKey: string }> = [];
     try {
-      for (const platform of eligible) {
-        const item = run.results[platform];
-        if (item?.status !== 'succeeded' || item.conflictWithManualEdit || runtime.pendingCandidatesByPlatform[platform]) {
-          send(platform, 'blocked', item?.error?.message ?? '本次没有可写入的已采纳草稿。');
-        } else if (!isWebViewPlatform(platform)) {
-          send(platform, 'blocked', '该平台没有内嵌编辑页，请在原生卡片核对、导出或按平台流程交付。没有自动上传。');
-        } else {
-          send(platform, 'queued', '等待写入');
-          queued.push({ platform, draft: structuredClone(initial.drafts[platform]), draftKey: workflowWriteDraftKey(initial, platform) });
+      for (const decision of validation.decisions) {
+        if (decision.action === 'skip-already-written') {
+          send(decision.platformId, 'written', decision.reason || '当前版本已完整写入且有效。', decision.source, decision.draftKey);
+          continue;
         }
+        if (decision.action === 'block') {
+          send(decision.platformId, isPartialOnCurrentPage(decision.platformId) ? 'partial' : 'blocked',
+            decision.reason || '该平台暂不可自动填入。', decision.source, decision.draftKey);
+          continue;
+        }
+        written.delete(decision.platformId);
+        send(decision.platformId, 'queued', '等待写入', decision.source, decision.draftKey);
+        queued.push({
+          platform: decision.platformId,
+          source: decision.source,
+          draft: structuredClone(initial.drafts[decision.platformId]),
+          draftKey: decision.draftKey
+        });
       }
       if (queued.length) {
         flushPendingCanvasPersistence(false);
         const saved = saveProjectPreservingWechatReceipt(ensureProjectLoaded());
         if (!saved.ok) {
-          for (const { platform } of queued) send(platform, 'blocked', '本地保存失败，未写入网页。');
+          for (const { platform, source } of queued) {
+            send(platform, 'blocked', '本地保存失败，未写入网页。', source);
+          }
           return { ok: false, message: saved.error || '本地保存失败，未写入网页。' };
         }
         currentProject = saved.project;
         broadcastToUiViews('project:updated', currentProject);
       }
-      for (const { platform, draft, draftKey } of queued) {
+      for (const { platform, source, draft, draftKey } of queued) {
+        const checked = await refreshPlatformStatusOnce(platform).catch(() => false);
         const current = ensureProjectLoaded();
         if (!current.openPlatforms.includes(platform) || workflowWriteDraftKey(current, platform) !== draftKey) {
-          send(platform, 'blocked', '卡片已关闭或本地稿已变化，请确认后再写入。');
+          send(platform, 'blocked', '卡片已关闭或本地稿已变化，请确认后再写入。', source);
           continue;
         }
-        send(platform, 'writing', '正在写入编辑页，不会发布。', draftKey);
+        const block = batchPageBlock(checked ? platforms.get(platform)?.lastStatus : undefined);
+        if (block) {
+          send(platform, 'blocked', block.reason, source, draftKey);
+          continue;
+        }
+        send(platform, 'writing', '正在写入编辑页，不会发布。', source, draftKey);
         try {
           const photoOrArticle = (platform === 'kuaishou' || platform === 'bilibili' || platform === 'douyin') && !draft.videoAssetId;
           if (!photoOrArticle && await workflowPageAlreadyHasDraft(platform)) {
-            send(platform, 'blocked', '该编辑页已有稿件或素材，未覆盖。请先处理现有稿件并打开空白编辑页，再重试。');
+            send(platform, 'blocked', '该编辑页已有稿件或素材，未覆盖。请先处理现有稿件并打开空白编辑页，再重试。', source, draftKey);
             continue;
           }
-          const result = await fillEditorPage({ platform, draft, images: current.material.images });
+          const result = await fillEditorPage({
+            platform,
+            draft,
+            images: current.material.images,
+            onProgress: (phase, message) => {
+              send(
+                platform,
+                phase === 'compressing' ? 'compressing' : 'writing',
+                message,
+                source,
+                workflowWriteDraftKey(ensureProjectLoaded(), platform)
+              );
+            }
+          });
+          const effectiveDraftKey = result.effectiveDraftKey ?? draftKey;
           const state = editorWriteOutcome(result);
-          if (workflowWriteDraftKey(ensureProjectLoaded(), platform) !== draftKey) {
-            send(platform, 'blocked', '写入期间本地稿已修改，网页回执只对应旧版。请先核对右侧，再重试；不会覆盖旧稿。');
+          if (state !== 'partial' && workflowWriteDraftKey(ensureProjectLoaded(), platform) !== effectiveDraftKey) {
+            send(platform, 'blocked', '写入期间本地稿已修改，网页回执只对应旧版。请先核对右侧，再重试；不会覆盖旧稿。', source);
           } else if (state !== 'blocked' && result.editorKey && result.editorKey === platforms.get(platform)?.editorDocument.key()) {
-            const receipt = { draftKey, pageKey: result.editorKey, requestId, state };
+            const receipt = { draftKey: effectiveDraftKey, pageKey: result.editorKey, requestId, state };
             written.set(platform, receipt);
             lastPageFills.set(platform, receipt);
-            send(platform, state, result.message, draftKey);
+            send(platform, state, result.message, source, effectiveDraftKey);
           } else {
-            send(platform, 'blocked', state !== 'blocked' ? '网页已变化，请重新核对并写入。' : [result.message, ...(result.manualSteps ?? [])].join(' '));
+            send(platform, 'blocked', state !== 'blocked' ? '网页已变化，请重新核对并写入。' : [result.message, ...(result.manualSteps ?? [])].join(' '), source, effectiveDraftKey);
           }
         } catch {
-          send(platform, 'blocked', '写入中断，请检查对应编辑页后重试；不会自动发布。');
+          send(platform, 'blocked', '写入中断，请检查对应编辑页后重试；不会自动发布。', source);
         }
       }
       const current = ensureProjectLoaded();
-      const activeReceipts = run.platformIds.flatMap(platform => {
+      const selectedPlatforms = validation.decisions.map((d) => d.platformId);
+      const selectedReceipts = selectedPlatforms.flatMap((platform) => {
         const receipt = written.get(platform);
         return receipt && verifiedWorkflowPage(platform, receipt, workflowWriteDraftKey(current, platform)) ? [receipt] : [];
       });
-      const confirmed = activeReceipts.filter(receipt => receipt.state === 'written').length;
-      const partial = activeReceipts.filter(receipt => receipt.state === 'partial').length;
-      const pending = run.platformIds.length - confirmed - partial;
-      return { ok: pending === 0 && partial === 0, message: '完整写入 '+confirmed+'/'+run.platformIds.length+' 个编辑页'+
-        (partial ? '；'+partial+' 个文案已写入、视频待确认' : '')+
-        (pending ? '；'+pending+' 个需处理，见各卡片提示' : '')+'。未发布。' };
+      const confirmed = selectedReceipts.filter((receipt) => receipt.state === 'written').length;
+      const partial = selectedReceipts.filter((receipt) => receipt.state === 'partial').length;
+      const pending = selectedPlatforms.length - confirmed - partial;
+      return {
+        ok: pending === 0 && partial === 0,
+        message:
+          `本次已处理所选 ${confirmed}/${selectedPlatforms.length} 个编辑页` +
+          (partial ? `；${partial} 个平台的素材或文案待核对` : '') +
+          (pending ? `；${pending} 个需处理` : '') +
+          '。未发布。'
+      };
     } finally {
       workflowWriting = false;
     }
@@ -4972,6 +5528,20 @@ function registerIpcHandlers(
       } else if (menuId === 'platform') {
         template = [
           {
+            label: '只读检查 CSDN / 抖音编辑页',
+            click: () => {
+              const csdn = platforms.get('csdn');
+              const douyin = platforms.get('douyin');
+              void captureEditorCards(app.getPath('temp'), {
+                csdn: canRefreshPlatformCard('csdn', csdn) ? csdn.view.webContents : undefined,
+                douyin: canRefreshPlatformCard('douyin', douyin) ? douyin.native ?? douyin.view.webContents : undefined
+              }, editorFillDiagnostics).then(
+                () => dialog.showMessageBox({ message: '检查记录已存本机', detail: '只记录输入框类型、数量和失败阶段，不会写入网页或读取稿件正文。' }),
+                () => dialog.showMessageBox({ type: 'error', message: '无法保存本机检查记录', detail: '没有操作网页。' })
+              );
+            }
+          },
+          {
             label: '刷新平台页面',
             submenu: [
               { label: '刷新小红书页面', enabled: canRefreshPlatformCard('xhs'), click: () => sendMenuCommand('reload-xhs') },
@@ -4984,6 +5554,49 @@ function registerIpcHandlers(
               { label: '刷新知乎专栏页面', enabled: canRefreshPlatformCard('zhihu'), click: () => sendMenuCommand('reload-zhihu') }
             ]
           },
+          ...(photoQaEnabled ? [{
+            label: '单次测试：抖音图文（只用合成图）',
+            enabled: !photoQaLatch.used,
+            click: () => {
+              void dialog.showMessageBox({ type: 'warning',
+                message: '只测试当前空白抖音图文上传页？',
+                detail: '将上传一张新生成的纯色图，并填入合成测试文字。不读本地草稿，不存稿，不发布。',
+                buttons: ['取消', '执行一次'], defaultId: 0, cancelId: 0
+              }).then(async ({ response }) => {
+                if (response !== 1) return;
+                if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
+                  mainWindow.focus();
+                }
+                // TaskDialog closes before Windows always restores keyboard focus.
+                // Wait for the normal focus event, but preserve the foreground gate.
+                for (let i = 0; i < 12 && !mainWindow?.isFocused(); i++) {
+                  await new Promise(resolve => setTimeout(resolve, 100));
+                }
+                return runDouyinPhotoQa({
+                  enabled: photoQaEnabled, latch: photoQaLatch, temp: app.getPath('temp'),
+                  lock: () => {
+                    if (activePageWrites.has('douyin') || workflowWriting || workflowPreparing) return null;
+                    activePageWrites.add('douyin');
+                    return () => { activePageWrites.delete('douyin'); };
+                  },
+                  target: () => {
+                    const rt = platforms.get('douyin');
+                    const wc = rt?.native;
+                    if (!rt || !wc) return null;
+                    return { wc, key: rt.editorDocument.key, ready: () =>
+                      Boolean(mainWindow?.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) &&
+                      canRefreshPlatformCard('douyin', rt) && !manualShieldActive && !selectionShieldActive &&
+                      !ctrlCameraActive && !shiftZoomActive && !activeNoteDrag };
+                  },
+                  testJpeg: () => nativeImage.createFromBitmap(Buffer.alloc(192 * 192 * 4).fill(Buffer.from('a06b34ff', 'hex')),
+                    { width: 192, height: 192 }).toJPEG(88)
+                }).then(result => dialog.showMessageBox({
+                  message: result.attempted ? '单次抖音测试结束' : '未执行抖音测试',
+                  detail: '阶段：' + result.stage + '。未存稿或发布；执行后可查看本机脱敏记录。'
+                }));
+              }).catch(() => undefined);
+            }
+          }] : []),
           { type: 'separator' },
           ...(() => {
             const openSet = new Set(ensureProjectLoaded().openPlatforms);
@@ -5066,7 +5679,7 @@ function applyWindowTheme(theme: ThemeMode): void {
     mainWindow.setBackgroundColor(theme === 'dark' ? '#121212' : '#F4F6F9');
     try {
       mainWindow.setTitleBarOverlay({
-        color: theme === 'dark' ? '#000000' : '#00000000',
+        color: '#00000000',
         symbolColor: theme === 'dark' ? '#E5E5E7' : '#152947',
         height: 36
       });
@@ -5075,9 +5688,18 @@ function applyWindowTheme(theme: ThemeMode): void {
     }
   }
   applyDockGlassSurface(currentDockState);
+  syncCreatorBackdrop();
 }
 
 function createCreatorPanelView(): WebContentsView {
+  try {
+    creatorBackdropView = new View();
+    creatorBackdropView.setVisible(false);
+    creatorBackdropView.setBackgroundColor(DARK_PILL_BACKDROP);
+    creatorBackdropView.setBackgroundBlur(PILL_BLUR);
+  } catch {
+    creatorBackdropView = null;
+  }
   creatorPanelView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -5108,8 +5730,8 @@ function createDockView(): WebContentsView {
   // Initialize dockBackdropView's blur layer BEFORE adding dockView so dockView always composites cleanly on top
   dockBackdropView = new View();
   try {
-    dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? 'rgba(24, 24, 26, 0.22)' : 'rgba(238, 241, 246, 0.20)');
-    dockBackdropView.setBackgroundBlur(22);
+    dockBackdropView.setBackgroundColor(currentTheme === 'dark' ? DARK_PILL_BACKDROP : LIGHT_PILL_BACKDROP);
+    dockBackdropView.setBackgroundBlur(PILL_BLUR);
     dockBackdropView.setBorderRadius(16);
   } catch {
     // Graceful fallback
@@ -5197,7 +5819,7 @@ function createMainWindow(): void {
     title: '稿窗',
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: currentTheme === 'dark' ? '#000000' : '#00000000',
+      color: '#00000000',
       symbolColor: currentTheme === 'dark' ? '#E5E5E7' : '#152947',
       height: 36
     }
@@ -5245,6 +5867,10 @@ function createMainWindow(): void {
   mainWindow.contentView.addChildView(uiView);
   canvasClipView = new View();
   canvasClipView.setBackgroundColor('#00000000');
+  try {
+    // Enable Chromium layer masksToBounds so child WebContentsViews dragged above y=0 NEVER bleed over the 36px titlebar
+    canvasClipView.setBorderRadius(1);
+  } catch {}
   mainWindow.contentView.addChildView(canvasClipView);
   syncUiViewBounds();
 
@@ -5319,6 +5945,7 @@ function createMainWindow(): void {
     if (creatorPreview) setCreatorPanelOpen(false, 'preview');
     setCtrlCameraMode(false);
     setShiftZoomMode(false);
+    setAltFocusMode(false);
     if (activeNoteDrag) {
       cancelNoteDragSession('window-blur');
     }
@@ -5331,6 +5958,16 @@ function createMainWindow(): void {
     }
   });
 
+  // A hidden CSDN editor rejects fills. Re-evaluate it on return even if
+  // the original load poll has already stopped.
+  const refreshCsdnOnReturn = () => {
+    const card = platforms.get('csdn');
+    if (card && card.lastStatus.state !== 'editor_ready' && !activePageWrites.has('csdn') && !workflowWriting) {
+      startDomVisibilityPolling('csdn', card);
+    }
+  };
+  mainWindow.on('focus', refreshCsdnOnReturn);
+  mainWindow.on('restore', refreshCsdnOnReturn);
   mainWindow.on('restore', () => layoutNativeCards());
   mainWindow.on('hide', () => {
     if (activeNoteDrag) {
@@ -5398,6 +6035,7 @@ function createMainWindow(): void {
     workspaceGeometryReceived = false;
     canvasClipView = null;
     dockBackdropView = null;
+    creatorBackdropView = null;
     dockView = null;
     creatorPanelView = null;
     dragOverlayView = null;
@@ -5543,6 +6181,93 @@ app.whenReady().then(async () => {
   if (lastCreatorRun) creatorOrchestrator.restoreSessionCheckpoint(lastCreatorRun);
   registerIpcHandlers(modelHost, youtubeService, wechatBridge, devtoService, tiktokService);
   createMainWindow();
+  const csdnSyntheticSingleImage = process.argv.includes('--qa-csdn-rich-single-image-once');
+  const runCsdnSyntheticFill = csdnSyntheticSingleImage || process.argv.includes('--qa-csdn-rich-fill-once');
+  if (runCsdnSyntheticFill || process.argv.includes('--verify-csdn-rich-readonly')) {
+    setTimeout(async () => {
+      // Explicit launch only. Never navigate the workspace card or inject field values.
+      const check = new BrowserWindow({ width: 1050, height: 780, show: true, title: csdnSyntheticSingleImage ? 'CSDN 富文本单图测试' : runCsdnSyntheticFill ? 'CSDN 富文本合成文字测试' : 'CSDN 富文本只读检查',
+        webPreferences: { partition: PLATFORM_PARTITIONS.csdn, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+      check.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      const close = () => { if (!check.isDestroyed()) check.close(); };
+      const timeout = setTimeout(close, csdnSyntheticSingleImage ? 55_000 : 25_000);
+      try {
+        await check.loadURL(CSDN_RICH_EDITOR_URL).catch(() => undefined);
+        if (!check.isDestroyed()) { check.showInactive(); check.moveTop(); }
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+        if (!runCsdnSyntheticFill) {
+          if (!check.isDestroyed()) {
+            await captureEditorCards(app.getPath('temp'), { csdn: check.webContents }, new Map());
+          }
+          return;
+        }
+        const folder = fs.mkdtempSync(path.join(app.getPath('temp'), 'gaochuang-csdn-rich-qa-'));
+        const receipt = (value: Record<string, unknown>) =>
+          fs.writeFileSync(path.join(folder, 'receipt.json'), JSON.stringify(value, null, 2), 'utf8');
+        if (check.isDestroyed() || check.webContents.getURL() !== CSDN_RICH_EDITOR_URL) {
+          receipt({ attempted: false, stage: 'not_exact_fresh_rich_route' }); return;
+        }
+        const wc = check.webContents;
+        const key = trackEditorDocument(wc, false, () => undefined).key;
+        const before = key();
+        const snap = await snapshotCsdnDom(wc);
+        if (!before || key() !== before || wc.getURL() !== CSDN_RICH_EDITOR_URL ||
+            snap.state !== 'editor_ready' || snap.richEditor?.isNewEditorUrl !== true ||
+            snap.richEditor.isBlank !== true || snap.richEditor.rejectReason) {
+          receipt({ attempted: false, stage: 'not_verified_blank_rich_editor',
+            ready: snap.state === 'editor_ready', blank: snap.richEditor?.isBlank === true }); return;
+        }
+        const fixture = csdnSyntheticSingleImage ? (() => {
+          const body = nativeImage.createFromBitmap(Buffer.alloc(480 * 640 * 4).fill(Buffer.from('a06b34ff', 'hex')),
+            { width: 480, height: 640 }).toJPEG(88);
+          const imagePath = path.join(folder, 'synthetic-solid.jpg');
+          fs.writeFileSync(imagePath, body, { flag: 'wx' });
+          return [{ id: 'synthetic-image', name: 'synthetic-solid.jpg', path: imagePath, sizeBytes: body.length }];
+        })() : [];
+        // If interrupted after this receipt, do not repeat the online operation.
+        receipt({ attempted: true, stage: 'starting_single_synthetic_fill', syntheticSingleImage: csdnSyntheticSingleImage });
+        const synthetic: PlatformDraft = {
+          platform: 'csdn', title: '稿窗富文本测试（不发布）',
+          body: '这是一段合成测试文字。\n\n这是第二段，用于核对空行是否保留。',
+          topics: [], imageIds: fixture.map(image => image.id), updatedAt: null, generatedBy: 'manual', modelLabel: ''
+        };
+        const observer = observeEditorOperations(wc, key);
+        const result = await fillCsdnDraft(observer.wc, synthetic, fixture);
+        const details = result.details ?? {};
+        receipt({ attempted: true, stage: 'adapter_returned', sameDocument: key() === before && Boolean(observer.verifiedKey()),
+          adapterOk: result.ok, titleVerified: details.titleVerified === true, bodyVerified: details.bodyVerified === true,
+          syntheticSingleImage: csdnSyntheticSingleImage,
+          imageVerified: csdnSyntheticSingleImage ? details.imageVerified === true : null,
+          preservedBlankLine: details.blankLineCount === 1 || (csdnSyntheticSingleImage && details.bodyVerified === true),
+          appSaved: false, appPublished: false });
+      } catch { /* Silent diagnostic failure; never alter the workspace. */ }
+      finally { clearTimeout(timeout); close(); }
+    }, 1500).unref();
+  }
+  if (process.argv.includes('--csdn-viewport-check-once')) {
+    setTimeout(() => {
+      const runtime = platforms.get('csdn');
+      const key = runtime?.editorDocument.key();
+      if (!runtime || !key) return;
+      const wc = runtime.view.webContents;
+      const stillSame = () => !!mainWindow && mainWindow.isVisible() && !mainWindow.isMinimized() &&
+        !workflowWriting && !activePageWrites.has('csdn') && platforms.get('csdn') === runtime &&
+        !wc.isDestroyed() && runtime.view.getVisible() && runtime.editorDocument.key() === key;
+      void compareCsdnViewport(app.getPath('temp'), wc, stillSame).catch(() => undefined);
+    }, 12500).unref();
+  }
+  if (process.argv.includes('--read-only-editor-check')) {
+    // Explicit local diagnostic run. Do not navigate, open a card, or change focus.
+    setTimeout(() => {
+      const csdn = platforms.get('csdn');
+      const douyin = platforms.get('douyin');
+      void captureEditorCards(app.getPath('temp'), {
+        csdn: csdn && !csdn.view.webContents.isDestroyed() && csdn.view.getVisible() ? csdn.view.webContents : undefined,
+        douyin: douyin && !douyin.view.webContents.isDestroyed() &&
+          (douyin.nativeVisible ?? douyin.view.getVisible()) ? douyin.native ?? douyin.view.webContents : undefined
+      }, editorFillDiagnostics).catch(() => undefined);
+    }, 9000).unref();
+  }
 });
 
 app.on('before-quit', () => {

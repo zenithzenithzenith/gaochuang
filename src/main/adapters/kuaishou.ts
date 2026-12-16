@@ -9,6 +9,7 @@ import {
   type PlatformDraft,
   type VideoDraftMedia
 } from '../../shared/types';
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import type {
   AdapterWebContentsLike,
   WebVideoAdapter,
@@ -364,9 +365,10 @@ export async function fillKuaishouDraft(
   media: VideoDraftMedia,
   options?: WebVideoFillOptions
 ): Promise<AdapterResult> {
+  const deliveryDraft = preparePlainTextDraftForPlatform('kuaishou', draft);
   let snap = await snapshotKuaishouDom(wc);
   const resume = canResumeKuaishouVideo(snap);
-  const validation = validateKuaishouDraft(draft);
+  const validation = validateKuaishouDraft(deliveryDraft);
   if (!validation.valid) return {
     ok:false,platform:'kuaishou',status:'invalid_draft',message:validation.errors[0] || '快手文案校验未通过。'
   };
@@ -434,8 +436,8 @@ export async function fillKuaishouDraft(
     };
   }
 
-  const mergedCaption = composeKuaishouCaption(draft.title, draft.body);
-  const topics = (draft.topics || []).map(t => t.replace(/^#+/,'').trim()).filter(Boolean);
+  const mergedCaption = composeKuaishouCaption(deliveryDraft.title, deliveryDraft.body);
+  const topics = (deliveryDraft.topics || []).map(t => t.replace(/^#+/,'').trim()).filter(Boolean);
   const expected = normalizeInlineText([mergedCaption, ...topics.map(t => '#'+t)].filter(Boolean).join(' '));
   const oldCaption = normalizeInlineText(snap.descriptionText);
   if (oldCaption && oldCaption !== expected) return {
@@ -598,14 +600,15 @@ export async function verifyKuaishouReopenedDraft(
   draft: PlatformDraft,
   _media: VideoDraftMedia
 ): Promise<AdapterResult> {
+  const deliveryDraft = preparePlainTextDraftForPlatform('kuaishou', draft);
   return verifyReopenedWebVideoDraft(
     wc,
     'kuaishou',
     {
-      title: draft.title,
-      body: draft.body,
-      tags: draft.topics || [],
-      mergedCaption: composeKuaishouCaption(draft.title, draft.body)
+      title: deliveryDraft.title,
+      body: deliveryDraft.body,
+      tags: deliveryDraft.topics || [],
+      mergedCaption: composeKuaishouCaption(deliveryDraft.title, deliveryDraft.body)
     },
     snapshotKuaishouDom
   );

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import type { WebContents } from 'electron';
 import type { AdapterResult, ImageAsset, PlatformDraft, PlatformPageStatus } from '../../shared/types';
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import {
   cdpClickAccessibleButton,
   cdpInsertText,
@@ -523,8 +524,9 @@ export async function fillXhsDraft(
   if (videoMode && (!videoPath || !fs.existsSync(videoPath))) {
     return { ok: false, platform: 'xhs', status: 'video_missing', message: '小红书稿件关联的视频文件已找不到；未改走图文。' };
   }
-  const title = draft.title.replace(/\r\n?/g, '\n').trim();
-  const body = normalizeText(draft.body);
+  const deliveryDraft = preparePlainTextDraftForPlatform('xhs', draft);
+  const title = deliveryDraft.title.replace(/\r\n?/g, '\n').trim();
+  const body = normalizeText(deliveryDraft.body);
   if (!title || /\n/.test(title) || Array.from(title).length > 20) {
     return {
       ok: false,
@@ -1389,9 +1391,10 @@ export async function verifyXhsReopenedDraft(
   if (expectedUrl.noteId && actual.noteId) comparisons.push(expectedUrl.noteId === actual.noteId);
   const identityMismatch = comparisons.some(value => !value);
   const identityMatch = comparisons.length > 0 && !identityMismatch;
+  const deliveryDraft = preparePlainTextDraftForPlatform('xhs', draft);
   const actualTitle = snap.titleValue.trim();
-  const titleMatch = Boolean(draft.title.trim() && actualTitle === draft.title.trim());
-  const expectedBody = normalizeText(draft.body);
+  const titleMatch = Boolean(deliveryDraft.title.trim() && actualTitle === deliveryDraft.title.trim());
+  const expectedBody = normalizeText(deliveryDraft.body);
   const bodyMatch = Boolean(expectedBody && normalizeText(snap.bodyText) === expectedBody);
   const previews = snap.previewImages.filter(img => img.insideUploadPreview);
 

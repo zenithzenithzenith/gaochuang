@@ -5,6 +5,11 @@ import type {
 } from './creator-contract';
 import type { AdapterResult, PlatformId, PlatformPageStatus, ProjectDocument } from './types';
 import { clampNoteToBoard, computeWorkflowBoardBounds } from './workspace-layout';
+export type {
+  WorkflowWriteRequest,
+  WorkflowWriteSelectionItem,
+  WorkflowWriteSource
+} from './workflow-batch';
 
 export interface WorkflowLayoutRequest {
   layoutId: string;
@@ -15,14 +20,45 @@ export interface WorkflowLayoutRequest {
 export interface WorkflowWriteUpdate {
   requestId: string;
   platformId: PlatformId;
-  state: 'queued' | 'writing' | 'written' | 'partial' | 'blocked';
+  state: 'queued' | 'compressing' | 'writing' | 'written' | 'partial' | 'blocked';
   draftKey: string;
+  message: string;
+  source?: 'workflow' | 'local-draft';
+}
+
+export interface AdapterFillProgressEvent {
+  platform: PlatformId;
+  phase: 'compressing' | 'filling';
   message: string;
 }
 
-/** Only verified, same-page captions with a video preview qualify for this partial state. */
+export interface KuaishouCompressionNotice {
+  originalRevisionId: string;
+  originalLength: number;
+  compressedLength: number;
+  modelLabel: string;
+  effectiveDraftKey: string;
+}
+
+/** Live bottom-bar visible contour (in creatorPanelView-local DIPs) excluding shadow inset. */
+export interface CreatorContourPayload {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rx: number;
+  ry: number;
+}
+
+/** A Douyin file handoff can have side effects even when the caption or
+ * preview cannot be verified. Never resubmit that page as an empty one. */
 export function editorWriteOutcome(result: AdapterResult): 'written' | 'partial' | 'blocked' {
   if (result.ok) return 'written';
+  if (result.platform === 'douyin' && (
+    result.details?.browserPhotoHandoff === true ||
+    result.status === 'photo_preview_unverified' || result.status === 'photo_caption_pending' || result.status === 'photo_review_required' ||
+    (result.status === 'photo_handoff_unverified' && result.details?.requested === true)
+  )) return 'partial';
   return result.platform === 'wechat-channels' && result.status === 'upload_preview_only' &&
     result.details?.descriptionVerified === true && result.details?.videoUploadVerified === false &&
     result.details?.hasMediaPreview === true ? 'partial' : 'blocked';

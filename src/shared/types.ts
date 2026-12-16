@@ -16,7 +16,10 @@ import type {
   WorkspaceLayoutState
 } from './creator-contract';
 import type {
+  AdapterFillProgressEvent,
+  CreatorContourPayload,
   CreatorPanelStatePayload,
+  KuaishouCompressionNotice,
   NoteDragCancelEvent,
   NoteDragCancelReason,
   NoteDragPointerPayload,
@@ -24,6 +27,7 @@ import type {
   NoteDropResult,
   WorkspaceGeometrySnapshot,
   WorkflowLayoutRequest,
+  WorkflowWriteRequest,
   WorkflowWriteUpdate
 } from './creator-prototype';
 import type {
@@ -378,6 +382,7 @@ export interface ShieldPointerEvent {
   contentX: number;
   contentY: number;
   buttons: number;
+  altKey?: boolean;
   deltaX?: number;
   deltaY?: number;
 }
@@ -491,6 +496,8 @@ export interface GaoChuangApi {
   saveCreatorComposerDraft: (input: import('./creator-session').CreatorComposerDraft) => void;
   setCreatorPanelOpen: (open: boolean, source?: string) => void;
   finishCreatorMotion: (id: number) => void;
+  updateCreatorContour: (contour: CreatorContourPayload | null) => void;
+  passThroughCreatorPointer: (payload: { localX: number; localY: number; button: 'left' | 'right' }) => void;
   startNoteDrag: (payload: NoteDragStartPayload) => void;
   updateNoteDrag: (pointer?: NoteDragPointerPayload) => void;
   endNoteDrag: (pointer?: NoteDragPointerPayload) => void;
@@ -583,6 +590,9 @@ export interface GaoChuangApi {
   onCardZoomChanged: (cb: (payload: { platform: PlatformId; zoomFactor: number }) => void) => () => void;
   onCtrlModeChanged: (cb: (active: boolean) => void) => () => void;
   onShiftZoomModeChanged: (cb: (active: boolean) => void) => () => void;
+  onAltFocusModeChanged: (cb: (active: boolean) => void) => () => void;
+  onCanvasAltFocusCard: (cb: (platform: PlatformId) => void) => () => void;
+  onCanvasAltFold: (cb: () => void) => () => void;
   onCardDblClickAction: (cb: (action: CardDblClickAction) => void) => () => void;
   onCanvasEscape: (cb: () => void) => () => void;
   onPlatformSelected: (cb: (platform: PlatformId) => void) => () => void;
@@ -597,8 +607,10 @@ export interface GaoChuangApi {
   runCreatorWorkflow: (req: CreatorRunSubmitInput) => Promise<CreatorRunSubmitResponse>;
   onWorkflowArrange: (cb: (request: WorkflowLayoutRequest) => void) => () => void;
   ackWorkflowLayout: (layoutId: string) => void;
-  writeCreatorWorkflow: (requestId: string) => Promise<{ ok: boolean; message: string }>;
+  writeCreatorWorkflow: (request: WorkflowWriteRequest) => Promise<{ ok: boolean; message: string }>;
   onWorkflowWriteUpdate: (cb: (update: WorkflowWriteUpdate) => void) => () => void;
+  onAdapterFillProgress: (cb: (event: AdapterFillProgressEvent) => void) => () => void;
+  onKuaishouCompressed: (cb: (notice: KuaishouCompressionNotice) => void) => () => void;
   onOpenPlatformReview: (cb: (platformId: PlatformId) => void) => () => void;
   onYouTubeAuthChanged: (cb: (status: YouTubeAuthStatus) => void) => () => void;
   onWechatMpAuthChanged: (cb: (status: WechatMpAuthStatusView) => void) => () => void;

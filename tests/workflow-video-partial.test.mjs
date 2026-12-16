@@ -23,11 +23,14 @@ test('confirmed Channels caption and preview is recorded but not a successful up
 
 test('workflow records partial on matching page, skips that receipt on retry, counts full receipts separately', () => {
   const main = fs.readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8');
-  const dock = fs.readFileSync(new URL('../src/renderer/DockApp.tsx', import.meta.url), 'utf8');
-  assert.match(main, /const eligible = run\.platformIds\.filter\(platform => !verifiedWorkflowPage\(/);
+  const batch = fs.readFileSync(new URL('../src/shared/workflow-batch.ts', import.meta.url), 'utf8');
+  assert.match(main, /validateWorkflowBatchRequest\(request,/);
+  assert.match(main, /isPartialOnCurrentPage:/);
   assert.match(main, /receipt\.draftKey === draftKey && receipt\.pageKey === platforms\.get\(platform\)\?\.editorDocument\.key\(\)/);
   assert.match(main, /state !== 'blocked' && result\.editorKey && result\.editorKey === platforms\.get\(platform\)\?\.editorDocument\.key\(\)/);
-  assert.match(main, /activeReceipts\.filter\(receipt => receipt\.state === 'written'\)/);
+  assert.match(main, /selectedReceipts\.filter\(\(receipt\) => receipt\.state === 'written'\)/);
   assert.match(main, /ok: pending === 0 && partial === 0/);
-  assert.match(dock, /!isRecordedWorkflowWrite\(freshReceipts\[id\]\?\.state\)/);
+  assert.match(batch, /if \(ctx\.isPartialOnCurrentPage\(platformId\)\)/);
+  assert.match(batch, /receiptForCurrentRun\?\.state === 'partial'/);
+  assert.match(batch, /isRecordedWorkflowWrite\(receiptForCurrentRun\.state\)/);
 });

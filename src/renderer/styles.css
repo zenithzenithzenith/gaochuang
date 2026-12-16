@@ -94,6 +94,30 @@
   --dock-panel-highlight: rgba(255, 255, 255, 0.85);
   --dock-pill-shadow: 0 12px 30px rgba(30, 48, 78, 0.13), 0 2px 8px rgba(30, 48, 78, 0.06);
   --dock-panel-shadow: 0 20px 50px rgba(24, 42, 74, 0.14), 0 4px 14px rgba(24, 42, 74, 0.06);
+  /* Unified glass material tokens (light theme) */
+  --gc-light-sheet:
+    radial-gradient(ellipse 45% 116% at 9% -9%, rgb(58 114 198 / 47%) 0%, rgb(116 166 232 / 26%) 43%, transparent 100%),
+    radial-gradient(ellipse 37% 104% at 43% -1%, rgb(249 251 255 / 87%) 0%, rgb(226 236 249 / 47%) 53%, transparent 100%),
+    radial-gradient(ellipse 42% 120% at 79% -10%, rgb(68 126 208 / 40%) 0%, rgb(134 178 236 / 24%) 50%, transparent 100%),
+    radial-gradient(ellipse 29% 91% at 100% 7%, rgb(249 251 255 / 68%) 0%, rgb(228 237 250 / 31%) 51%, transparent 100%),
+    linear-gradient(180deg, #c6daf4 0%, #dce9f9 41%, #edf3fb 76%, #f1f5fb 100%);
+  --gc-glass-surface:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(239, 244, 251, 0.86) 52%, rgba(246, 249, 254, 0.90) 100%);
+  --gc-glass-surface-pill:
+    radial-gradient(ellipse 145% 32% at 14% 18%, rgba(124, 172, 232, 0.36) 0%, transparent 72%),
+    linear-gradient(155deg, rgba(248, 251, 255, 0.88) 0%, rgba(235, 242, 251, 0.86) 55%, rgba(244, 248, 254, 0.90) 100%);
+  --gc-glass-surface-elevated:
+    linear-gradient(160deg, rgba(252, 253, 255, 0.96) 0%, rgba(242, 246, 252, 0.95) 100%);
+  --gc-glass-border: rgba(15, 23, 42, 0.10);
+  --gc-glass-border-strong: rgba(15, 23, 42, 0.17);
+  --gc-glass-highlight: rgba(255, 255, 255, 0.90);
+  --gc-glass-divider: rgba(15, 23, 42, 0.08);
+  --gc-glass-well: rgba(15, 23, 42, 0.045);
+  --gc-glass-well-hover: rgba(15, 23, 42, 0.075);
+  --gc-glass-well-active: rgba(255, 255, 255, 0.78);
+  --gc-glass-shadow: 0 18px 44px rgba(24, 42, 74, 0.15), 0 4px 12px rgba(24, 42, 74, 0.07);
+  --gc-glass-popover-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08);
+  --gc-glass-blur: blur(22px) saturate(145%);
   --dock-glass-card: rgba(255, 255, 255, 0.84);
   --dock-glass-subtle: rgba(241, 245, 249, 0.74);
   --dock-glass-header: rgba(248, 250, 252, 0.68);
@@ -250,16 +274,30 @@
   --dock-handle-bg: rgba(255, 255, 255, 0.42);
   --dock-handle-bg-hover: rgba(255, 255, 255, 0.78);
   --dock-handle-shadow: 0 0 8px rgba(255, 255, 255, 0.14);
+  /* Keep the original clear highlight over the native frosted view. */
   --dock-pill-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.07) 100%);
-  --dock-panel-bg:
-    radial-gradient(ellipse 84% 40% at 12% 0%, rgba(255, 255, 255, 0.08) 0%, transparent 62%),
-    radial-gradient(ellipse 80% 44% at 92% 100%, rgba(138, 180, 248, 0.07) 0%, transparent 64%),
-    linear-gradient(165deg, rgba(30, 30, 36, 0.84) 0%, rgba(20, 20, 24, 0.88) 54%, rgba(25, 25, 30, 0.86) 100%);
+  --dock-panel-bg: var(--gc-glass-surface);
   --dock-pill-border: rgba(255, 255, 255, 0.22);
-  --dock-panel-border: rgba(255, 255, 255, 0.12);
-  --dock-panel-highlight: rgba(255, 255, 255, 0.09);
+  --dock-panel-border: var(--gc-glass-border);
+  --dock-panel-highlight: var(--gc-glass-highlight);
   --dock-pill-shadow: 0 12px 32px rgba(0, 0, 0, 0.44), 0 2px 10px rgba(0, 0, 0, 0.28);
-  --dock-panel-shadow: 0 24px 60px rgba(0, 0, 0, 0.58), 0 4px 16px rgba(0, 0, 0, 0.36);
+  --dock-panel-shadow: var(--gc-glass-shadow);
+  /* Text-bearing surfaces need a neutral scrim when crossing a white editor. */
+  --gc-glass-surface: var(--dock-pill-bg), rgba(19, 19, 21, 0.66);
+  --gc-glass-surface-pill: var(--dock-pill-bg);
+  --gc-glass-surface-elevated: var(--dock-pill-bg), rgba(19, 19, 21, 0.76);
+  --gc-glass-well-bg: var(--dock-pill-bg), rgba(16, 16, 18, 0.23);
+  --gc-glass-input-bg: var(--dock-pill-bg), rgba(12, 12, 14, 0.42);
+  --gc-glass-border: rgba(255, 255, 255, 0.075);
+  --gc-glass-border-strong: rgba(255, 255, 255, 0.19);
+  --gc-glass-highlight: rgba(255, 255, 255, 0.075);
+  --gc-glass-divider: rgba(255, 255, 255, 0.075);
+  --gc-glass-well: rgba(255, 255, 255, 0.045);
+  --gc-glass-well-hover: rgba(255, 255, 255, 0.078);
+  --gc-glass-well-active: rgba(255, 255, 255, 0.095);
+  --gc-glass-shadow: 0 22px 54px rgba(0, 0, 0, 0.56), 0 4px 16px rgba(0, 0, 0, 0.36);
+  --gc-glass-popover-shadow: 0 18px 44px rgba(0, 0, 0, 0.62), 0 3px 12px rgba(0, 0, 0, 0.38);
+  --gc-glass-blur: blur(22px);
   --dock-glass-card: rgba(34, 34, 40, 0.78);
   --dock-glass-subtle: rgba(255, 255, 255, 0.04);
   --dock-glass-header: rgba(255, 255, 255, 0.04);
@@ -355,16 +393,17 @@ body,
   background: linear-gradient(
     to bottom,
     var(--titlebar-bg-top) 0%,
-    var(--titlebar-bg-mid) 52%,
-    transparent 100%
+    var(--titlebar-bg-mid) 70%,
+    var(--titlebar-bg-mid) 100%
   );
-  border-bottom: none;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
   display: flex;
   align-items: center;
   padding-left: 10px;
   user-select: none;
   -webkit-app-region: drag;
-  z-index: 40;
+  z-index: 10000;
+  isolation: isolate;
 }
 
 .app-titlebar::before {
@@ -384,7 +423,8 @@ body,
 
 :root .app-titlebar,
 [data-theme="light"] .app-titlebar {
-  background: transparent;
+  background: linear-gradient(180deg, rgba(226, 235, 246, 0.96) 0%, rgba(242, 246, 251, 0.94) 100%);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
 }
 
 :root .app-titlebar::before,
@@ -403,12 +443,8 @@ body,
 }
 
 [data-theme="dark"] .app-titlebar {
-  background: linear-gradient(
-    to bottom,
-    var(--titlebar-bg-top) 0%,
-    var(--titlebar-bg-mid) 52%,
-    transparent 100%
-  );
+  background: var(--dock-pill-bg), #121212;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 [data-theme="dark"] .app-titlebar::before {
@@ -517,8 +553,11 @@ body,
   height: 100%;
 }
 
-/* App Shell */
+/* App Shell: isolated stacking context strictly below .app-titlebar */
 .app-shell {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
   display: flex;
   flex: 1 1 auto;
   height: 100%;
@@ -635,10 +674,212 @@ body,
 }
 
 .dock-vessel.is-expanded {
-  background: var(--dock-panel-bg);
-  border: 1px solid var(--dock-panel-border);
-  box-shadow: inset 0 1px 0 var(--dock-panel-highlight), var(--dock-panel-shadow);
+  background: var(--gc-glass-surface);
+  border: 1px solid var(--gc-glass-border);
+  box-shadow: inset 0 1px 0 var(--gc-glass-highlight), var(--gc-glass-shadow);
+  backdrop-filter: var(--gc-glass-blur);
+  -webkit-backdrop-filter: var(--gc-glass-blur);
   corner-shape: squircle;
+}
+
+/* Whole-dock AI generation "enchantment" layer: restrained cool rim sheen + low-opacity moving aura */
+@property --gc-enchant-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.dock-enchant-frame {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 4;
+  opacity: 0;
+  transition: opacity 620ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+
+.dock-vessel.is-ai-enchanted .dock-enchant-frame {
+  opacity: 1;
+}
+
+.dock-enchant-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--gc-enchant-angle),
+    transparent 0deg,
+    rgba(138, 180, 248, 0.16) 56deg,
+    rgba(165, 148, 252, 0.44) 108deg,
+    rgba(226, 238, 255, 0.58) 134deg,
+    rgba(129, 140, 248, 0.36) 166deg,
+    transparent 230deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+[data-theme="light"] .dock-enchant-frame::before {
+  background: conic-gradient(
+    from var(--gc-enchant-angle),
+    transparent 0deg,
+    rgba(59, 130, 246, 0.18) 56deg,
+    rgba(124, 58, 237, 0.36) 108deg,
+    rgba(96, 165, 250, 0.52) 134deg,
+    rgba(99, 102, 241, 0.28) 166deg,
+    transparent 230deg,
+    transparent 360deg
+  );
+}
+
+.dock-enchant-frame::after {
+  content: "";
+  position: absolute;
+  inset: -18%;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 64% 38% at 22% 16%, rgba(129, 140, 248, 0.095) 0%, transparent 66%),
+    radial-gradient(ellipse 58% 44% at 84% 78%, rgba(167, 139, 250, 0.08) 0%, transparent 68%),
+    linear-gradient(122deg, transparent 36%, rgba(214, 229, 255, 0.048) 50%, transparent 64%);
+  background-size: 130% 130%, 130% 130%, 240% 240%;
+}
+
+[data-theme="light"] .dock-enchant-frame::after {
+  background:
+    radial-gradient(ellipse 64% 38% at 22% 16%, rgba(99, 102, 241, 0.08) 0%, transparent 66%),
+    radial-gradient(ellipse 58% 44% at 84% 78%, rgba(59, 130, 246, 0.07) 0%, transparent 68%),
+    linear-gradient(122deg, transparent 36%, rgba(147, 197, 253, 0.09) 50%, transparent 64%);
+  background-size: 130% 130%, 130% 130%, 240% 240%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dock-vessel.is-ai-enchanted .dock-enchant-frame::before {
+    animation: gc-enchant-spin 3.4s linear infinite;
+  }
+
+  .dock-vessel.is-ai-enchanted .dock-enchant-frame::after {
+    animation: gc-enchant-drift 3.6s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes gc-enchant-spin {
+  to {
+    --gc-enchant-angle: 360deg;
+  }
+}
+
+@keyframes gc-enchant-drift {
+  0% {
+    opacity: 0.72;
+    transform: translate3d(-3%, -2%, 0);
+    background-position: 0% 0%, 100% 100%, 15% 0%;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(3%, 2.5%, 0);
+    background-position: 100% 60%, 0% 20%, 88% 100%;
+  }
+}
+
+.dock-ai-live-banner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 12px 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(138, 180, 248, 0.22);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.10) 0%, rgba(138, 180, 248, 0.07) 100%);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.dock-ai-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #93b4ff;
+  box-shadow: 0 0 8px rgba(147, 180, 255, 0.65);
+  animation: gc-dot-breathe 1.9s ease-in-out infinite;
+}
+
+.dock-tool-btn.is-ai.is-ai-running::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #a5b4fc;
+  box-shadow: 0 0 8px rgba(165, 180, 252, 0.85);
+  animation: gc-dot-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes gc-dot-breathe {
+  0%, 100% { opacity: 0.55; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+
+/* Focus mode visual cue */
+.workspace-canvas.alt-focus-mode .card-board:hover {
+  box-shadow: 0 0 0 2px rgba(138, 180, 248, 0.52), var(--shadow-card);
+}
+
+.card-board.is-focused {
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.workspace-card-focus-exit {
+  color: var(--gc-accent) !important;
+  font-weight: 600;
+}
+
+/* Kuaishou auto-compression status & restore original banner */
+.ct-kuaishou-compress-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  border: 1px solid var(--gc-glass-border);
+  background: var(--gc-glass-well);
+  color: var(--text-secondary);
+}
+
+.ct-kuaishou-compress-banner.is-working {
+  border-color: rgba(138, 180, 248, 0.28);
+  background: rgba(129, 140, 248, 0.10);
+  color: var(--text-primary);
+}
+
+.ct-kuaishou-compress-banner.is-done {
+  border-color: rgba(52, 211, 153, 0.25);
+  background: rgba(16, 185, 129, 0.08);
+  color: var(--text-primary);
+}
+
+.ct-field-hint.is-auto-compress {
+  display: block;
+  font-size: 11.5px;
+  color: var(--status-warn-text);
+  margin-top: 2px;
 }
 
 .dock-pill-layer {
@@ -1640,6 +1881,7 @@ details.disclosure[open] > summary {
   position: relative;
   flex: 1 1 auto;
   overflow: hidden;
+  clip-path: inset(var(--titlebar-height) 0 0 0);
   background-color: var(--bg-canvas);
   background-image: radial-gradient(circle, var(--canvas-dot-color) 1.25px, transparent 1.25px);
   background-size: var(--grid-size, 20px) var(--grid-size, 20px);
@@ -2076,7 +2318,7 @@ details.disclosure[open] > summary {
 }
 
 [data-theme="dark"] .creator-panel {
-  background: rgba(24, 24, 28, 0.92);
+  background: var(--gc-glass-surface);
 }
 
 .creator-panel-header {

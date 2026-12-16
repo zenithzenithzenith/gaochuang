@@ -10,7 +10,10 @@ import type {
   WorkspaceLayoutState
 } from '../shared/creator-contract';
 import type {
+  AdapterFillProgressEvent,
+  CreatorContourPayload,
   CreatorPanelStatePayload,
+  KuaishouCompressionNotice,
   NoteDragCancelEvent,
   NoteDragCancelReason,
   NoteDragPointerPayload,
@@ -18,6 +21,7 @@ import type {
   NoteDropResult,
   WorkspaceGeometrySnapshot,
   WorkflowLayoutRequest,
+  WorkflowWriteRequest,
   WorkflowWriteUpdate
 } from '../shared/creator-prototype';
 import type {
@@ -118,6 +122,9 @@ const api: GaoChuangApi = {
   setCreatorPanelOpen: (open: boolean, source?: string) =>
     ipcRenderer.send('creator:set-open', { open, source }),
   finishCreatorMotion: (id: number) => ipcRenderer.send('creator:motion-finished', id),
+  updateCreatorContour: (contour: CreatorContourPayload | null) => ipcRenderer.send('creator:contour-frame', contour),
+  passThroughCreatorPointer: (payload: { localX: number; localY: number; button: 'left' | 'right' }) =>
+    ipcRenderer.send('creator:pass-through-pointer', payload),
   startNoteDrag: (payload: NoteDragStartPayload) => ipcRenderer.send('note-drag:start', payload),
   updateNoteDrag: (pointer?: NoteDragPointerPayload) => ipcRenderer.send('note-drag:move', pointer),
   endNoteDrag: (pointer?: NoteDragPointerPayload) => ipcRenderer.send('note-drag:end', pointer),
@@ -252,6 +259,21 @@ const api: GaoChuangApi = {
     ipcRenderer.on('canvas:shift-zoom-mode', handler);
     return () => ipcRenderer.removeListener('canvas:shift-zoom-mode', handler);
   },
+  onAltFocusModeChanged: (cb: (active: boolean) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, active: boolean) => cb(active);
+    ipcRenderer.on('canvas:alt-focus-mode', handler);
+    return () => ipcRenderer.removeListener('canvas:alt-focus-mode', handler);
+  },
+  onCanvasAltFocusCard: (cb: (platform: PlatformId) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, platform: PlatformId) => cb(platform);
+    ipcRenderer.on('canvas:alt-focus-card', handler);
+    return () => ipcRenderer.removeListener('canvas:alt-focus-card', handler);
+  },
+  onCanvasAltFold: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on('canvas:alt-fold', handler);
+    return () => ipcRenderer.removeListener('canvas:alt-fold', handler);
+  },
   onCardDblClickAction: (cb: (action: CardDblClickAction) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, action: CardDblClickAction) => cb(action);
     ipcRenderer.on('cards:dblclick-action', handler);
@@ -314,11 +336,21 @@ const api: GaoChuangApi = {
     return () => ipcRenderer.removeListener('workflow:arrange', listener);
   },
   ackWorkflowLayout: (layoutId: string) => ipcRenderer.send('workflow:layout-ready', layoutId),
-  writeCreatorWorkflow: (requestId: string) => ipcRenderer.invoke('workflow:write', requestId),
+  writeCreatorWorkflow: (request: WorkflowWriteRequest) => ipcRenderer.invoke('workflow:write', request),
   onWorkflowWriteUpdate: (cb: (update: WorkflowWriteUpdate) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, update: WorkflowWriteUpdate) => cb(update);
     ipcRenderer.on('workflow:write-update', listener);
     return () => ipcRenderer.removeListener('workflow:write-update', listener);
+  },
+  onAdapterFillProgress: (cb: (event: AdapterFillProgressEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: AdapterFillProgressEvent) => cb(payload);
+    ipcRenderer.on('adapter:fill-progress', listener);
+    return () => ipcRenderer.removeListener('adapter:fill-progress', listener);
+  },
+  onKuaishouCompressed: (cb: (notice: KuaishouCompressionNotice) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: KuaishouCompressionNotice) => cb(payload);
+    ipcRenderer.on('kuaishou:compressed', listener);
+    return () => ipcRenderer.removeListener('kuaishou:compressed', listener);
   },
   onOpenPlatformReview: (cb: (platformId: PlatformId) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, platformId: PlatformId) => cb(platformId);

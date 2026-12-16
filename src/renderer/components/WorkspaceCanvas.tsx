@@ -26,7 +26,9 @@ import {
   clampGroupDragDelta,
   clampNoteResize,
   clampNoteToBoard,
+  computeFocusedCardLayout,
   computeWorkflowBoardBounds,
+  computeWorkflowChoreographyTimings,
   DEFAULT_NOTE_HEIGHT,
   DEFAULT_NOTE_WIDTH,
   fitWorkflowWebViewport,
@@ -39,6 +41,7 @@ import {
   placeSingleNewCardWithinBoard,
   TITLEBAR_CLIP_Y,
   toSavedCardLayout,
+  type FocusDockState,
   type WorkflowBoardBounds,
   type WorkspaceCameraState,
   type WorkspaceCardLayout,
@@ -117,6 +120,28 @@ interface WorkspaceCanvasProps {
   onChangeNotePaperTone: (noteId: string, tone: NotePaperTone) => void;
   onNoteLayoutError: (message: string) => void;
   onShowToast: (message: string) => void;
+}
+
+interface FocusSession {
+  platform: PlatformId;
+  preFocusCamera: CameraState;
+  preFocusCards: CardLayout[];
+  preFocusCreatorOpen: boolean;
+  preFocusWorkflowFramed: PlatformId[];
+}
+
+function easeInOutCubic(t: number): number {
+  const u = clamp(t, 0, 1);
+  return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+}
+
+function easeOutCubic(t: number): number {
+  const u = clamp(t, 0, 1);
+  return 1 - Math.pow(1 - u, 3);
+}
+
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
 }
 
 const Q_BOUNCE_EXPAND_MS = 450;
@@ -238,6 +263,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   });
   const [ctrlMode, setCtrlMode] = useState(false);
   const [shiftZoomMode, setShiftZoomMode] = useState(false);
+  const [altFocusMode, setAltFocusMode] = useState(false);
+  const [focusedPlatform, setFocusedPlatform] = useState<PlatformId | null>(null);
+  const focusSessionRef = useRef<FocusSession | null>(null);
+  const lastAltFocusAtRef = useRef(0);
+  const dockStateRef = useRef<FocusDockState>('hidden');
+  const creatorOpenRef = useRef(false);
+  const motionRafRef = useRef<number | null>(null);
+  const motionTokenRef = useRef(0);
   const [shiftHoveredPlatform, setShiftHoveredPlatform] = useState<PlatformId | null>(null);
   const [shiftHoveredNoteId, setShiftHoveredNoteId] = useState<string | null>(null);
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>([]);
@@ -268,6 +301,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   ctrlModeRef.current = ctrlMode;
   const shiftZoomModeRef = useRef(shiftZoomMode);
   shiftZoomModeRef.current = shiftZoomMode;
+  const altFocusModeRef = useRef(altFocusMode);
+  altFocusModeRef.current = altFocusMode;
   const selectedPlatformsRef = useRef(selectedPlatforms);
   selectedPlatformsRef.current = selectedPlatforms;
   const selectedNoteIdsRef = useRef(selectedNoteIds);
@@ -295,6 +330,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const persistWorkspaceLayout = useCallback(
     (nextCards: readonly CardLayout[], nextCamera: CameraState, immediate: boolean) => {
+      // Never pollute persisted layout with temporary focus mode coordinates.
+      if (focusSessionRef.current) return;
       const board = getCurrentBoard();
       for (const card of nextCards) {
         rememberedCardsRef.current[card.platform] = toSavedCardLayout(card);
@@ -313,6 +350,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     },
     [getCurrentBoard]
   );
+
+  const cancelWorkspaceMotion = useCallback(() => {
+    motionTokenRef.current += 1;
+    if (motionRafRef.current !== null) {
+      cancelAnimationFrame(motionRafRef.current);
+      motionRafRef.current = null;
+    }
+  }, []);
 
   const updateNotePreviews = useCallback((updates: Record<string, NoteCanvasPosition>) => {
     const next = { ...notePreviewsRef.current, ...updates };
@@ -368,27 +413,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     window.addEventListener('beforeunload', flushOnUnload);
     window.addEventListener('pagehide', flushOnUnload);
     return () => {
+      cancelWorkspaceMotion();
       window.removeEventListener('beforeunload', flushOnUnload);
       window.removeEventListener('pagehide', flushOnUnload);
       for (const timer of timers.values()) window.clearTimeout(timer);
       timers.clear();
     };
-  }, [getCurrentBoard, persistWorkspaceLayout]);
-
-  const resetCameraToDefault = useCallback(() => {
-    const { width, height } = getViewportDimensions();
-    const board = computeWorkflowBoardBounds(width, height);
-    const nextCamera = clampCameraToBoard({ panX: 0, panY: 0, zoom: 1 }, width, height, board);
-    cameraRef.current = nextCamera;
-    setCamera(nextCamera);
-    persistWorkspaceLayout(cardsRef.current, nextCamera, true);
-  }, [getViewportDimensions, persistWorkspaceLayout]);
-
-  useEffect(() => {
-    if (resetCameraTick > 0) {
-      resetCameraToDefault();
-    }
-  }, [resetCameraTick, resetCameraToDefault]);
+  }, [cancelWorkspaceMotion, getCurrentBoard, persistWorkspaceLayout]);
 
   // Keep native selection shield in sync with selectedPlatforms so selected boards can be dragged smoothly over WebContentsViews
   useEffect(() => {
@@ -637,8 +668,22 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       setWorkflowFitVersion(v => v + 1);
     }).catch(() => {});
     const offArrange = window.gaoChuangApi.onWorkflowArrange(({ layoutId, platformIds, dockWidth }) => {
+      cancelWorkspaceMotion();
+      // If Focus Mode was active, cleanly clear it before choreographing into workflow grid
+      if (focusSessionRef.current) {
+        focusSessionRef.current = null;
+        setFocusedPlatform(null);
+      }
+      if (workflowLayoutAck.current) {
+        window.gaoChuangApi.ackWorkflowLayout(workflowLayoutAck.current);
+        workflowLayoutAck.current = null;
+      }
+
       const { width, height } = getViewportDimensions();
-      const next = arrangeWorkflowCards(platformIds, cardsRef.current, width, height, dockWidth);
+      const startCards = cardsRef.current;
+      const startCamera = { ...cameraRef.current };
+      const target = arrangeWorkflowCards(platformIds, startCards, width, height, dockWidth);
+
       for (const id of platformIds) {
         const timer = bounceTimersRef.current[id];
         if (timer !== null) window.clearTimeout(timer);
@@ -646,45 +691,358 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         lastAppliedZoomRef.current[id] = 0;
       }
       setQBouncing(createPlatformRecord(false));
-      workflowLayoutAck.current = layoutId;
-      workflowFramedCards.current = new Set(platformIds);
-      zCounterRef.current = next.cards.reduce((z, card) => Math.max(z, card.zOrder), 20);
-      cameraRef.current = next.camera;
-      cardsRef.current = next.cards;
-      setCamera(next.camera);
-      setCards(next.cards);
       setSelectedPlatforms([]);
       setSelectedNoteIds([]);
       setWorkflowWrites({});
-      persistWorkspaceLayout(next.cards, next.camera, true);
+      workflowFramedCards.current = new Set(platformIds);
+      zCounterRef.current = target.cards.reduce((z, card) => Math.max(z, card.zOrder), 20);
+
+      const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced) {
+        workflowLayoutAck.current = layoutId;
+        cameraRef.current = target.camera;
+        cardsRef.current = target.cards;
+        setCamera(target.camera);
+        setCards(target.cards);
+        persistWorkspaceLayout(target.cards, target.camera, true);
+        return;
+      }
+
+      // Build continuous start geometry for existing cards & gentle rise-in for newly spawned cards
+      const existingMap = new Map(startCards.map((c) => [c.platform, c]));
+      const targetOrder = new Map(platformIds.map((pid, idx) => [pid, idx]));
+      const startMap = new Map<PlatformId, { left: number; top: number; width: number; height: number }>();
+      for (const card of target.cards) {
+        const prev = existingMap.get(card.platform);
+        if (prev) {
+          const foot = getCardWorldFootprint(prev);
+          startMap.set(card.platform, { left: prev.left, top: prev.top, width: foot.width, height: foot.height });
+        } else {
+          const spawnW = Math.round(card.width * 0.88);
+          const spawnH = Math.round(card.height * 0.88);
+          startMap.set(card.platform, {
+            left: card.left + Math.round((card.width - spawnW) / 2),
+            top: card.top + Math.round(86 / Math.max(0.25, target.camera.zoom)),
+            width: spawnW,
+            height: spawnH
+          });
+        }
+      }
+
+      const timings = computeWorkflowChoreographyTimings(platformIds.length);
+      const token = ++motionTokenRef.current;
+      const startedAt = performance.now();
+      const midCamera: CameraState = {
+        panX: lerpNum(startCamera.panX, target.camera.panX, 0.92),
+        panY: lerpNum(startCamera.panY, target.camera.panY, 0.92),
+        zoom: lerpNum(startCamera.zoom, target.camera.zoom, 0.92)
+      };
+      const settleStart = Math.max(timings.cameraLeadDurationMs, timings.totalDurationMs - timings.settleDurationMs);
+
+      const step = (now: number) => {
+        if (motionTokenRef.current !== token) return;
+        const elapsed = Math.max(0, now - startedAt);
+        const done = elapsed >= timings.totalDurationMs;
+
+        // Overlapping camera choreography: smooth lead move + final gentle framing micro-settle
+        let frameCamera: CameraState;
+        if (done) {
+          frameCamera = target.camera;
+        } else if (elapsed <= timings.cameraLeadDurationMs) {
+          const ct = easeInOutCubic(elapsed / timings.cameraLeadDurationMs);
+          frameCamera = {
+            panX: lerpNum(startCamera.panX, midCamera.panX, ct),
+            panY: lerpNum(startCamera.panY, midCamera.panY, ct),
+            zoom: lerpNum(startCamera.zoom, midCamera.zoom, ct)
+          };
+        } else if (elapsed < settleStart) {
+          frameCamera = midCamera;
+        } else {
+          const st = easeOutCubic((elapsed - settleStart) / Math.max(1, timings.totalDurationMs - settleStart));
+          frameCamera = {
+            panX: lerpNum(midCamera.panX, target.camera.panX, st),
+            panY: lerpNum(midCamera.panY, target.camera.panY, st),
+            zoom: lerpNum(midCamera.zoom, target.camera.zoom, st)
+          };
+        }
+
+        const frameCards = done
+          ? target.cards
+          : target.cards.map((card) => {
+              const idx = targetOrder.get(card.platform);
+              if (idx === undefined) return card;
+              const origin = startMap.get(card.platform);
+              if (!origin) return card;
+              const cardStart = timings.cardStartOffsetMs + idx * timings.staggerMs;
+              const rawT = (elapsed - cardStart) / timings.cardDurationMs;
+              const t = easeInOutCubic(rawT);
+              return {
+                ...card,
+                collapsed: false,
+                left: lerpNum(origin.left, card.left, t),
+                top: lerpNum(origin.top, card.top, t),
+                width: Math.max(LOGO_TILE_SIZE, lerpNum(origin.width, card.width, t)),
+                height: Math.max(LOGO_TILE_SIZE, lerpNum(origin.height, card.height, t))
+              };
+            });
+
+        cameraRef.current = frameCamera;
+        cardsRef.current = frameCards;
+        setCamera(frameCamera);
+        setCards(frameCards);
+
+        if (!done) {
+          motionRafRef.current = requestAnimationFrame(step);
+        } else {
+          motionRafRef.current = null;
+          workflowLayoutAck.current = layoutId;
+          setWorkflowFitVersion((v) => v + 1);
+          persistWorkspaceLayout(target.cards, target.camera, true);
+        }
+      };
+
+      motionRafRef.current = requestAnimationFrame(step);
     });
     const offWrite = window.gaoChuangApi.onWorkflowWriteUpdate((update) => {
       if (update.requestId) setWorkflowWrites((prior) => ({ ...prior, [update.platformId]: update }));
     });
     return () => { active = false; offArrange(); offWrite(); };
-  }, [getViewportDimensions, persistWorkspaceLayout]);
+  }, [cancelWorkspaceMotion, getViewportDimensions, persistWorkspaceLayout]);
 
-  // Sync WebContentsView bounds and combined zoom (card.userZoom * camera.zoom) after layout updates
-  useEffect(() => {
-    const raf = requestAnimationFrame(() => {
-      syncNativeBounds(cards);
-      if (workflowLayoutAck.current) {
-        window.gaoChuangApi.ackWorkflowLayout(workflowLayoutAck.current);
-        workflowLayoutAck.current = null;
+  const animateCardsAndCamera = useCallback(
+    (
+      toCamera: CameraState,
+      toCards: CardLayout[],
+      durationMs: number,
+      onDone?: () => void
+    ) => {
+      cancelWorkspaceMotion();
+      const fromCamera = { ...cameraRef.current };
+      const fromMap = new Map(
+        cardsRef.current.map((c) => {
+          const foot = getCardWorldFootprint(c);
+          return [c.platform, { left: c.left, top: c.top, width: foot.width, height: foot.height, collapsed: c.collapsed }];
+        })
+      );
+      const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced || durationMs <= 0) {
+        cameraRef.current = toCamera;
+        cardsRef.current = toCards;
+        setCamera(toCamera);
+        setCards(toCards);
+        onDone?.();
+        return;
       }
-      for (const card of cards) {
-        if (PLATFORM_CARD_MODE[card.platform] !== 'webview') continue;
-        const slot = bodySlotRefs.current[card.platform]?.getBoundingClientRect();
-        const targetZoom = workflowFramedCards.current.has(card.platform) && !card.collapsed && slot
-          ? Math.round(clamp(fitWorkflowWebViewport(slot.width, slot.height) * card.userZoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100
-          : Math.round(clamp(card.userZoom * camera.zoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
-        if (Math.abs(lastAppliedZoomRef.current[card.platform] - targetZoom) >= 0.02) {
-          lastAppliedZoomRef.current[card.platform] = targetZoom;
-          void window.gaoChuangApi.setCardZoom(card.platform, targetZoom);
+
+      const token = ++motionTokenRef.current;
+      const startedAt = performance.now();
+      const tick = (now: number) => {
+        if (motionTokenRef.current !== token) return;
+        const rawT = (now - startedAt) / durationMs;
+        const done = rawT >= 1;
+        const t = done ? 1 : easeInOutCubic(rawT);
+        const frameCamera: CameraState = done
+          ? toCamera
+          : {
+              panX: lerpNum(fromCamera.panX, toCamera.panX, t),
+              panY: lerpNum(fromCamera.panY, toCamera.panY, t),
+              zoom: lerpNum(fromCamera.zoom, toCamera.zoom, t)
+            };
+        const frameCards = done
+          ? toCards
+          : toCards.map((card) => {
+              const from = fromMap.get(card.platform);
+              if (!from) return card;
+              const targetFoot = getCardWorldFootprint(card);
+              const keepExpandedDuringAnim = !(from.collapsed && card.collapsed);
+              return {
+                ...card,
+                collapsed: !keepExpandedDuringAnim,
+                left: lerpNum(from.left, card.left, t),
+                top: lerpNum(from.top, card.top, t),
+                width: Math.max(LOGO_TILE_SIZE, lerpNum(from.width, targetFoot.width, t)),
+                height: Math.max(LOGO_TILE_SIZE, lerpNum(from.height, targetFoot.height, t))
+              };
+            });
+
+        cameraRef.current = frameCamera;
+        cardsRef.current = frameCards;
+        setCamera(frameCamera);
+        setCards(frameCards);
+        if (!done) {
+          motionRafRef.current = requestAnimationFrame(tick);
+        } else {
+          motionRafRef.current = null;
+          onDone?.();
         }
-      }
+      };
+      motionRafRef.current = requestAnimationFrame(tick);
+    },
+    [cancelWorkspaceMotion]
+  );
+
+  const exitFocusMode = useCallback(() => {
+    const session = focusSessionRef.current;
+    if (!session) return;
+    focusSessionRef.current = null;
+    setFocusedPlatform(null);
+    workflowFramedCards.current = new Set(session.preFocusWorkflowFramed);
+
+    // Restore pre-focus coordinates while respecting any platform opened/closed during focus
+    const preMap = new Map(session.preFocusCards.map((c) => [c.platform, c]));
+    const restoredCards = cardsRef.current.map((current) => preMap.get(current.platform) ?? current);
+    const { width, height } = getViewportDimensions();
+    const board = computeWorkflowBoardBounds(width, height);
+    const restoredCam = clampCameraToBoard(session.preFocusCamera, width, height, board);
+    const clampedCards = restoredCards.map((c) => clampCardToBoard(c, board));
+
+    if (session.preFocusCreatorOpen) {
+      window.gaoChuangApi.setCreatorPanelOpen(true, 'focus-restore');
+    }
+
+    animateCardsAndCamera(restoredCam, clampedCards, 520, () => {
+      lastAppliedZoomRef.current = createPlatformRecord(0);
+      setWorkflowFitVersion((v) => v + 1);
     });
-    return () => cancelAnimationFrame(raf);
+  }, [animateCardsAndCamera, getViewportDimensions]);
+
+  const resetCameraToDefault = useCallback(() => {
+    if (focusSessionRef.current) {
+      exitFocusMode();
+      return;
+    }
+    const { width, height } = getViewportDimensions();
+    const board = computeWorkflowBoardBounds(width, height);
+    const nextCamera = clampCameraToBoard({ panX: 0, panY: 0, zoom: 1 }, width, height, board);
+    cameraRef.current = nextCamera;
+    setCamera(nextCamera);
+    persistWorkspaceLayout(cardsRef.current, nextCamera, true);
+  }, [exitFocusMode, getViewportDimensions, persistWorkspaceLayout]);
+
+  useEffect(() => {
+    if (resetCameraTick > 0) {
+      resetCameraToDefault();
+    }
+  }, [resetCameraTick, resetCameraToDefault]);
+
+  const enterFocusMode = useCallback(
+    (platform: PlatformId) => {
+      const now = performance.now();
+      if (now - lastAltFocusAtRef.current < 160) return;
+      lastAltFocusAtRef.current = now;
+      const existingSession = focusSessionRef.current;
+      if (existingSession?.platform === platform) {
+        exitFocusMode();
+        return;
+      }
+
+      const targetCard = cardsRef.current.find((c) => c.platform === platform);
+      if (!targetCard) return;
+
+      // Cancel any ongoing drag/resize/marquee interaction cleanly
+      if (interactionRef.current) {
+        interactionRef.current = null;
+        setMarqueeRect(null);
+        setIsDraggingSelection(false);
+        window.gaoChuangApi.setInteractionShield(false);
+      }
+      setSelectedPlatforms([]);
+      setSelectedNoteIds([]);
+
+      const session: FocusSession = existingSession
+        ? { ...existingSession, platform }
+        : {
+            platform,
+            preFocusCamera: { ...cameraRef.current },
+            preFocusCards: cardsRef.current.map((c) => ({ ...c })),
+            preFocusCreatorOpen: creatorOpenRef.current,
+            preFocusWorkflowFramed: [...workflowFramedCards.current]
+          };
+
+      focusSessionRef.current = session;
+      setFocusedPlatform(platform);
+
+      if (!existingSession && creatorOpenRef.current) {
+        window.gaoChuangApi.setCreatorPanelOpen(false, 'focus-mode');
+      }
+
+      const { width, height } = getViewportDimensions();
+      const maxZ = cardsRef.current.reduce((m, c) => Math.max(m, c.zOrder), 20);
+      const focused = computeFocusedCardLayout(targetCard, width, height, dockStateRef.current, maxZ + 12);
+
+      // When switching directly from card A to card B, return card A to its pre-focus slot while enlarging card B
+      const preMap = new Map(session.preFocusCards.map((c) => [c.platform, c]));
+      const nextCards = cardsRef.current.map((c) => {
+        if (c.platform === platform) return focused.card;
+        if (existingSession && c.platform === existingSession.platform) {
+          return preMap.get(c.platform) ?? c;
+        }
+        return c;
+      });
+
+      workflowFramedCards.current.delete(platform);
+      lastAppliedZoomRef.current[platform] = 0;
+      onSelectActivePlatform(platform);
+
+      animateCardsAndCamera(focused.camera, nextCards, 540, () => {
+        if (PLATFORM_CARD_MODE[platform] === 'webview') {
+          window.gaoChuangApi.focusPlatformCard(platform);
+        }
+      });
+    },
+    [animateCardsAndCamera, exitFocusMode, getViewportDimensions, onSelectActivePlatform]
+  );
+
+  // Sync left dock & creator panel state for Focus Mode responsiveness
+  useEffect(() => {
+    void window.gaoChuangApi.getCreatorPanelState().then((st) => {
+      creatorOpenRef.current = Boolean(st?.open);
+    }).catch(() => {});
+
+    const offDock = window.gaoChuangApi.onDockStateChanged((nextDock) => {
+      dockStateRef.current = nextDock;
+      const session = focusSessionRef.current;
+      if (!session) return;
+      const focusedCard = cardsRef.current.find((c) => c.platform === session.platform);
+      if (!focusedCard) return;
+      const { width, height } = getViewportDimensions();
+      const target = computeFocusedCardLayout(focusedCard, width, height, nextDock, focusedCard.zOrder);
+      const nextCards = cardsRef.current.map((c) => (c.platform === session.platform ? target.card : c));
+      animateCardsAndCamera(target.camera, nextCards, 440);
+    });
+
+    const offCreator = window.gaoChuangApi.onCreatorPanelStateChanged((st) => {
+      creatorOpenRef.current = Boolean(st?.open);
+    });
+
+    return () => {
+      offDock();
+      offCreator();
+    };
+  }, [animateCardsAndCamera, getViewportDimensions]);
+
+  // Sync WebContentsView bounds immediately before paint (useLayoutEffect) so animations stay 100% locked to card frames
+  React.useLayoutEffect(() => {
+    syncNativeBounds(cards);
+    if (workflowLayoutAck.current) {
+      const ackId = workflowLayoutAck.current;
+      workflowLayoutAck.current = null;
+      requestAnimationFrame(() => {
+        syncNativeBounds(cardsRef.current);
+        window.gaoChuangApi.ackWorkflowLayout(ackId);
+      });
+    }
+    for (const card of cards) {
+      if (PLATFORM_CARD_MODE[card.platform] !== 'webview') continue;
+      const slot = bodySlotRefs.current[card.platform]?.getBoundingClientRect();
+      const targetZoom = workflowFramedCards.current.has(card.platform) && !card.collapsed && slot
+        ? Math.round(clamp(fitWorkflowWebViewport(slot.width, slot.height) * card.userZoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100
+        : Math.round(clamp(card.userZoom * camera.zoom, MIN_CAMERA_ZOOM, 2.5) * 100) / 100;
+      if (Math.abs(lastAppliedZoomRef.current[card.platform] - targetZoom) >= 0.02) {
+        lastAppliedZoomRef.current[card.platform] = targetZoom;
+        void window.gaoChuangApi.setCardZoom(card.platform, targetZoom);
+      }
+    }
   }, [cards, camera, qBouncing, workspaceSize, syncNativeBounds, workflowWrites, workflowFitVersion]);
 
   const bringToFront = useCallback(
@@ -737,6 +1095,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const collapseBoard = useCallback(
     (platform: PlatformId) => {
+      if (focusSessionRef.current?.platform === platform) {
+        exitFocusMode();
+        return;
+      }
       setSelectedPlatforms((prev) => prev.filter((p) => p !== platform));
       // Hide WebContentsView & enable CSS Q-bounce transition first, then collapse WxH -> 54x54 on next frame
       triggerQBounce(platform, Q_BOUNCE_COLLAPSE_MS);
@@ -752,7 +1114,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         persistWorkspaceLayout(nextCards, cameraRef.current, true);
       });
     },
-    [getCurrentBoard, persistWorkspaceLayout, triggerQBounce]
+    [exitFocusMode, getCurrentBoard, persistWorkspaceLayout, triggerQBounce]
   );
 
   // Track viewport size; clamp camera & modules to the 20% workflow board on resize without overwriting saved layouts
@@ -768,6 +1130,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       setWorkspaceSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
 
       if (hydratedProjectLayoutRef.current) {
+        const session = focusSessionRef.current;
+        if (session) {
+          const focusedCard = cardsRef.current.find((c) => c.platform === session.platform);
+          if (focusedCard) {
+            const target = computeFocusedCardLayout(focusedCard, w, h, dockStateRef.current, focusedCard.zOrder);
+            const nextCards = cardsRef.current.map((c) => (c.platform === session.platform ? target.card : c));
+            cameraRef.current = target.camera;
+            cardsRef.current = nextCards;
+            setCamera(target.camera);
+            setCards(nextCards);
+          }
+          return;
+        }
         const board = computeWorkflowBoardBounds(w, h);
         const clampedCam = clampCameraToBoard(cameraRef.current, w, h, board);
         if (
@@ -1219,6 +1594,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   // Subscribe to Ctrl camera mode, Shift long-press page zoom, platform double-click actions, Esc, & shield pointer events
   useEffect(() => {
     const offCtrl = window.gaoChuangApi.onCtrlModeChanged((active) => {
+      ctrlModeRef.current = active;
       setCtrlMode(active);
       if (!active && interactionRef.current?.kind === 'pan') {
         endInteraction();
@@ -1226,6 +1602,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     });
 
     const offShiftZoom = window.gaoChuangApi.onShiftZoomModeChanged((active) => {
+      shiftZoomModeRef.current = active;
       setShiftZoomMode(active);
       if (!active) {
         setShiftHoveredPlatform(null);
@@ -1233,7 +1610,30 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       }
     });
 
+    const offAltFocus = window.gaoChuangApi.onAltFocusModeChanged((active) => {
+      altFocusModeRef.current = active;
+      setAltFocusMode(active);
+    });
+
+    const offAltFocusCard = window.gaoChuangApi.onCanvasAltFocusCard((platform) => {
+      enterFocusMode(platform);
+    });
+
+    const offAltFold = window.gaoChuangApi.onCanvasAltFold(() => {
+      if (interactionRef.current || focusSessionRef.current) return;
+      const selected = selectedPlatformsRef.current.filter((platform) =>
+        cardsRef.current.some((card) => card.platform === platform && !card.collapsed)
+      );
+      if (selected.length > 0) {
+        selected.forEach(collapseBoard);
+      }
+    });
+
     const offEscape = window.gaoChuangApi.onCanvasEscape(() => {
+      if (focusSessionRef.current) {
+        exitFocusMode();
+        return;
+      }
       setSelectedPlatforms([]);
       setSelectedNoteIds([]);
       setMarqueeRect(null);
@@ -1328,6 +1728,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       if (ev.type === 'down') {
         if ((ev.buttons & 1) === 0) return;
+
+        if ((altFocusModeRef.current || ev.altKey) && !ctrlModeRef.current && !shiftZoomModeRef.current) {
+          const hit = findTopBoardAt(ev.contentX, ev.contentY);
+          if (hit) {
+            enterFocusMode(hit.card.platform);
+          }
+          return;
+        }
 
         if (ctrlModeRef.current) {
           const cam = cameraRef.current;
@@ -1435,6 +1843,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     return () => {
       offCtrl();
       offShiftZoom();
+      offAltFocus();
+      offAltFocusCard();
+      offAltFold();
       offEscape();
       offDblClick();
       offShield();
@@ -1450,6 +1861,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     clearNotePreviews,
     collapseBoard,
     endInteraction,
+    enterFocusMode,
+    exitFocusMode,
     expandBoard,
     findNoteAt,
     findTopBoardAt,
@@ -1459,7 +1872,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   ]);
 
   const startCardResize = (e: React.MouseEvent, card: CardLayout, dir: ResizeDir) => {
-    if (e.button !== 0 || ctrlModeRef.current || card.collapsed) return;
+    if (e.button !== 0 || ctrlModeRef.current || card.collapsed || focusSessionRef.current?.platform === card.platform) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -1588,7 +2001,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     <div className="main-area">
       <div
         ref={canvasRef}
-        className={`workspace-canvas ${ctrlMode ? 'ctrl-pan-mode' : ''}`}
+        className={`workspace-canvas ${ctrlMode ? 'ctrl-pan-mode' : ''} ${altFocusMode ? 'alt-focus-mode' : ''} ${focusedPlatform ? 'has-focused-card' : ''}`}
         style={
           {
             '--grid-size': '24px',
@@ -1639,6 +2052,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
               className={[
                 'card-board',
                 card.collapsed ? 'is-minimized' : 'is-expanded',
+                focusedPlatform === card.platform ? 'is-focused' : '',
                 isBouncing ? 'is-q-bouncing' : '',
                 isSelected ? 'is-selected' : '',
                 isSelected && isDraggingSelection ? 'is-dragging' : '',
@@ -1653,6 +2067,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 width: rect.width,
                 height: rect.height,
                 zIndex: card.zOrder
+              }}
+              onMouseDownCapture={(e) => {
+                if ((e.altKey || altFocusModeRef.current) && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  enterFocusMode(card.platform);
+                }
               }}
               onDoubleClickCapture={(e) => {
                 if (card.collapsed || isBouncing || e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
@@ -1692,7 +2113,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 </button>
               ) : (
                 <>
-                  {(!isNativeCardPlatform(card.platform) || write) && (
+                  {(!isNativeCardPlatform(card.platform) || write || focusedPlatform === card.platform) && (
                     <div className="workspace-card-toolbar">
                       {loginHint ? (
                         <span className="workspace-card-toolbar-label" role="status" title={loginHint}>
@@ -1700,9 +2121,23 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         </span>
                       ) : write ? (
                         <div className="workspace-write-badge" data-state={write.state} role="status" title={write.message}>
-                          {card.displayName} · {stale ? '待重新写入' : write.state === 'queued' ? '等待' : write.state === 'writing' ? '写入中' : write.state === 'written' ? '已写入' : write.state === 'partial' ? '文案已写入 · 视频待确认' : '待处理'}
+                          {card.displayName} · {previous?.state === 'partial' && card.platform === 'douyin' ? '图片待核对' : stale ? '待重新写入' : write.state === 'queued' ? '等待' : write.state === 'compressing' ? '智能压缩中' : write.state === 'writing' ? '写入中' : write.state === 'written' ? '已写入' : write.state === 'partial' ? '文案已写入 · 视频待确认' : '待处理'}
                         </div>
                       ) : <span className="workspace-card-toolbar-label">{card.displayName}</span>}
+                      {focusedPlatform === card.platform && (
+                        <button
+                          type="button"
+                          className="workspace-card-undo workspace-card-focus-exit"
+                          title="按 Esc 或左 Alt + 单击恢复原画布布局"
+                          onMouseDown={(event) => event.stopPropagation()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            exitFocusMode();
+                          }}
+                        >
+                          退出聚焦 · Esc
+                        </button>
+                      )}
                       {pageStatus?.webView2 && pageStatus.state === 'unknown' && !loginHint && (
                         <button type="button" className="workspace-card-undo"
                           onMouseDown={event => event.stopPropagation()}
@@ -1791,6 +2226,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                       bodySlotRefs.current[card.platform] = node;
                     }}
                     className={`card-board-surface ${isNativeCardPlatform(card.platform) ? 'is-native-card' : ''}`}
+                    data-native-glass={pageStatus?.webView2 && !pageStatus.hostFailed && !isBouncing &&
+                      !altFocusMode && !ctrlMode && !shiftZoomMode && !selectedPlatforms.length ? 'true' : undefined}
                   >
                     {isNativeCardPlatform(card.platform) && !isBouncing && (
                       <div style={{

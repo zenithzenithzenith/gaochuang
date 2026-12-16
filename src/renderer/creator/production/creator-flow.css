@@ -1,31 +1,54 @@
+.creator-viewport-pass {
+  position: fixed;
+  inset: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
 .creator-flow {
   position: absolute;
   display: grid;
   justify-items: center;
   align-items: end;
-  /* Apply shadows outside the scaled sheet so they stay soft at 18px high. */
-  filter: drop-shadow(0 -2px 5px rgb(21 27 37 / 16%)) drop-shadow(0 0 1.5px rgb(21 27 37 / 14%));
+  background: transparent;
+  /* Apply shadows outside the scaled sheet so they strictly trace the arch & rounded contour. */
+  filter: drop-shadow(0 -2px 6px rgb(15 23 42 / 16%)) drop-shadow(0 0 1.5px rgb(15 23 42 / 14%));
 }
 
 [data-theme="dark"] .creator-flow {
-  filter: drop-shadow(0 -2px 5px rgb(0 0 0 / 48%)) drop-shadow(0 0 2px rgb(0 0 0 / 50%));
+  /* Keep the inner tint light enough to see the frosted backdrop. */
+  filter: drop-shadow(0 -2px 5px rgb(0 0 0 / 24%)) drop-shadow(0 0 1px rgb(0 0 0 / 12%));
 }
 
-/* The same material stays behind the editor throughout the entire motion. */
+/* Unified glass material stays behind the bottom creator sheet across resting, preview, open & motion. */
 .creator-sheet {
   position: absolute;
   inset: 0;
   overflow: hidden;
   border-radius: var(--motion-radius, 22px 22px 0 0);
-  background: var(--panel-pill-neutral);
-  box-shadow: inset 0 1px var(--panel-neutral-highlight);
+  background: var(--gc-glass-surface);
+  border: 1px solid var(--gc-glass-border);
+  border-bottom: 0;
+  box-shadow: inset 0 1px 0 var(--gc-glass-highlight);
+  backdrop-filter: var(--gc-glass-blur);
+  -webkit-backdrop-filter: var(--gc-glass-blur);
   transform-origin: 50% 100%;
 }
 
-[data-theme="dark"] .creator-sheet {
-  background: var(--dock-pill-bg), var(--panel-pill-neutral);
+.creator-flow.is-resting .creator-sheet {
+  background: var(--gc-glass-surface-pill);
 }
 
+[data-theme="dark"] .creator-sheet {
+  border: 0;
+  box-shadow: none;
+}
+
+/* The moving sheet and its shallow elliptical handle have no native blur
+   layer. Keep text underneath from bleeding through their curved edges. */
+[data-theme="dark"] .creator-flow:is(.is-moving, .is-resting) .creator-sheet {
+  background: var(--gc-glass-surface-elevated);
+}
 
 /* Keep the title bar's blue and pearl-white material on the same sheet at every size.
    Only the gloss changes as the sheet gathers into the small pill. */
@@ -40,12 +63,7 @@
     inset: 0;
     z-index: -1;
     pointer-events: none;
-    background:
-      radial-gradient(ellipse 45% 116% at 9% -9%, rgb(58 114 198 / 47%) 0%, rgb(116 166 232 / 26%) 43%, transparent 100%),
-      radial-gradient(ellipse 37% 104% at 43% -1%, rgb(249 251 255 / 87%) 0%, rgb(226 236 249 / 47%) 53%, transparent 100%),
-      radial-gradient(ellipse 42% 120% at 79% -10%, rgb(68 126 208 / 40%) 0%, rgb(134 178 236 / 24%) 50%, transparent 100%),
-      radial-gradient(ellipse 29% 91% at 100% 7%, rgb(249 251 255 / 68%) 0%, rgb(228 237 250 / 31%) 51%, transparent 100%),
-      linear-gradient(180deg, #c6daf4 0%, #dce9f9 41%, #edf3fb 76%, #f1f5fb 100%);
+    background: var(--gc-light-sheet);
   }
 }
 /* Offset reflections follow the curved rim without tinting the panel. */

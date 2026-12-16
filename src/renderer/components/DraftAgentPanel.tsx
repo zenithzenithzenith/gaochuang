@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { GlassSelect } from './GlassSelect';
 import {
   PLATFORM_DISPLAY_NAMES,
   type CreatorPlatformResult,
@@ -467,21 +468,20 @@ export const DraftAgentPanel: React.FC<DraftAgentPanelProps> = ({
           <form onSubmit={handleRewriteSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
             <div className="field">
               <label htmlFor="rewrite-scope-select">改写范围</label>
-              <select
+              <GlassSelect
                 id="rewrite-scope-select"
-                className="select"
+                ariaLabel="改写范围"
                 value={selectedParagraph}
-                onChange={(e) => setSelectedParagraph(e.target.value)}
-              >
-                <option value="all">改写当前平台整篇稿件</option>
-                <option value="regen">按原素材重新生成当前平台</option>
-                {paragraphs.map((p, idx) => (
-                  <option key={idx} value={String(idx)}>
-                    仅改第 {idx + 1} 段：{p.slice(0, 22)}
-                    {p.length > 22 ? '…' : ''}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: 'all', label: '改写当前平台整篇稿件' },
+                  { value: 'regen', label: '按原素材重新生成当前平台' },
+                  ...paragraphs.map((p, idx) => ({
+                    value: String(idx),
+                    label: `仅改第 ${idx + 1} 段：${p.slice(0, 22)}${p.length > 22 ? '…' : ''}`
+                  }))
+                ]}
+                onChange={(nextValue) => setSelectedParagraph(nextValue)}
+              />
             </div>
 
             <div className="chip-wrap">

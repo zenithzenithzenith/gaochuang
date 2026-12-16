@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { GlassSelect } from './GlassSelect';
 import { nativeVideoDeliveryKey, nativeVideoReceiptMatches, youtubeVideoTargetKey } from '../../shared/native-video-delivery';
 import {
   createDefaultYouTubeStatus,
@@ -314,31 +315,29 @@ export const YouTubeCard: React.FC<YouTubeCardProps> = ({
           <div className="yt-asset-pickers">
             <label className="yt-select-field">
               <span>视频素材</span>
-              <select
+              <GlassSelect
+                size="sm"
+                ariaLabel="YouTube 视频素材"
                 value={draft?.videoAssetId ?? ''}
-                onChange={(e) => void updateYouTubeDraftAsset({ videoAssetId: e.target.value || null })}
-              >
-                <option value="">未绑定视频素材…</option>
-                {videoNotes.map((note) => (
-                  <option key={note.id} value={note.id}>
-                    {note.title}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: '未绑定视频素材…' },
+                  ...videoNotes.map((note) => ({ value: note.id, label: note.title }))
+                ]}
+                onChange={(nextValue) => void updateYouTubeDraftAsset({ videoAssetId: nextValue || null })}
+              />
             </label>
             <label className="yt-select-field">
               <span>可选封面</span>
-              <select
+              <GlassSelect
+                size="sm"
+                ariaLabel="YouTube 可选封面"
                 value={draft?.coverAssetId ?? ''}
-                onChange={(e) => void updateYouTubeDraftAsset({ coverAssetId: e.target.value || null })}
-              >
-                <option value="">自动生成缩略图（不传封面）</option>
-                {images.map((img) => (
-                  <option key={img.id} value={img.id}>
-                    {img.name}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: '自动生成缩略图（不传封面）' },
+                  ...images.map((img) => ({ value: img.id, label: img.name }))
+                ]}
+                onChange={(nextValue) => void updateYouTubeDraftAsset({ coverAssetId: nextValue || null })}
+              />
             </label>
           </div>
 

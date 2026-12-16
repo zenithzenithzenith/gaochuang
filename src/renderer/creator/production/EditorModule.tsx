@@ -1,6 +1,9 @@
+import { canOpenCsdnRichFallback } from '../../../shared/csdn-entry';
 import { resolveXhsImageIds } from '../../../shared/xhs-image-bindings';
 import { DELIVERY_STEP_LABEL, getWebDraftNextAction, type EditorDeliveryFeedback } from '../../../shared/editor-delivery';
 import { useRef, useState } from 'react';
+import { kuaishouPhotoPlainText, KUAISHOU_PHOTO_CAPTION_MAX } from '../../../shared/kuaishou-photo';
+import { preparePlainTextDraftForPlatform } from '../../../shared/markdown-plain';
 import type { CSSProperties } from 'react';
 import { isVideoPlatformId } from '../../../shared/creator-contract';
 import { ZHIHU_CREATOR_HOME_URL } from '../../../shared/types';
@@ -22,6 +25,7 @@ import {
 import { DEVTO_LIMITS, validateDevtoDraft } from '../../../shared/devto';
 import { composeTikTokCaption, TIKTOK_LIMITS, validateTikTokDraft } from '../../../shared/tiktok';
 import { CreatorIcon } from '../Icon';
+import { GlassSelect } from '../../components/GlassSelect';
 import { MaterialPreviewCard } from './MaterialPreviewCard';
 import type {
   CreatorPlatformResult,
@@ -30,6 +34,7 @@ import type {
   EditorPlatformActions,
   EditorPlatformBusy,
   EditorModuleProps,
+  KuaishouRestoreBanner,
   WorkbenchNote,
   WorkspacePlatformCard
 } from './types';
@@ -120,6 +125,8 @@ interface PlatformEditCardProps {
   delivery?: EditorDeliveryFeedback;
   onOpenWorkspaceCard?: () => void;
   materialContent?: string;
+  kuaishouRestore?: KuaishouRestoreBanner | null;
+  onRestoreKuaishouOriginal?: (revisionId: string) => void;
 }
 
 const PlatformEditCard = ({
@@ -155,10 +162,17 @@ const PlatformEditCard = ({
   noticeOk,
   delivery,
   onOpenWorkspaceCard,
-  materialContent
+  materialContent,
+  kuaishouRestore,
+  onRestoreKuaishouOriginal
 }: PlatformEditCardProps) => {
   const [topicInput, setTopicInput] = useState('');
   const rewriteInputRef = useRef<HTMLInputElement | null>(null);
+  const effectiveDraft = preparePlainTextDraftForPlatform(platform.platform, draft);
+  const isKuaishouPhoto = platform.platform === 'kuaishou' && !draft.videoAssetId;
+  const kuaishouPlain = isKuaishouPhoto ? kuaishouPhotoPlainText(draft.title, draft.body) : null;
+  const photoCaptionLength = kuaishouPlain?.length ?? 0;
+  const photoOverLimit = isKuaishouPhoto && photoCaptionLength > KUAISHOU_PHOTO_CAPTION_MAX;
   const isDouyinArticle = platform.platform === 'douyin' && !draft.videoAssetId;
   const isDouyinPhoto = isDouyinArticle && draft.imageIds.length > 0;
   const isPhotoOrArticle = isDouyinArticle || ((platform.platform === 'kuaishou' || platform.platform === 'bilibili') && !draft.videoAssetId);
@@ -178,7 +192,7 @@ const PlatformEditCard = ({
     ? images.find((img) => img.id === draft.coverAssetId) ?? null
     : null;
 
-  const titleLength = Array.from(draft.title).length;
+  const titleLength = Array.from(effectiveDraft.title).length;
   const titleOverLimit =
     (platform.platform === 'xhs' && titleLength > 20) ||
     (platform.platform === 'douyin' && !isDouyinPhoto && titleLength > DOUYIN_LIMITS.maxTitleChars) ||
@@ -194,11 +208,11 @@ const PlatformEditCard = ({
   };
   const videoValidation = isPhotoOrArticle ? null :
     platform.platform === 'douyin'
-      ? validateDouyinDraft(draft, videoMedia)
+      ? validateDouyinDraft(effectiveDraft, videoMedia)
       : platform.platform === 'kuaishou'
-        ? validateKuaishouDraft(draft, videoMedia)
+        ? validateKuaishouDraft(effectiveDraft, videoMedia)
         : platform.platform === 'bilibili'
-          ? validateBilibiliDraft(draft, videoMedia)
+          ? validateBilibiliDraft(effectiveDraft, videoMedia)
           : platform.platform === 'wechat-channels'
             ? validateWechatChannelsDraft(draft, videoMedia)
             : platform.platform === 'youtube'
@@ -210,7 +224,7 @@ const PlatformEditCard = ({
 
   const kuaishouCombinedChars =
     platform.platform === 'kuaishou'
-      ? Array.from(composeKuaishouCaption(draft.title, draft.body)).length
+      ? Array.from(composeKuaishouCaption(effectiveDraft.title, effectiveDraft.body)).length
       : 0;
   const wechatChannelsCombinedChars =
     platform.platform === 'wechat-channels'
@@ -259,7 +273,7 @@ const PlatformEditCard = ({
         ? RUN_STATUS_LABEL[result.status]
         : '';
   const editorReady = platform.pageState === 'editor_ready';
-  const anyBusy = Boolean(busy.fill || busy.save || busy.reopen || delivery?.tone === 'pending');
+  const anyBusy = Boolean(busy.fill || busy.compressing || busy.save || busy.reopen || delivery?.tone === 'pending');
   const nextWebAction = getWebDraftNextAction({
     cardOpen: Boolean(actions) || !onOpenWorkspaceCard, collapsed: platform.collapsed,
     pageState: platform.pageState, busy: anyBusy || Boolean(actions?.disabled),
@@ -605,11 +619,16 @@ const PlatformEditCard = ({
                   {(videoNotes.length > 0 || (isDouyinArticle && onImportVideo)) && <details>
                     <summary>改为视频稿</summary>
                     {isDouyinArticle && onImportVideo && <button type="button" className="ct-toolbar-ghost-btn" onClick={onImportVideo}>导入视频</button>}
-                    <select className="ct-select" aria-label="选择视频切换稿件类型" value=""
-                      onChange={event => { if (event.target.value) patch({ videoAssetId: event.target.value }); }}>
-                      <option value="">选择已导入的视频</option>
-                      {videoNotes.map(note => <option key={note.id} value={note.id}>{note.title}</option>)}
-                    </select>
+                    <GlassSelect
+                      size="sm"
+                      ariaLabel="选择视频切换稿件类型"
+                      value=""
+                      options={[
+                        { value: '', label: '选择已导入的视频' },
+                        ...videoNotes.map((note) => ({ value: note.id, label: note.title }))
+                      ]}
+                      onChange={(nextValue) => { if (nextValue) patch({ videoAssetId: nextValue }); }}
+                    />
                   </details>}
                 </div>
               )}
@@ -618,18 +637,16 @@ const PlatformEditCard = ({
                   <div className="ct-video-asset-row">
                     <label className="ct-video-select-field">
                       <span>视频素材（本地 MP4）</span>
-                      <select
-                        className="ct-select"
+                      <GlassSelect
+                        size="sm"
+                        ariaLabel="视频素材（本地 MP4）"
                         value={draft.videoAssetId ?? ''}
-                        onChange={(event) => patch({ videoAssetId: event.target.value || null })}
-                      >
-                        <option value="">请选择本地视频素材…</option>
-                        {videoNotes.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.title}
-                          </option>
-                        ))}
-                      </select>
+                        options={[
+                          { value: '', label: '请选择本地视频素材…' },
+                          ...videoNotes.map((v) => ({ value: v.id, label: v.title }))
+                        ]}
+                        onChange={(nextValue) => patch({ videoAssetId: nextValue || null })}
+                      />
                     </label>
                     {onImportVideo && (
                       <button type="button" className="ct-toolbar-ghost-btn" onClick={onImportVideo}>
@@ -640,18 +657,16 @@ const PlatformEditCard = ({
                   <div className="ct-video-asset-row">
                     <label className="ct-video-select-field">
                       <span>可选封面（独立保存）</span>
-                      <select
-                        className="ct-select"
+                      <GlassSelect
+                        size="sm"
+                        ariaLabel="可选封面"
                         value={draft.coverAssetId ?? ''}
-                        onChange={(event) => patch({ coverAssetId: event.target.value || null })}
-                      >
-                        <option value="">不指定自定义封面（沿用平台默认）</option>
-                        {images.map((img) => (
-                          <option key={img.id} value={img.id}>
-                            {img.name}
-                          </option>
-                        ))}
-                      </select>
+                        options={[
+                          { value: '', label: '不指定自定义封面（沿用平台默认）' },
+                          ...images.map((img) => ({ value: img.id, label: img.name }))
+                        ]}
+                        onChange={(nextValue) => patch({ coverAssetId: nextValue || null })}
+                      />
                     </label>
                     {onImportImages && (
                       <button type="button" className="ct-toolbar-ghost-btn" onClick={onImportImages}>
@@ -692,7 +707,9 @@ const PlatformEditCard = ({
                 <span className="ct-field-label">
                   <span>{bodyFieldLabel}</span>
                   <span className="ct-char-count">
-                    {platform.platform === 'kuaishou' && isWebVideo
+                    {isKuaishouPhoto
+                      ? `含标题 ${photoCaptionLength} / ${KUAISHOU_PHOTO_CAPTION_MAX} 字`
+                      : platform.platform === 'kuaishou' && isWebVideo
                       ? `合并 ${kuaishouCombinedChars} / ${KUAISHOU_LIMITS.maxCaptionWithTagsChars} 字`
                       : platform.platform === 'wechat-channels'
                         ? `合并 ${wechatChannelsCombinedChars} / ${WECHAT_CHANNELS_LIMITS.maxDescriptionWithTagsChars} 字`
@@ -709,6 +726,34 @@ const PlatformEditCard = ({
                   onChange={(event) => patch({ body: event.target.value })}
                 />
               </label>
+
+              {isKuaishouPhoto && busy.compressing && (
+                <div className="ct-kuaishou-compress-banner is-working" role="status">
+                  <span>正在智能压缩快手图文至 500 字以内（将自动保留原稿版本）…</span>
+                </div>
+              )}
+
+              {isKuaishouPhoto && !busy.compressing && photoOverLimit && (
+                <span className="ct-field-hint is-auto-compress" role="status">
+                  纯文本含标题 {photoCaptionLength} / {KUAISHOU_PHOTO_CAPTION_MAX} 字：填入时将自动调用 AI 智能压缩并保留原稿版本。
+                </span>
+              )}
+
+              {isKuaishouPhoto && !busy.compressing && kuaishouRestore && onRestoreKuaishouOriginal && (
+                <div className="ct-kuaishou-compress-banner is-done" role="status">
+                  <span>
+                    已智能压缩（{kuaishouRestore.originalLength} → {kuaishouRestore.compressedLength} 字），原稿已保存在版本历史。
+                  </span>
+                  <button
+                    type="button"
+                    className="ct-btn ct-btn-soft ct-btn-xs"
+                    disabled={anyBusy}
+                    onClick={() => onRestoreKuaishouOriginal(kuaishouRestore.originalRevisionId)}
+                  >
+                    恢复原文
+                  </button>
+                </div>
+              )}
 
               <div className="ct-field">
                 <span className="ct-field-label">
@@ -1016,6 +1061,16 @@ const PlatformEditCard = ({
                     <button className="ct-toolbar-btn gc-molten-hover" type="button" disabled={actions.disabled} onClick={actions.onOpenEditorPage}>
                       打开新编辑页
                     </button>
+                    {platform.platform === 'csdn' && actions.onOpenCsdnRichEditor && (
+                      <button className="ct-toolbar-btn gc-molten-hover" type="button"
+                        disabled={actions.disabled || !canOpenCsdnRichFallback(draft)}
+                        title={canOpenCsdnRichFallback(draft)
+                          ? '新版备用入口：正文按纯文本填入，不转换 Markdown；最多一张正文图片。不自动保存。'
+                          : '富文本备用入口仅支持纯文本或一张正文图片，不支持多图、内联图、封面或视频。'}
+                        onClick={actions.onOpenCsdnRichEditor}>
+                        打开富文本备用页
+                      </button>
+                    )}
                     {platform.platform === 'zhihu' && (
                       <button className="ct-toolbar-btn gc-molten-hover" type="button"
                         onClick={() => void window.gaoChuangApi.openExternalUrl(ZHIHU_CREATOR_HOME_URL)}>
@@ -1158,6 +1213,9 @@ const PlatformEditCard = ({
                         disabled={Boolean(busy.fill)} onClick={onImportImages}>选小红书配图</button>}
                     </>
                   )}
+                  {platform.platform === 'csdn' && actions?.csdnRichActive && (
+                    <span className="ct-fill-hint">富文本仅支持纯文字和一张正文图，不转换 Markdown。</span>
+                  )}
                   {nextWebAction.action !== 'fill' && (
                     <span className="ct-fill-hint">{nextWebAction.hint}</span>
                   )}
@@ -1169,7 +1227,7 @@ const PlatformEditCard = ({
                     onClick={nextWebAction.action === 'open-editor' ? actions?.onOpenEditorPage : onExplicitFillWebpage}
                   >
                     <CreatorIcon name="editor" size={13} />
-                    {busy.fill ? '填入中…' : nextWebAction.action === 'open-editor' ? '打开编辑页' : '填入编辑页'}
+                    {busy.compressing ? '正在智能压缩…' : busy.fill ? '填入中…' : nextWebAction.action === 'open-editor' ? '打开编辑页' : '填入编辑页'}
                   </button>
                 </>
               )}
@@ -1215,7 +1273,9 @@ export const EditorModule = ({
   noticeOk,
   noticePlatform,
   deliveryFeedback = {},
-  onOpenWorkspaceCard
+  onOpenWorkspaceCard,
+  kuaishouRestore,
+  onRestoreKuaishouOriginal
 }: EditorModuleProps) => {
   const resolvedVideoNotes = videoNotes ?? notes.filter((n) => n.kind === 'video');
   const runId = activeRun?.requestId ?? null;
@@ -1317,6 +1377,8 @@ export const EditorModule = ({
               delivery={deliveryFeedback[platform.platform]}
               onOpenWorkspaceCard={onOpenWorkspaceCard ? () => onOpenWorkspaceCard(platform.platform) : undefined}
               materialContent={materialContent}
+              kuaishouRestore={platform.platform === 'kuaishou' ? kuaishouRestore : null}
+              onRestoreKuaishouOriginal={platform.platform === 'kuaishou' ? onRestoreKuaishouOriginal : undefined}
             />
           ))}
         </div>

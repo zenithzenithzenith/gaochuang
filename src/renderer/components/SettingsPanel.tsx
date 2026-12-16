@@ -1,5 +1,6 @@
 import React from 'react';
 import type { AgentSettings, BootstrapInfo, PerfMetricEvent } from '../../shared/types';
+import { GlassSelect } from './GlassSelect';
 
 interface SettingsPanelProps {
   settings: AgentSettings;
@@ -39,40 +40,61 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
         <div className="field">
           <label htmlFor="agent-mode-select">运行模式</label>
-          <select
+          <GlassSelect
             id="agent-mode-select"
-            className="select"
+            ariaLabel="运行模式"
             value={settings.mode}
-            onChange={(e) =>
-              onChangeSettings({ ...settings, mode: e.target.value as AgentSettings['mode'] })
+            options={[
+              {
+                value: 'auto',
+                label: '自动',
+                description: '有 Key 调外部模型，无 Key 或失败降级本地结构化'
+              },
+              {
+                value: 'structured-local',
+                label: '仅本地结构化生成器',
+                description: '离线零配置，不发送网络请求'
+              },
+              {
+                value: 'llm',
+                label: '强制外部大模型',
+                description: '失败不静默降级'
+              }
+            ]}
+            onChange={(nextValue) =>
+              onChangeSettings({ ...settings, mode: nextValue as AgentSettings['mode'] })
             }
-          >
-            <option value="auto">自动（有 Key 调外部模型，无 Key 或失败降级本地结构化）</option>
-            <option value="structured-local">仅本地结构化生成器（离线零配置）</option>
-            <option value="llm">强制外部大模型（失败不静默降级）</option>
-          </select>
+          />
         </div>
 
         <div className="field">
           <label htmlFor="agent-provider-select">接口协议</label>
-          <select
+          <GlassSelect
             id="agent-provider-select"
-            className="select"
+            ariaLabel="接口协议"
             value={settings.provider}
-            onChange={(e) =>
+            options={[
+              {
+                value: 'openai-compatible',
+                label: 'OpenAI 兼容接口',
+                description: 'DeepSeek / 通义 / OpenAI / Ollama'
+              },
+              {
+                value: 'gemini',
+                label: 'Google Gemini API'
+              }
+            ]}
+            onChange={(nextValue) =>
               onChangeSettings({
                 ...settings,
-                provider: e.target.value as AgentSettings['provider'],
+                provider: nextValue as AgentSettings['provider'],
                 model:
-                  e.target.value === 'gemini'
+                  nextValue === 'gemini'
                     ? 'gemini-2.5-flash'
                     : settings.model || 'gpt-4o-mini'
               })
             }
-          >
-            <option value="openai-compatible">OpenAI 兼容接口（DeepSeek / 通义 / OpenAI / Ollama）</option>
-            <option value="gemini">Google Gemini API</option>
-          </select>
+          />
         </div>
 
         {settings.provider === 'openai-compatible' && (

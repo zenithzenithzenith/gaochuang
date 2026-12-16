@@ -16,7 +16,8 @@ import type {
 import { createSafeStorageCipher, ModelSettingsStore, type SafeStorageLike, type SaveConnectionResult, type SecretCipher } from './model-store';
 import { generateForPlatform } from './creator-model';
 import type { FetchLike } from './http';
-import { discoverModels, isOfficialGlmReasoningConnection, testConnection } from './model-client';
+import { discoverModels, generateText, GENERATE_TIMEOUT_MS, isOfficialGlmReasoningConnection, testConnection, toModelErrorInfo } from './model-client';
+import { ModelCallError } from './model-errors';
 import { createModelRequestLimiter } from './model-request-limiter';
 
 export const SETTINGS_FILE_NAME = 'agent-settings.json';
@@ -89,6 +90,14 @@ export interface ModelHost {
   testConnection(target: string | ConnectionTarget): Promise<ConnectionTestSummary>;
   /** 可直接传给 CreatorOrchestrator.setExecutor；每次调用只发起一次生成。 */
   executePlatform(request: HostPlatformRequest, selectionResolver?: ModelHostDeps['resolveSelection']): Promise<CreatorModelPlatformOutput>;
+  /** 使用当前已配置的外部模型发起单次文本请求（不降级本地截断）。 */
+  callConfiguredModelText(request: {
+    system: string;
+    user: string;
+    maxTokens?: number;
+    json?: boolean;
+    signal?: AbortSignal;
+  }): Promise<{ ok: true; text: string; modelLabel: string } | { ok: false; code: string; message: string }>;
 }
 
 /**
@@ -226,7 +235,51 @@ export async function createModelHost(deps: ModelHostDeps): Promise<ModelHost> {
         };
       }
     },
-    executePlatform
+    executePlatform,
+    async callConfiguredModelText(request) {
+      const settings = await store.creatorSettings();
+      if (settings.mode === 'structured-local') {
+        return {
+          ok: false,
+          code: 'model_unconfigured',
+          message: '当前为纯本地结构化模式，未启用外部 AI 模型，无法执行自动压缩。'
+        };
+      }
+      const runtime = settings.runtime;
+      if (!runtime) {
+        const info = settings.runtimeError ?? { kind: 'key_missing', message: '未配置可用的外部 AI 模型连接或 API Key', retryable: false };
+        return { ok: false, code: info.kind, message: info.message };
+      }
+      const officialGlm = isOfficialGlmReasoningConnection(runtime);
+      const runCall = () =>
+        generateText(
+          runtime,
+          {
+            system: request.system,
+            user: request.user,
+            maxTokens: officialGlm ? Math.max(4096, request.maxTokens ?? 1600) : (request.maxTokens ?? 1600),
+            ...(officialGlm ? { reasoningEffort: 'low' as const } : {}),
+            ...(request.json ? { json: true } : {})
+          },
+          {
+            timeoutMs: officialGlm ? 90_000 : GENERATE_TIMEOUT_MS,
+            ...(request.signal ? { signal: request.signal } : {}),
+            ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {})
+          }
+        );
+      try {
+        const result = officialGlm
+          ? await runOfficialGlm(runCall, request.signal)
+          : await runCall();
+        return { ok: true, text: result.text, modelLabel: runtime.model };
+      } catch (error) {
+        if (request.signal?.aborted) {
+          return { ok: false, code: 'aborted', message: '压缩请求已取消' };
+        }
+        const info = error instanceof ModelCallError ? error.info : toModelErrorInfo(error);
+        return { ok: false, code: info.kind, message: info.message };
+      }
+    }
   };
 }
 

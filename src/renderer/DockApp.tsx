@@ -1,9 +1,11 @@
 import { flushSync } from 'react-dom';
 import { nativeVideoDeliveryKey, nativeVideoReceiptMatches } from '../shared/native-video-delivery';
-import { isRecordedWorkflowWrite, workflowWriteDraftKey, type WorkflowWriteUpdate } from '../shared/creator-prototype';
+import { workflowWriteDraftKey, type KuaishouCompressionNotice, type WorkflowWriteUpdate } from '../shared/creator-prototype';
+import { evaluateWorkflowBatchItem, type WorkflowWriteSelectionItem } from '../shared/workflow-batch';
 import { isBundledDemoRelease } from '../shared/fact-check';
 import type { DeliveryStep, EditorDeliveryFeedback } from '../shared/editor-delivery';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { canOpenCsdnRichFallback, CSDN_MARKDOWN_EDITOR_URL, CSDN_RICH_EDITOR_URL } from '../shared/csdn-entry';
 import {
   isVideoPlatformId,
   KNOWN_PLATFORM_IDS,
@@ -51,6 +53,7 @@ import {
 } from '../shared/types';
 import { FloatingToolDock, type ToolId } from './components/FloatingToolDock';
 import { EditorPlatformStrip } from './components/EditorPlatformStrip';
+import { WorkflowBatchPanel } from './components/WorkflowBatchPanel';
 import { CreatorDockPanel, type ConnectionTarget, type EditorPlatformActions, type ModelPendingAction, type NoteDraftInput, type WorkbenchSectionId } from './creator/production';
 import {
   inferXhsDeliveryMode,
@@ -114,6 +117,9 @@ export const DockApp: React.FC = () => {
   const [workflowWriting, setWorkflowWriting] = useState(false);
   const workflowWriteLock = useRef(false);
   const [workflowWrites, setWorkflowWrites] = useState<Partial<Record<PlatformId, WorkflowWriteUpdate>>>({});
+  const [addedBatchPlatforms, setAddedBatchPlatforms] = useState<PlatformId[]>([]);
+  const [compressingPlatform, setCompressingPlatform] = useState<PlatformId | null>(null);
+  const [kuaishouCompression, setKuaishouCompression] = useState<KuaishouCompressionNotice | null>(null);
   const [materialTarget, setMaterialTarget] = useState<PlatformId | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [restoreMissing, setRestoreMissing] = useState<RevisionMediaRecovery['missing']>([]);
@@ -311,11 +317,12 @@ export const DockApp: React.FC = () => {
     const offWrite = window.gaoChuangApi.onWorkflowWriteUpdate((update) => {
       if (update.requestId) setWorkflowWrites((prior) => ({ ...prior, [update.platformId]: update }));
       if (update.state !== 'queued') setDelivery(update.platformId, 'fill',
-        update.state === 'written' ? 'success' : update.state === 'writing' ? 'pending' : 'warning', update.message);
+        update.state === 'written' ? 'success' : (update.state === 'writing' || update.state === 'compressing') ? 'pending' : 'warning', update.message);
     });
 
     const offCreatorEvent = window.gaoChuangApi.onCreatorEvent((event: CreatorRunEvent) => {
       if (event.type === 'run-started') {
+        setAddedBatchPlatforms([]);
         const firstPlatform = event.snapshot.platformIds[0];
         if (firstPlatform) {
           setActivePlatform(firstPlatform);
@@ -432,6 +439,19 @@ export const DockApp: React.FC = () => {
     const offDockState = window.gaoChuangApi.onDockStateChanged((nextState) => {
       setDockState(nextState);
     });
+    const offFillProgress = window.gaoChuangApi.onAdapterFillProgress((ev) => {
+      if (ev.phase === 'compressing') {
+        setCompressingPlatform(ev.platform);
+        setDelivery(ev.platform, 'fill', 'pending', ev.message);
+      } else {
+        setCompressingPlatform((prev) => (prev === ev.platform ? null : prev));
+        setDelivery(ev.platform, 'fill', 'pending', ev.message);
+      }
+    });
+    const offKuaishouCompressed = window.gaoChuangApi.onKuaishouCompressed((notice) => {
+      setKuaishouCompression(notice);
+      setCompressingPlatform((prev) => (prev === 'kuaishou' ? null : prev));
+    });
     const offComposer = window.gaoChuangApi.onCreatorPanelStateChanged((state) => setComposerOpen(state.open));
 
     const offMenu = window.gaoChuangApi.onMenuCommand((cmd: AppMenuCommand) => {
@@ -513,6 +533,8 @@ export const DockApp: React.FC = () => {
       offYtAuth();
       offPlatform();
       offDockState();
+      offFillProgress();
+      offKuaishouCompressed();
       offComposer();
       offMenu();
       window.removeEventListener('keydown', onKeyDown);
@@ -716,6 +738,10 @@ export const DockApp: React.FC = () => {
         saved.project.drafts[platform],
         saved.project.material.images
       );
+      setCompressingPlatform((prev) => (prev === platform ? null : prev));
+      if (res.details?.kuaishouCompression && typeof res.details.kuaishouCompression === 'object') {
+        setKuaishouCompression(res.details.kuaishouCompression as KuaishouCompressionNotice);
+      }
       setDelivery(platform, 'fill', res.ok ? 'success' : 'warning', res.message, res.manualSteps);
       if (res.ok) {
         const now = formatNowShort();
@@ -861,6 +887,7 @@ export const DockApp: React.FC = () => {
       setDelivery(platform, 'fill', 'warning', '编辑页未能完成填入。本地稿件仍在，请检查右侧网页后重试，或复制正文手动粘贴。');
     } finally {
       setBusyAction(null);
+      setCompressingPlatform((prev) => (prev === platform ? null : prev));
     }
   };
 
@@ -1226,16 +1253,43 @@ export const DockApp: React.FC = () => {
   };
   const actionPlatform = platforms.find((item) => item.platform === activePlatform)?.platform ?? platforms[0]?.platform;
   const activeRun = creatorRuntime.activeRun;
+  const runPlatformIds = activeRun?.platformIds ?? [];
+  const aiRunningIds = runPlatformIds.filter((id) => {
+    const st = activeRun?.results[id]?.status;
+    return st === 'pending' || st === 'running';
+  });
+  const aiDoneCount = runPlatformIds.filter((id) => {
+    const st = activeRun?.results[id]?.status;
+    return st === 'succeeded' || st === 'unchanged';
+  }).length;
+  const aiGenerating = Boolean(activeRun && !activeRun.finishedAt && aiRunningIds.length > 0);
+  const aiStatusText = aiGenerating
+    ? `AI 正在创作 · 已完成 ${aiDoneCount} / ${runPlatformIds.length}（处理中：${aiRunningIds.slice(0, 3).map((id) => PLATFORM_DISPLAY_NAMES[id]).join('、')}${aiRunningIds.length > 3 ? ' 等' : ''}）`
+    : null;
   const workflow = activeRun?.workspaceWorkflow ? activeRun : null;
   const workflowTargets = workflow?.platformIds ?? [];
   const orderedTabs = workflow ? [...workflowTargets, ...KNOWN_PLATFORM_IDS.filter(id => !workflowTargets.includes(id))] : KNOWN_PLATFORM_IDS;
-  const freshReceipts: Partial<Record<PlatformId, WorkflowWriteUpdate>> = {};
+  const workflowDotStates: Partial<Record<PlatformId, 'green' | 'yellow'>> = {};
   const staleWrites = new Set<PlatformId>();
-  for (const id of workflowTargets) {
-    const receipt = workflowWrites[id];
-    if (!project || !receipt || receipt.requestId !== workflow?.requestId) continue;
-    if (receipt.draftKey === workflowWriteDraftKey(project, id)) freshReceipts[id] = receipt;
-    else if (isRecordedWorkflowWrite(receipt.state)) staleWrites.add(id);
+  if (workflow && project) {
+    for (const id of workflowTargets) {
+      const evaluated = evaluateWorkflowBatchItem({
+        platformId: id,
+        source: 'workflow',
+        project,
+        workflowRun: workflow,
+        hasPendingCandidate: Boolean(creatorRuntime.pendingCandidatesByPlatform[id]),
+        receipt: workflowWrites[id],
+        isOpenPlatform: project.openPlatforms.includes(id),
+        pageStatus: pageStatuses[id]
+      });
+      if (evaluated.workflowDotTone) {
+        workflowDotStates[id] = evaluated.workflowDotTone;
+      }
+      if (evaluated.statusKey === 'stale') {
+        staleWrites.add(id);
+      }
+    }
   }
   const currentDeliveryFeedback = { ...deliveryFeedback };
   for (const id of staleWrites) {
@@ -1243,8 +1297,6 @@ export const DockApp: React.FC = () => {
       currentDeliveryFeedback[id] = { step:'fill', tone:'warning', message:'本地稿已修改，之前的写入回执仅对应旧稿。' };
     }
   }
-  const writtenCount = workflowTargets.filter(id => freshReceipts[id]?.state === 'written').length;
-  const writable = workflowTargets.some(id => !isRecordedWorkflowWrite(freshReceipts[id]?.state) && workflow?.results[id]?.status === 'succeeded' && !workflow.results[id]?.conflictWithManualEdit && !creatorRuntime.pendingCandidatesByPlatform[id] && !['youtube', 'tiktok', 'wechat-mp', 'devto'].includes(id));
   const handleCheckVideoUpload = async (id: 'douyin' | 'wechat-channels') => {
     if (busyAction || workflowWriteLock.current) return;
     setBusyAction('check-video-upload');
@@ -1258,12 +1310,15 @@ export const DockApp: React.FC = () => {
       setBusyAction(null);
     }
   };
-  const writeWorkflow = async () => {
-    if (!workflow?.finishedAt || workflowWriteLock.current || busyAction) return;
+  const writeWorkflow = async (selectedItems: WorkflowWriteSelectionItem[]) => {
+    if (!workflow?.finishedAt || workflowWriteLock.current || busyAction || selectedItems.length === 0) return;
     workflowWriteLock.current = true;
     setWorkflowWriting(true);
     try {
-      const result = await window.gaoChuangApi.writeCreatorWorkflow(workflow.requestId);
+      const result = await window.gaoChuangApi.writeCreatorWorkflow({
+        requestId: workflow.requestId,
+        items: selectedItems
+      });
       setLastFeedback(result);
     } catch {
       setLastFeedback({ ok: false, message: '批量写入中断，请核对各平台状态后重试。' });
@@ -1469,6 +1524,14 @@ export const DockApp: React.FC = () => {
       onOpenDraftBox: () => handleOpenPlatformDraftBox(id),
       onVerifyReopened: () => void handleVerifyReopened(id),
       onCheckVideoUpload: id === 'wechat-channels' || id === 'douyin' ? () => { void handleCheckVideoUpload(id); } : undefined,
+      ...(id === 'csdn' ? {
+        csdnRichActive: /^https:\/\/mp\.csdn\.net\/mp_blog\/creation\/editor\/?(?:[?#]|$)/.test(liveStatus?.url ?? ''),
+        onOpenCsdnRichEditor: () => {
+          const latest = projectRef.current?.drafts.csdn;
+          if (!latest || !canOpenCsdnRichFallback(latest)) return;
+          window.gaoChuangApi.navigateCard('csdn', CSDN_RICH_EDITOR_URL);
+        }
+      } : {}),
       onOpenEditorPage: () => {
         if (id === 'youtube') {
           window.gaoChuangApi.focusPlatformCard('youtube');
@@ -1489,9 +1552,7 @@ export const DockApp: React.FC = () => {
         window.gaoChuangApi.navigateCard(
           id,
           id === 'csdn'
-            ? (projectRef.current?.drafts.csdn.imageIds.length === 1
-                ? 'https://mp.csdn.net/mp_blog/creation/editor?not_checkout=1'
-                : 'https://editor.csdn.net/md/')
+            ? CSDN_MARKDOWN_EDITOR_URL
             : id === 'juejin'
               ? JUEJIN_EDITOR_URL
               : id === 'zhihu'
@@ -1623,12 +1684,15 @@ export const DockApp: React.FC = () => {
       activeTool={activeTool}
       onChangeDockState={updateDockState}
       onSelectTool={chooseTool}
+      aiGenerating={aiGenerating}
+      aiStatusText={aiStatusText}
       editorHeader={<EditorPlatformStrip
         selected={activePlatform}
         onSelect={chooseEditorPlatform}
         pending={creatorRuntime.pendingCandidatesByPlatform}
         platformIds={orderedTabs}
         workflowTargets={workflowTargets}
+        workflowDotStates={workflowDotStates}
       />}
     >
       {migrationBanner && (
@@ -1650,36 +1714,29 @@ export const DockApp: React.FC = () => {
           <button type="button" onClick={() => setRestoreMissing([])}>暂不处理</button>
         </section>
       )}
-      {section === 'editor' && workflow && (
-        <section className="workflow-execution-strip" aria-label="本次创作任务">
-          <div>
-            <strong>{workflow.finishedAt ? '本次创作' : '正在生成同一篇文章'}</strong>
-            <span>{workflowTargets.length} 个平台{writtenCount > 0 ? ` · 已写入 ${writtenCount}` : ''} · 不发布</span>
-          </div>
-          <button type="button" disabled={!workflow.finishedAt || !writable || workflowWriting || !!busyAction || creatorRuntime.readOnlyFutureVersion}
-            onClick={() => void writeWorkflow()}>
-            {workflowWriting ? '正在写入…' : '写入所选编辑页'}
-          </button>
-          {workflow.finishedAt && <div className="workflow-execution-status" aria-live="polite">
-            {workflowTargets.map(id => {
-              const receipt = freshReceipts[id];
-              const output = workflow.results[id];
-              const status = staleWrites.has(id) ? '待重新写入' : receipt?.state === 'written' ? '已写入' : receipt?.state === 'writing' ? '写入中' :
-                receipt?.state === 'queued' ? '等待' : receipt?.state === 'partial' ? '文案已写入 · 视频待确认' : receipt?.state === 'blocked' ? '待处理' :
-                (output?.conflictWithManualEdit || creatorRuntime.pendingCandidatesByPlatform[id]) ? '候选稿待采纳' :
-                output?.status === 'succeeded' ? (['youtube', 'tiktok', 'wechat-mp', 'devto'].includes(id) ? '卡片内交付' : '待写入') : '未生成';
-              return <button key={id} type="button" title={receipt?.message ?? output?.error?.message ?? status}
-                onClick={() => chooseEditorPlatform(id)}>{PLATFORM_DISPLAY_NAMES[id]} · {status}</button>;
-            })}
-          </div>}
-          {workflow.finishedAt && staleWrites.size > 0 ? <p role="status">本地稿已修改，旧回执不计入当前写入。请核对网页旧稿，再重试。</p> : workflow.finishedAt && lastFeedback?.message && <p role="status">{lastFeedback.message}</p>}
-          {workflow.finishedAt && workflowTargets.map(id => {
-            const receipt = freshReceipts[id];
-            return receipt?.state === 'blocked' || receipt?.state === 'partial'
-              ? <p key={id}><strong>{PLATFORM_DISPLAY_NAMES[id]}：</strong>{receipt.message}</p>
-              : null;
-          })}
-        </section>
+      {section === 'editor' && workflow && project && (
+        <WorkflowBatchPanel
+          workflow={workflow}
+          project={project}
+          activePlatform={activePlatform}
+          pendingCandidates={creatorRuntime.pendingCandidatesByPlatform}
+          workflowWrites={workflowWrites}
+          pageStatuses={pageStatuses}
+          writing={workflowWriting}
+          busy={Boolean(busyAction)}
+          readOnly={creatorRuntime.readOnlyFutureVersion}
+          addedLocalPlatforms={addedBatchPlatforms}
+          onAddLocalPlatform={(platformId) =>
+            setAddedBatchPlatforms((prev) => (prev.includes(platformId) ? prev : [...prev, platformId]))
+          }
+          onRemoveLocalPlatform={(platformId) =>
+            setAddedBatchPlatforms((prev) => prev.filter((id) => id !== platformId))
+          }
+          onSelectEditorPlatform={chooseEditorPlatform}
+          onWriteSelected={(selectedItems) => void writeWorkflow(selectedItems)}
+          onRetrySinglePlatform={(platformId) => void handleFillPlatform(platformId)}
+          onOpenPlatformCard={(platformId) => void handleOpenWorkspaceCard(platformId)}
+        />
       )}
       {section === 'editor' && !platformActions[activePlatform] && (
         <div className="dock-editor-offline">
@@ -1742,7 +1799,12 @@ export const DockApp: React.FC = () => {
             xhs: { fill: busyAction === 'fill-xhs', save: busyAction === 'save-xhs', reopen: busyAction === 'verify-xhs' },
             csdn: { fill: busyAction === 'fill-csdn', save: busyAction === 'save-csdn', reopen: busyAction === 'verify-csdn' },
             douyin: { fill: busyAction === 'fill-douyin', save: busyAction === 'save-douyin', reopen: busyAction === 'verify-douyin' },
-            kuaishou: { fill: busyAction === 'fill-kuaishou', save: busyAction === 'save-kuaishou', reopen: busyAction === 'verify-kuaishou' },
+            kuaishou: {
+              fill: busyAction === 'fill-kuaishou',
+              compressing: compressingPlatform === 'kuaishou' || workflowWrites.kuaishou?.state === 'compressing',
+              save: busyAction === 'save-kuaishou',
+              reopen: busyAction === 'verify-kuaishou'
+            },
             bilibili: { fill: busyAction === 'fill-bilibili', save: busyAction === 'save-bilibili', reopen: busyAction === 'verify-bilibili' },
             'wechat-channels': { fill: busyAction === 'fill-wechat-channels', save: busyAction === 'save-wechat-channels', reopen: busyAction === 'verify-wechat-channels' },
             juejin: { fill: busyAction === 'fill-juejin', save: busyAction === 'save-juejin', reopen: busyAction === 'verify-juejin' },
@@ -1765,7 +1827,19 @@ export const DockApp: React.FC = () => {
           platformActions,
           notice: lastFeedback?.message,
           noticeOk: lastFeedback?.ok,
-          noticePlatform: lastFeedback && 'platform' in lastFeedback ? lastFeedback.platform : activePlatform
+          noticePlatform: lastFeedback && 'platform' in lastFeedback ? lastFeedback.platform : activePlatform,
+          kuaishouRestore:
+            kuaishouCompression &&
+            project &&
+            workflowWriteDraftKey(project, 'kuaishou') === kuaishouCompression.effectiveDraftKey &&
+            project.revisions.some((r) => r.id === kuaishouCompression.originalRevisionId)
+              ? kuaishouCompression
+              : null,
+          onRestoreKuaishouOriginal: async (revisionId: string) => {
+            await handleRestoreRevisionForPlatform(revisionId, 'kuaishou');
+            setKuaishouCompression(null);
+            setDelivery('kuaishou', 'local', 'success', '已恢复快手图文原稿。');
+          }
         }}
         materials={{
           notes, platforms,

@@ -93,7 +93,12 @@ function createCsdnWebContents(opts = {}) {
         if (sel.includes('.editor__inner')) return mdEl;
         return null;
       },
-      querySelectorAll: () => [],
+      querySelectorAll: (sel) => {
+        if (sel.split(',').includes('input.article-bar__title')) return [titleEl];
+        if (sel === '.editor__inner[contenteditable="true"]') return [mdEl];
+        return [];
+      },
+      get activeElement() { return state.focusedTarget === 'md' ? mdEl : state.focusedTarget === 'title' ? titleEl : null; },
       createRange: () => ({ selectNodeContents() {} })
     };
     return { doc, titleEl, mdEl };
@@ -135,6 +140,7 @@ function createCsdnWebContents(opts = {}) {
         window: {
           getSelection: () => ({ removeAllRanges() {}, addRange() {} })
         },
+        URL,
         location: { href: state.url },
         Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 },
         HTMLDivElement: FakeDiv,

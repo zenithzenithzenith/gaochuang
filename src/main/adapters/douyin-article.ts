@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AdapterResult, ImageAsset, PlatformDraft } from '../../shared/types';
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import type { AdapterWebContentsLike } from './video-adapter-contract';
 
 export type DouyinArticleMode = 'text' | 'photo';
@@ -39,8 +40,8 @@ function entryOperation(mode: DouyinArticleMode, action: 'inspect' | 'open-home-
   const upload = url.pathname === '/creator-micro/content/upload' || url.pathname === '/creator-micro/content/upload/';
   const newEditor = url.searchParams.get('type') === 'new' && !Array.from(url.searchParams.keys())
     .some(key => /item|draft|note|article.*id/i.test(key));
-  const article = url.pathname === '/creator-micro/content/post/article' && newEditor;
-  const photo = url.pathname === '/creator-micro/content/post/image' && newEditor;
+  const article = /^\/creator-micro\/content\/post\/article\/?$/.test(url.pathname) && newEditor;
+  const photo = /^\/creator-micro\/content\/post\/image\/?$/.test(url.pathname) && newEditor;
   const official = url.origin === 'https://creator.douyin.com' && !url.username && !url.password && (home || upload || article || photo);
   const hidden = document.visibilityState !== 'visible';
   const empty = { entry: 'unknown', official, visible: !hidden, verification: false, accessLimited: false,
@@ -102,15 +103,25 @@ function entryOperation(mode: DouyinArticleMode, action: 'inspect' | 'open-home-
       if (node.nodeType === 3) return node.nodeValue ?? '';
       if (node.nodeType !== 1) return '';
       const element = node as Element;
-      if (element.tagName === 'BR') return element.classList.contains('ProseMirror-trailingBreak') ? '' : '\n';
-      if (!/^(SPAN|STRONG|B|EM|I|U|A|DEL|CODE|S|MARK|SUB|SUP)$/.test(element.tagName)) return null;
+      if (element.tagName === 'BR') return element.classList?.contains('ProseMirror-trailingBreak') ? '' : '\n';
+      if (!/^(SPAN|ACE-LEAF|STRONG|B|EM|I|U|A|DEL|CODE|S|MARK|SUB|SUP)$/.test(element.tagName)) return null;
       const bits = Array.from(node.childNodes).map(inline);
       return bits.includes(null) ? null : bits.join('');
+    };
+    const isFillerOnlyBlock = (node: Node): boolean => {
+      let cur: Node | null = node;
+      for (let depth = 0; depth < 8 && cur && cur.childNodes?.length === 1; depth++) {
+        const next: Node = cur.firstChild!;
+        if (next.nodeName === 'BR') return true;
+        if (next.nodeName !== 'SPAN' && next.nodeName !== 'ACE-LEAF') return false;
+        cur = next;
+      }
+      return false;
     };
     const blocks = nodes.filter(n => !(n.nodeType === 3 && !n.nodeValue?.trim()));
     if (blocks.every(n => n.nodeType === 1 && /^(P|DIV)$/.test((n as Element).tagName))) {
       const lines = blocks.map(n => {
-        if (n.childNodes.length === 1 && n.firstChild?.nodeName === 'BR') return '';
+        if ((n.childNodes.length === 1 && n.firstChild?.nodeName === 'BR') || isFillerOnlyBlock(n)) return '';
         const bits = Array.from(n.childNodes).map(inline);
         return bits.includes(null) ? null : bits.join('');
       });
@@ -222,10 +233,24 @@ function entryOperation(mode: DouyinArticleMode, action: 'inspect' | 'open-home-
     for (let depth = 0; depth < 8 && slot.childNodes.length === 1; depth++) {
       const next = slot.firstChild!;
       if (next.nodeName === 'BR') return next;
-      if (next.nodeName !== 'SPAN') break;
+      if (next.nodeName !== 'SPAN' && next.nodeName !== 'ACE-LEAF') break;
       slot = next;
     }
     return null;
+  };
+  const aceCaretBrOnlyRow = (row: Element): boolean => {
+    const text = row.textContent || '';
+    if (text.replace(/\u200b/g, '')) return false;
+    let brCount = 0;
+    const walk = (node: Node): boolean => {
+      if (node.nodeType === 3) return !(node.nodeValue || '').replace(/\u200b/g, '');
+      if (node.nodeType !== 1) return true;
+      const name = (node as Element).tagName || node.nodeName;
+      if (name === 'BR') { brCount += 1; return brCount <= 1; }
+      if (name !== 'SPAN' && name !== 'ACE-LEAF' && node !== row) return false;
+      return Array.from(node.childNodes || []).every(walk);
+    };
+    return walk(row) && brCount === 1;
   };
   const aceRows = (e: HTMLElement): string | null => {
     if (!photo || !e.childNodes.length) return null;
@@ -239,6 +264,10 @@ function entryOperation(mode: DouyinArticleMode, action: 'inspect' | 'open-home-
       // the empty row's caret filler. Cross-check literal and rendered text
       // rather than flattening innerText or accepting editor decorations.
       if (!literal && aceFiller(row)) { logicalRows.push(''); continue; }
+      if (!literal.replace(/\u200b/g, '') && aceCaretBrOnlyRow(row)) {
+        const rendered = typeof row.innerText === 'string' ? row.innerText : '';
+        if (!rendered.replace(/[\u200b\n]/g, '')) { logicalRows.push(literal); continue; }
+      }
       if (typeof row.innerText !== 'string' || /[\r\n]/.test(literal) || row.innerText !== literal) return null;
       logicalRows.push(literal);
     }
@@ -251,10 +280,59 @@ function entryOperation(mode: DouyinArticleMode, action: 'inspect' | 'open-home-
         norm(value).replace(/\u200b(?=\n|$)/g, '') === desired));
     return exact(scopedAce) || exact(observed);
   };
-  if (action === 'photo-probe') return { ...result, clicked: false, ...photoDiagnostics };
+  const buildPhotoScopeDiagnostics = () => {
+    const attemptAttr = document.documentElement?.getAttribute?.('data-gc-douyin-photo-attempt') ?? null;
+    const ackAttr = document.documentElement?.getAttribute?.('data-gc-douyin-photo-ack') ?? null;
+    const titleEl = titleFields[0] as HTMLInputElement | undefined;
+    const bodyEl = bodyFields[0];
+    const bodyChildren = bodyEl ? Array.from(bodyEl.childNodes ?? []) : [];
+    const aceLineChildren = bodyChildren.filter(n => n.nodeType === 1 && (n as HTMLElement).classList?.contains('ace-line'));
+    let aceInnerTextMismatchCount = 0;
+    for (const node of aceLineChildren) {
+      const row = node as HTMLElement;
+      const literal = row.textContent || '';
+      if (!literal && aceFiller(row)) continue;
+      if (!literal.replace(/\u200b/g, '') && aceCaretBrOnlyRow(row) &&
+          typeof row.innerText === 'string' && !row.innerText.replace(/[\u200b\n]/g, '')) continue;
+      if (typeof row.innerText !== 'string' || /[\r\n]/.test(literal) || row.innerText !== literal) {
+        aceInnerTextMismatchCount++;
+      }
+    }
+    return {
+      official,
+      visible: !hidden,
+      verification,
+      accessLimited,
+      isPhotoPathname: /^\/creator-micro\/content\/post\/image\/?$/.test(url.pathname),
+      hasTypeNew: url.searchParams.get('type') === 'new',
+      hasExistingIdParam: Array.from(url.searchParams.keys()).some(key => /item|draft|note|article.*id/i.test(key)),
+      hasAttemptAttr: Boolean(attemptAttr),
+      hasAckAttr: Boolean(ackAttr),
+      attemptMatchesMarker: Boolean(expectedPhoto && attemptAttr === expectedPhoto.marker),
+      ackMatchesMarker: Boolean(expectedPhoto && ackAttr === expectedPhoto.marker),
+      photoOwned,
+      inOwnPhotoEditor,
+      writableCount: writable.length,
+      titleFieldsCount: titleFields.length,
+      bodyFieldsCount: bodyFields.length,
+      nonblankAuxiliaryCount: writable.filter(e => e !== titleFields[0] && e !== bodyFields[0] && !!raw(e).trim()).length,
+      titleVisible: Boolean(titleEl && visible(titleEl)),
+      titleWritable: Boolean(titleEl && !titleEl.disabled && !titleEl.readOnly && titleEl.getAttribute?.('aria-disabled') !== 'true'),
+      titleMaxLength: typeof titleEl?.maxLength === 'number' ? titleEl.maxLength : -1,
+      bodyVisible: Boolean(bodyEl && visible(bodyEl)),
+      bodyChildCount: bodyChildren.length,
+      aceLineCount: aceLineChildren.length,
+      nonAceChildCount: bodyChildren.length - aceLineChildren.length,
+      aceInnerTextMismatchCount,
+      aceRowsNull: bodyEl ? aceRows(bodyEl) === null : true,
+      logicalBodyNull: bodyEl ? logicalBody(bodyEl) === null : true
+    };
+  };
+  if (action === 'photo-probe') return { ...result, clicked: false, ...photoDiagnostics, photoScopeDiagnostics: buildPhotoScopeDiagnostics() };
   if (action === 'photo-prepare-write' || action === 'photo-paste-caption' || action === 'photo-write-step' || action === 'photo-finish-title') {
+    const scope = buildPhotoScopeDiagnostics();
     const reject = (photoStepReason: string, photoStepDiagnostic?: Record<string, string | number | boolean | null>) =>
-      ({ ...result, clicked: false, photoStepOk: false, photoStepReason, photoStepDiagnostic });
+      ({ ...result, clicked: false, photoStepOk: false, photoStepReason, photoStepDiagnostic: photoStepDiagnostic ?? scope, photoScopeDiagnostics: scope });
     if (!inOwnPhotoEditor || !draft) return reject('editor_unowned_or_not_ready');
     if (raw(titleFields[0]).trim() || writable.some(e => e !== titleFields[0] && e !== bodyFields[0] && !!raw(e).trim()))
       return reject('other_field_nonblank');
@@ -271,15 +349,26 @@ function entryOperation(mode: DouyinArticleMode, action: 'inspect' | 'open-home-
       body.focus();
       if (!hasFocus()) return reject('edit_focus_lost');
       if (!emptyCaption()) return reject('caption_not_empty');
+      const selection = document.getSelection();
+      if (!selection) return reject('selection_unavailable');
       if (photoPlaceholder(body)) {
-        const selection = document.getSelection();
-        if (!selection) return reject('selection_unavailable');
         const range = document.createRange();
         range.selectNodeContents(body);
         selection.removeAllRanges();
         selection.addRange(range);
+      } else if (!selection.focusNode || (selection.focusNode !== body && !body.contains(selection.focusNode)) ||
+          !selection.anchorNode || (selection.anchorNode !== body && !body.contains(selection.anchorNode))) {
+        const range = document.createRange();
+        range.selectNodeContents(body);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
       }
-      return { ...result, clicked: false, photoStepOk: true };
+      if (!selection.focusNode || (selection.focusNode !== body && !body.contains(selection.focusNode)) ||
+          !selection.anchorNode || (selection.anchorNode !== body && !body.contains(selection.anchorNode))) {
+        return reject('selection_outside_caption');
+      }
+      return { ...result, clicked: false, photoStepOk: true, photoScopeDiagnostics: buildPhotoScopeDiagnostics() };
     }
     if (!hasFocus()) return reject('edit_focus_lost');
     if (action === 'photo-paste-caption') {
@@ -295,15 +384,26 @@ function entryOperation(mode: DouyinArticleMode, action: 'inspect' | 'open-home-
       const data = new DataTransfer();
       data.setData('text/plain', draft.body);
       const handled = !body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-      return { ...result, clicked: false, photoStepOk: true, photoPasteHandled: handled };
+      return { ...result, clicked: false, photoStepOk: true, photoPasteHandled: handled, photoScopeDiagnostics: buildPhotoScopeDiagnostics() };
     }
     if (action === 'photo-finish-title') {
       if (!matchesBody(logicalBody(body), norm(draft.body), body)) return reject('final_caption_mismatch');
+      const attrMax = Number(title.getAttribute?.('maxlength'));
+      const propMax = typeof title.maxLength === 'number' && title.maxLength > 0 ? title.maxLength : 0;
+      const maxLen = Number.isFinite(attrMax) && attrMax > 0 ? attrMax : propMax;
+      const titleChars = draft.title.length;
+      if (maxLen > 0 && titleChars > maxLen) {
+        return reject('title_over_limit', { expectedLength: titleChars, maxLength: maxLen });
+      }
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       if (!set) return reject('title_setter_unavailable');
+      if (typeof title.focus === 'function') title.focus();
       set.call(title, draft.title);
-      title.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true }));
-      return { ...result, clicked: false, photoStepOk: true };
+      title.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: draft.title }));
+      if (typeof Event === 'function') {
+        title.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return { ...result, clicked: false, photoStepOk: true, photoScopeDiagnostics: buildPhotoScopeDiagnostics() };
     }
     const step = draft.step;
     if (!step) return reject('invalid_edit_step');
@@ -347,7 +447,7 @@ function entryOperation(mode: DouyinArticleMode, action: 'inspect' | 'open-home-
             anchored.setStart(last, length);
           } else {
             anchored.selectNodeContents(tailRow);
-            anchored.collapse(!tailRow.textContent);
+            anchored.collapse(!tailRow.textContent?.replace(/\u200b/g, ''));
           }
         }
         anchored.collapse(true);
@@ -369,14 +469,20 @@ function entryOperation(mode: DouyinArticleMode, action: 'inspect' | 'open-home-
     const usableReadback = exactEditor && action === 'read-photo' ? aceRows(bodyFields[0]) ?? observed : observed;
     const logical = usableReadback === null ? null : norm(usableReadback);
     const sameBody = desiredBody !== null && matchesBody(observed, desiredBody, bodyFields[0]);
+    const photoScopeDiagnostics = action === 'read-photo' ? buildPhotoScopeDiagnostics() : undefined;
     const rendered = action === 'read-photo' && exactEditor ? norm(raw(bodyFields[0])) : null;
+    const titleActualLen = action === 'read-photo' && titleFields[0] ? norm(raw(titleFields[0])).length : 0;
+    const titleExpectedLen = action === 'read-photo' && draft ? norm(draft.title).length : 0;
     const photoCaptionEvidence = rendered !== null && desiredBody !== null ? {
       logicalLength: logical?.length ?? null, renderedLength: rendered.length, expectedLength: desiredBody.length,
       logicalLineBreaks: logical === null ? null : (logical.match(/\n/g) || []).length,
       renderedLineBreaks: (rendered.match(/\n/g) || []).length, expectedLineBreaks: (desiredBody.match(/\n/g) || []).length,
-      caretMarks: (rendered.match(/\u200b/g) || []).length, compactSame: rendered.replace(/[\n\u200b]/g, '') === desiredBody.replace(/\n/g, '')
+      caretMarks: (rendered.match(/\u200b/g) || []).length, compactSame: rendered.replace(/[\n\u200b]/g, '') === desiredBody.replace(/\n/g, ''),
+      titleActualLength: titleActualLen, titleExpectedLength: titleExpectedLen,
+      aceRowsNull: photoScopeDiagnostics?.aceRowsNull ?? true,
+      logicalBodyNull: photoScopeDiagnostics?.logicalBodyNull ?? true
     } : undefined;
-    return { ...result, clicked: false, readback: sameTitle && sameBody, sameTitle, sameBody, ...photoDiagnostics, photoCaptionEvidence };
+    return { ...result, clicked: false, readback: sameTitle && sameBody, sameTitle, sameBody, photoEditorInScope: exactEditor, ...photoDiagnostics, photoCaptionEvidence, photoScopeDiagnostics };
   }
   if (action === 'inspect' || hidden || verification || accessLimited || nonblank) return { ...result, clicked: false };
   if (action === 'write-text') {
@@ -463,12 +569,12 @@ const articlePause = (ms: number) => new Promise<void>(resolve => setTimeout(res
 
 function photoOperation(marker: string, expected: { name: string; size: number }[]) {
   const u = new URL(location.href);
-  if (u.origin !== 'https://creator.douyin.com' || u.pathname !== '/creator-micro/content/upload' ||
+  if (u.origin !== 'https://creator.douyin.com' || !/^\/creator-micro\/content\/upload\/?$/.test(u.pathname) ||
       document.visibilityState !== 'visible' ||
       Array.from(u.searchParams.keys()).some(k => /draft|note|item|article.*id/i.test(k))) return false;
   const candidates = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="file"]')).filter(e =>
     e.isConnected && !e.matches(':disabled,[aria-disabled="true"]') && !e.closest('[hidden],[inert],[aria-hidden="true"],[role="dialog"]') &&
-    /image/i.test(e.accept) && !/video|\.mp4/i.test(e.accept));
+    /image|\.(?:jpe?g|png|webp)/i.test(e.accept) && !/video|\.mp4/i.test(e.accept));
   if (candidates.length !== 1 || candidates[0].files?.length || (!candidates[0].multiple && expected.length > 1) ||
       document.documentElement.hasAttribute('data-gc-douyin-photo-attempt')) return false;
   const input = candidates[0];
@@ -522,6 +628,14 @@ async function attachDouyinArticlePhotos(wc: AdapterWebContentsLike, files: { pa
   } catch {
     // An ambiguous file selection is never sent again.
   } finally {
+    if (!requested && !wc.isDestroyed()) {
+      await wc.executeJavaScript(
+        '(() => { const m = ' + JSON.stringify(marker) + '; ' +
+        'if (document.documentElement.getAttribute("data-gc-douyin-photo-attempt") === m) document.documentElement.removeAttribute("data-gc-douyin-photo-attempt"); ' +
+        'const inp = document.querySelector(\'input[data-gc-douyin-photo-input="\' + m + \'"]\'); ' +
+        'if (inp) inp.removeAttribute("data-gc-douyin-photo-input"); })()'
+      ).catch(() => undefined);
+    }
     if (attach && !wc.isDestroyed() && dbg.isAttached()) dbg.detach();
   }
   return { handoff: false, requested };
@@ -535,9 +649,10 @@ export async function fillDouyinArticleDraft(
     ({ ok, platform: 'douyin', status, message, details });
   const imageIds = [...new Set(draft.imageIds ?? [])];
   const mode: DouyinArticleMode = imageIds.length ? 'photo' : 'text';
-  const title = draft.title.trim(), body = draft.body.replace(/\r\n?/g, '\n');
-  if (!title || !body.trim() || (mode === 'text' && Array.from(title).length > 30)) {
-    return result('invalid_draft', '抖音请先补齐标题和正文；纯文字文章标题最多 30 字。');
+  const deliveryDraft = preparePlainTextDraftForPlatform('douyin', draft);
+  const title = deliveryDraft.title.trim(), body = deliveryDraft.body.replace(/\r\n?/g, '\n');
+  if (!title || /[\r\n]/.test(title) || !body.trim() || (mode === 'text' && Array.from(title).length > 30)) {
+    return result('invalid_draft', '抖音请先补齐单行标题和正文；纯文字文章标题最多 30 字。');
   }
   const media = [];
   for (const id of imageIds) {
@@ -596,7 +711,7 @@ export async function fillDouyinArticleDraft(
     type PhotoStep = { prefix: string; kind: 'text' | 'paragraph'; text?: string };
     const invoke = (action: 'photo-probe' | 'photo-prepare-write' | 'photo-paste-caption' | 'photo-write-step' | 'photo-finish-title' | 'read-photo', step?: PhotoStep) => wc.executeJavaScript<
       DouyinArticleEntrySnapshot & { photoOwned?: boolean; photoPlaced?: boolean; photoMediaVisible?: boolean; photoPreviewCount?: number; photoPasteHandled?: boolean;
-        removeControls?: number; photoStepOk?: boolean; photoStepReason?: string; photoStepDiagnostic?: unknown; sameTitle?: boolean; sameBody?: boolean; readback?: boolean; photoReadiness?: unknown; photoCaptionEvidence?: unknown }
+        removeControls?: number; photoStepOk?: boolean; photoStepReason?: string; photoStepDiagnostic?: unknown; photoScopeDiagnostics?: unknown; sameTitle?: boolean; sameBody?: boolean; readback?: boolean; photoEditorInScope?: boolean; photoReadiness?: unknown; photoCaptionEvidence?: unknown }
     >('(' + entryOperation.toString() + ')("photo",' + JSON.stringify(action) + ',' +
       JSON.stringify({ title, body, step }) + ',' + JSON.stringify({ marker: photo.marker, count: media.length }) + ')',
       action !== 'photo-probe' && action !== 'read-photo').catch(() => undefined);
@@ -626,45 +741,90 @@ export async function fillDouyinArticleDraft(
       if (n > 0) { steps.push({ prefix, kind: 'paragraph' }); prefix += '\n'; }
       if (row) { steps.push({ prefix, kind: 'text', text: row }); prefix += row; }
     }
+    const MAX_PHOTO_WRITE_STEPS = 100;
     let writtenSteps = 0;
     let receipt;
-    const prep = steps.length <= 100 ? await invoke('photo-prepare-write') : undefined;
+    const prep = await invoke('photo-prepare-write');
     const prepared = prep?.photoStepOk === true;
-    let stopReason: string | null = prepared ? null : steps.length > 100 ? 'caption_step_limit' : prep?.photoStepReason ?? 'prepare_unobserved';
-    let stopDiagnostic: unknown = prep?.photoStepDiagnostic ?? null;
+    let stopReason: string | null = prepared ? null : prep?.photoStepReason ?? 'prepare_unobserved';
+    let stopDiagnostic: unknown = prep?.photoStepDiagnostic ?? prep?.photoScopeDiagnostics ?? null;
+    let pasteAttempted = false;
+    let pasteHandled: boolean | null = null;
     let pasteVerified = false;
     let pasteStopsFallback = false;
     if (prepared && rows.length > 1) {
+      pasteAttempted = true;
       const paste = await invoke('photo-paste-caption');
+      pasteHandled = typeof paste?.photoPasteHandled === 'boolean' ? paste.photoPasteHandled : null;
       if (paste?.photoStepOk === true) {
         await articlePause(Math.max(160, Math.min(intervalMs, 400)));
-        const afterPaste = await invoke('read-photo');
+        let afterPaste = await invoke('read-photo');
+        if (!afterPaste && !wc.isDestroyed()) {
+          await articlePause(Math.min(350, Math.max(50, intervalMs)));
+          afterPaste = await invoke('read-photo');
+        }
+        if (paste.photoPasteHandled === true || afterPaste?.nonblank === true) {
+          const deadline = Date.now() + Math.min(4000, timeoutMs);
+          const poll = Math.min(350, Math.max(50, intervalMs));
+          while (afterPaste?.photoEditorInScope && !afterPaste.sameBody &&
+                 !wc.isDestroyed() && Date.now() + poll <= deadline) {
+            await articlePause(poll);
+            afterPaste = await invoke('read-photo');
+          }
+        }
         pasteVerified = afterPaste?.sameBody === true;
         if (pasteVerified) writtenSteps = steps.length;
-        // Once its handler may have edited, never layer another write over it.
-        pasteStopsFallback = !pasteVerified && (paste.photoPasteHandled === true || afterPaste?.nonblank !== false);
-        if (pasteStopsFallback) stopReason = 'page_paste_not_verified';
+        // A handler that accepted/cancelled paste may update asynchronously. Never write a second path after that.
+        pasteStopsFallback = !pasteVerified && (paste.photoPasteHandled !== false ||
+          afterPaste?.photoEditorInScope !== true || afterPaste?.nonblank !== false);
+        if (pasteStopsFallback) {
+          stopReason = 'page_paste_not_verified';
+          stopDiagnostic = afterPaste?.photoScopeDiagnostics ?? afterPaste?.photoCaptionEvidence ?? null;
+        }
       } else if (paste?.photoStepReason !== 'page_paste_unavailable') {
         pasteStopsFallback = true;
         stopReason = paste?.photoStepReason ?? 'page_paste_unobserved';
+        stopDiagnostic = paste?.photoStepDiagnostic ?? paste?.photoScopeDiagnostics ?? null;
       }
     }
-    if (prepared && !pasteVerified && !pasteStopsFallback) for (const step of steps) {
-      const next = await invoke('photo-write-step', step);
-      if (next?.photoStepOk !== true) {
-        stopReason = next?.photoStepReason ?? 'edit_step_unobserved';
-        stopDiagnostic = next?.photoStepDiagnostic ?? null;
-        break;
+    if (prepared && !pasteVerified && !pasteStopsFallback) {
+      if (steps.length > MAX_PHOTO_WRITE_STEPS) {
+        stopReason = 'caption_step_limit';
+        stopDiagnostic = { stepCount: steps.length, maxSteps: MAX_PHOTO_WRITE_STEPS, rowCount: rows.length };
+      } else {
+        for (const step of steps) {
+          const next = await invoke('photo-write-step', step);
+          if (next?.photoStepOk !== true) {
+            stopReason = next?.photoStepReason ?? 'edit_step_unobserved';
+            stopDiagnostic = next?.photoStepDiagnostic ?? next?.photoScopeDiagnostics ?? null;
+            break;
+          }
+          writtenSteps++;
+          await articlePause(Math.max(50, Math.min(intervalMs, 160)));
+        }
       }
-      writtenSteps++;
-      await articlePause(Math.max(50, Math.min(intervalMs, 160)));
     }
     const finish = prepared && writtenSteps === steps.length ? await invoke('photo-finish-title') : undefined;
     const titleWritten = finish?.photoStepOk === true;
-    if (prepared && writtenSteps === steps.length && !titleWritten) stopReason = finish?.photoStepReason ?? 'title_step_unobserved';
+    if (prepared && writtenSteps === steps.length && !titleWritten) {
+      stopReason = finish?.photoStepReason ?? 'title_step_unobserved';
+      stopDiagnostic = finish?.photoStepDiagnostic ?? finish?.photoScopeDiagnostics ?? null;
+    }
     if (titleWritten) await articlePause(intervalMs);
     let photoReadChecks = 1;
     receipt = await invoke('read-photo');
+    // The site can re-render title/body after paste. For this exact owned editor,
+    // recheck read-only before declaring failure. Never reselect or paste again.
+    if (titleWritten && (!receipt || receipt.photoEditorInScope) && !receipt?.readback) {
+      const settleUntil = Date.now() + Math.min(4000, timeoutMs);
+      const settlePoll = Math.min(350, Math.max(50, intervalMs));
+      while (!wc.isDestroyed() && Date.now() + settlePoll <= settleUntil) {
+        await articlePause(settlePoll);
+        photoReadChecks++;
+        receipt = await invoke('read-photo');
+        if ((receipt && !receipt.photoEditorInScope) || receipt?.readback) break;
+      }
+    }
     // The selected-file row is often available before the actual image previews.
     // Give only this already-verified, owned composer a brief read-only wait.
     if (receipt?.readback && !receipt.photoMediaVisible) {
@@ -685,13 +845,22 @@ export async function fillDouyinArticleDraft(
     const details = { ...baseline, photoReadChecks, photoVerified: receipt?.photoMediaVisible === true, photoPlaced: receipt?.photoPlaced === true,
       photoPreviewCount: receipt?.photoPreviewCount ?? null, photoRemoveControls: receipt?.removeControls ?? null,
       descriptionVerified: receipt?.sameBody === true, titleVerified: receipt?.sameTitle === true,
-      photoCaptionEvidence: receipt?.photoCaptionEvidence ?? null, captionProgress: { prepared, writtenSteps, expectedSteps: steps.length, titleWritten, stopReason, stopDiagnostic, pasteVerified }, publishTriggered: false };
+      photoCaptionEvidence: receipt?.photoCaptionEvidence ?? null,
+      photoScopeDiagnostics: receipt?.photoScopeDiagnostics ?? stopDiagnostic ?? null,
+      captionProgress: { prepared, writtenSteps, expectedSteps: steps.length, rowCount: rows.length,
+        pasteAttempted, pasteHandled, pasteStopsFallback, titleWritten, stopReason, stopDiagnostic, pasteVerified,
+        photoEditorInScope: receipt?.photoEditorInScope === true, photoOwnedAtEnd: receipt?.photoOwned === true },
+      publishTriggered: false };
     if (receipt?.readback && receipt.photoMediaVisible) return result('filled_awaiting_confirm',
       '抖音图文的标题、完整配文与所选图片预览均已读回。未存稿或发布。', details, true);
     if (receipt?.readback) return result('photo_preview_unverified',
       '抖音图文标题和完整配文已读回，浏览器确认选图，但未核实网页图片预览。未存稿或发布。', details);
     return result(titleWritten ? 'field_fill_failed' : 'write_unconfirmed',
-      '浏览器已交接本次抖音图文图片，配文未通过完整读回，已停止后续写入。请在右侧核对；未存稿或发布。', details);
+      receipt?.sameBody === true
+        ? '抖音图文的完整配文已读回，但标题未核对通过。已停止写入；请核对右侧，未存稿或发布。'
+        : receipt?.sameTitle === true
+          ? '抖音图文标题已读回，但配文未完整读回。已停止写入；请核对右侧，未存稿或发布。'
+          : '浏览器已交接本次抖音图文图片，但没能核对标题和完整配文。已停止写入；请核对右侧，未存稿或发布。', details);
   }
   if (mode !== 'text' || stage?.entry !== 'article_editor' || protectedPage(stage)) {
     return result('editor_not_ready', '未确认当前是空白抖音文章编辑器；未继续写入。');

@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { WebContents, WebFrameMain } from 'electron';
 import { BILIBILI_ARTICLE_URL, composeKuaishouCaption, type AdapterResult, type ImageAsset, type PlatformDraft } from '../../shared/types';
+import { kuaishouPhotoCaptionLength, KUAISHOU_PHOTO_CAPTION_MAX } from '../../shared/kuaishou-photo';
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import { pause } from './video-web-common';
 
 type Platform = 'kuaishou' | 'bilibili';
@@ -411,39 +413,61 @@ async function attachKuaishouPhotoPicker(wc: WebContents, token: string, files: 
   }
 }
 
+function findBiliFrame(wc: WebContents, expected: '/york/read-draft' | '/york/read-editor') {
+  return wc.mainFrame?.framesInSubtree.find(frame => {
+    try {
+      const url = new URL(frame.url);
+      return !frame.detached && url.origin === 'https://member.bilibili.com' && url.pathname === expected;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Video status can be unknown on a separate photo or article editor. */
+export async function hasEmptyArticleEntry(wc: WebContents, platform: Platform): Promise<boolean> {
+  if (wc.isDestroyed() || !officialHost(platform, wc.getURL())) return false;
+  const target = platform === 'bilibili' ? findBiliFrame(wc, '/york/read-editor') ?? wc : wc;
+  const page = await photoPage(target, platform, 'inspect');
+  if (page.login || page.verification || page.existing || page.hasVideo || page.imageCount) return false;
+  if (platform === 'bilibili') return !!(page.mode && (page.editorReady || findBiliFrame(wc, '/york/read-draft')));
+  return !!(page.mode && (page.editorReady || page.hasImageInput) && !page.photoUploading &&
+    !page.photoInputAmbiguous && !page.photoHandoff && !page.photoPreviewCount && !page.selectedInFileControl);
+}
+
 export async function fillSocialArticleDraft(
-  wc: WebContents, platform: Platform, draft: PlatformDraft, images: ImageAsset[]
+  wc: WebContents, platform: Platform, draft: PlatformDraft, images: ImageAsset[],
+  compress?: (stillReady: () => Promise<boolean>) => Promise<PlatformDraft | AdapterResult>
 ): Promise<AdapterResult> {
+  let deliveryDraft = preparePlainTextDraftForPlatform(platform, draft);
   const fail = (status: string, message: string): AdapterResult => ({ ok:false, platform, status, message });
   const ready = () => !wc.isDestroyed() && officialHost(platform,wc.getURL());
   if (!ready()) return fail('editor_not_ready', `官方${ROUTE[platform]}页面未就绪；请先在卡片内登录，稿件仍在本地。`);
-  if (!draft.body.trim()) return fail('invalid_draft', '正文为空，未写入。');
+  if (!deliveryDraft.body.trim()) return fail('invalid_draft', '正文为空，未写入。');
+  const overLimit = platform === 'kuaishou' &&
+    kuaishouPhotoCaptionLength(deliveryDraft.title, deliveryDraft.body) > KUAISHOU_PHOTO_CAPTION_MAX;
+  if (overLimit && !compress) {
+    return fail('over_limit', '快手图文（含标题）超过 500 字，当前未能自动压缩或已停止写入。原稿已保留，未选图、未写入。');
+  }
   const biliFrame = (expected: '/york/read-draft' | '/york/read-editor') => {
     if (platform !== 'bilibili' || wc.isDestroyed()) return undefined;
-    return wc.mainFrame?.framesInSubtree.find(frame => {
-      try {
-        const url = new URL(frame.url);
-        return url.origin === 'https://member.bilibili.com' && url.pathname === expected;
-      } catch {
-        return false;
-      }
-    });
+    return findBiliFrame(wc, expected);
   };
   const editorTarget = () => biliFrame('/york/read-editor') ?? wc;
-  const inspect = () => photoPage(editorTarget(), platform, 'inspect', draft);
+  const inspect = () => photoPage(editorTarget(), platform, 'inspect', deliveryDraft);
   const verificationRequired = () => fail('verification_required','快手要求扫码身份验证。请在右侧卡片完成验证，再点写入。本地稿件已保留。');
   let page = await inspect();
   if (page.verification) return verificationRequired();
   if (page.login) return fail('login_required','页面要求登录或安全验证，请在工作卡片内手动完成。');
   if (!page.mode) {
     if (page.existing || page.hasVideo || page.imageCount) return fail('existing_content','当前页已有草稿或媒体，未切换编辑类型。');
-    let nav = await photoPage(wc,platform,'open',draft).catch(() => ({ switched: false, mode: false, login: false, verification: false }));
+    let nav = await photoPage(wc,platform,'open',deliveryDraft).catch(() => ({ switched: false, mode: false, login: false, verification: false }));
     if (platform === 'kuaishou' && !nav.switched && !nav.mode && !nav.login && !nav.verification) {
       const navExpires = Date.now() + 5500;
       do {
         await pause(220);
         if (!ready()) break;
-        nav = await photoPage(wc,platform,'open',draft).catch(() => ({ switched: false, mode: false, login: false, verification: false }));
+        nav = await photoPage(wc,platform,'open',deliveryDraft).catch(() => ({ switched: false, mode: false, login: false, verification: false }));
         if (nav.switched || nav.mode || nav.login || nav.verification) break;
       } while (Date.now() < navExpires);
     }
@@ -531,6 +555,29 @@ export async function fillSocialArticleDraft(
     }
   }
 
+  // Charge for compression only after the real editor (or a usable empty
+  // photo picker) and its media have passed the same checks as delivery.
+  const compressBeforeWrite = async (): Promise<AdapterResult | null> => {
+    if (!overLimit || !compress) return null;
+    const stillReady = async () => {
+      if (!ready()) return false;
+      const current = await inspect().catch(() => null);
+      if (!current?.mode || current.login || current.verification || current.existing || current.hasVideo ||
+          current.imageCount || photoIssue(current) || current.editorReady !== page.editorReady) return false;
+      if (current.editorReady) return !draft.imageIds.length || !!current.photoPreviewCount;
+      return !!current.hasImageInput && !current.photoInputAmbiguous && !current.photoPreviewCount &&
+        !current.selectedInFileControl && !current.photoHandoff &&
+        current.photoAccept === page.photoAccept && current.multiple === page.multiple;
+    };
+    if (!await stillReady()) return fail('editor_not_ready', '快手图文页或素材尚未就绪，未调用智能压缩。');
+    const result = await compress(stillReady);
+    if ('ok' in result) return result;
+    if (!result.body.trim() || kuaishouPhotoCaptionLength(result.title, result.body) > KUAISHOU_PHOTO_CAPTION_MAX) {
+      return fail('over_limit', '压缩稿为空或仍超过 500 字，未上传或写入。');
+    }
+    deliveryDraft = { ...deliveryDraft, title: result.title, body: result.body };
+    return null;
+  };
   if (platform === 'kuaishou' && !page.editorReady) {
     if (page.photoPreviewCount) return fail('image_preview_only', '已检测到快手图文图片预览，但正文框尚不可用。请在右侧完成确认，不会重复上传。');
     if (page.selectedInFileControl) return fail('image_acceptance_unverified', '快手图片选择框已收到文件，网页尚无可核验预览。请查看右侧提示，未重复上传。');
@@ -544,8 +591,10 @@ export async function fillSocialArticleDraft(
       catch { return null; }
     })();
     if (!prepared) return fail('image_format_unsupported', '图片无法读取，或实际文件格式不符合快手图文选择框要求。请重新导出为快手支持的 JPEG、PNG 或 WebP，再试。');
+    const failure = await compressBeforeWrite();
+    if (failure) return failure;
     const token = randomUUID();
-    const claim = await photoPage(wc,platform,'claim-photo',draft,
+    const claim = await photoPage(wc,platform,'claim-photo',deliveryDraft,
       { token, accept:page.photoAccept || '', multiple:page.multiple === true }).catch(() => ({ ok:false }));
     if (!claim.ok) return fail('image_acceptance_unverified', '快手图文页面已变化或已经尝试上传。请在右侧确认预览或手动选图，稿窗不会重复上传。');
     if (!await attachKuaishouPhotoPicker(wc, token, prepared.paths)) {
@@ -575,11 +624,15 @@ export async function fillSocialArticleDraft(
     }
     if (!page.editorReady) return fail('image_preview_only', '已检测到图片预览，但未检测到正文框。请在右侧确认后再点写入。');
   }
+  if (platform === 'kuaishou' && !uploadedInThisRun) {
+    const failure = await compressBeforeWrite();
+    if (failure) return failure;
+  }
   if (!ready() || !page.editorReady) return fail('editor_not_ready', '当前编辑页已变化，未写入正文。');
   if (platform === 'kuaishou' && draft.imageIds.length && !page.photoPreviewCount) {
     return fail('image_acceptance_unverified', '快手正文框已就绪，但未发现可核验的配图预览。请先在右侧添加或确认配图，本地稿件仍在。');
   }
-  const result = await photoPage(editorTarget(),platform,'apply',draft);
+  const result = await photoPage(editorTarget(),platform,'apply',deliveryDraft);
   if (result.limit) return fail('over_limit',`当前页面限制 ${result.limit} 字。原稿已保留，未截断或写入，请先精简后重试。`);
   if (!result.ok) return fail('existing_content','写入前页面或草稿已变化，未覆盖。');
   let stableReads = 0;

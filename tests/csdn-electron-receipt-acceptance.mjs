@@ -84,7 +84,7 @@ try {
  const title='CSDN synthetic receipt';
  const initial='第一段含 <标签>& 符号。\n\n第二段保留两处空行。\n\n\n  保留缩进与末行。';
  const webBody='第一段：右侧手改版。\n\n第二段含 <标签>&。\n\n```js\n  console.log("保留缩进");\n```\n\n![测试图](https://offline.invalid/article-a.png)\n\n末段不能丢。';
- const doc='<!doctype html><meta charset=utf-8><style>.editor__inner{min-height:60px;white-space:pre-wrap}</style><input class="article-bar__title"><div class="editor__inner" contenteditable=true></div><button class="btn-save">保存草稿</button><button id="publish">发布文章</button><span id="receipt"></span><script>document.querySelector(".article-bar__title").value='+JSON.stringify(title)+';document.querySelector(".editor__inner").textContent='+JSON.stringify(webBody)+';window.__saveCount=0; window.__publishCount=0;document.querySelector(".btn-save").onclick=()=>{window.__saveCount++;history.replaceState(null,"","?articleId=7001");document.querySelector("#receipt").textContent="文章已保存";};document.querySelector("#publish").onclick=()=>window.__publishCount++;if(new URL(location.href).searchParams.get("qa")==="blank"){document.querySelector(".article-bar__title").value="";document.querySelector(".editor__inner").textContent="";document.querySelector(".editor__inner").style.whiteSpace="normal";}</script>';
+ const doc='<!doctype html><meta charset=utf-8><style>.editor__inner{min-height:60px;white-space:pre-wrap}</style><input placeholder="标题搜索" value="非标题输入"><input class="article-bar__title" style="display:none" value="隐藏旧稿"><input class="article-bar__title" id="actualTitle"><div class="editor__inner" contenteditable=true></div><button class="btn-save">保存草稿</button><button id="publish">发布文章</button><span id="receipt"></span><script>document.querySelector("#actualTitle").value='+JSON.stringify(title)+';document.querySelector(".editor__inner").textContent='+JSON.stringify(webBody)+';window.__saveCount=0; window.__publishCount=0;document.querySelector(".btn-save").onclick=()=>{window.__saveCount++;history.replaceState(null,"","?articleId=7001");document.querySelector("#receipt").textContent="文章已保存";};document.querySelector("#publish").onclick=()=>window.__publishCount++;if(new URL(location.href).searchParams.get("from")==="blank"){document.querySelector("#actualTitle").value="";document.querySelector(".editor__inner").textContent=String.fromCharCode(8203,65279,160);document.querySelector(".editor__inner").style.whiteSpace="normal";}</script>';
  await m('(async()=>{const {session,webContents}=process.getBuiltinModule("module").createRequire(process.cwd()+"/package.json")("electron");globalThis.__csdn=()=>webContents.getAllWebContents().find(w=>w.getURL().includes("editor.csdn.net"));await session.fromPartition("persist:gaochuang-prod").protocol.handle("https",r=>new Response(new URL(r.url).hostname==="editor.csdn.net"?'+JSON.stringify(doc)+':"<!doctype html><p>Offline fixture</p>",{headers:{"Content-Type":"text/html; charset=utf-8"}}));return true;})()');
  await u("gaoChuangApi.setPlatformCardOpen('csdn',true)");
  await poll(()=>m('Boolean(__csdn())'),'CSDN view missing');
@@ -137,7 +137,7 @@ try {
  };
 
  // Hold the real CSDN adapter result until a reload at the same URL has finished.
- const blankUrl='https://editor.csdn.net/md/?qa=blank';
+ const blankUrl='https://editor.csdn.net/md/?from=blank';
  await m('__csdn().loadURL('+JSON.stringify(blankUrl)+')');
  await m(`(()=>{
   const req=process.getBuiltinModule('module').createRequire(process.cwd()+'/package.json');
@@ -158,11 +158,11 @@ try {
  await assertMultilineMarkup();
  const old=await read('performance.timeOrigin');
  await read('setTimeout(()=>location.reload(),0)');
- await poll(async()=>await read('performance.timeOrigin').catch(()=>null)!==old && await read('document.querySelector(".editor__inner")?.innerText').catch(()=>null)==='', 'same-URL reload did not replace the written CSDN page');
+ await poll(async()=>await read('performance.timeOrigin').catch(()=>null)!==old && (await read('document.querySelector(".editor__inner")?.innerText').catch(()=>null))?.replace(/[\u200B\uFEFF\u00a0]/g,'')==='', 'same-URL reload did not replace the written CSDN page');
  assert.equal(await read('location.href'),blankUrl);
  await m('globalThis.__releaseCsdn()');
  assert.equal((await late).status,'editor_changed');
- assert.equal(await read('document.querySelector(".editor__inner").innerText'),'');
+ assert.equal((await read('document.querySelector(".editor__inner").innerText')).replace(/[\u200B\uFEFF\u00a0]/g,''),'');
  assert.equal((await d(fillExpression)).ok,true);
  await assertMultilineMarkup();
 

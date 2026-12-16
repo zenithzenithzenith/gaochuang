@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import type { AdapterResult, PlatformDraft, VideoDraftMedia } from '../../shared/types';
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import type {
   AdapterWebContentsLike,
   WebVideoDomSnapshot,
@@ -527,7 +528,8 @@ export async function fillBilibiliDraft(
   media: VideoDraftMedia,
   options?: WebVideoFillOptions
 ): Promise<BilibiliResult> {
-  const validation = validateBilibiliDraft(draft, media);
+  const deliveryDraft = preparePlainTextDraftForPlatform('bilibili', draft);
+  const validation = validateBilibiliDraft(deliveryDraft, media);
   if (!validation.valid || !media.videoPath) {
     return {
       ok: false,
@@ -697,7 +699,7 @@ export async function fillBilibiliDraft(
     };
   }
 
-  const title = draft.title.trim();
+  const title = deliveryDraft.title.trim();
   if (snap.hasTitleInput) {
     const titleRes = await fillStandardInput(wc, BILIBILI_TITLE_SELECTORS, title, 'B 站标题');
     if (!titleRes.ok) {
@@ -714,13 +716,13 @@ export async function fillBilibiliDraft(
   }
 
   const hadTagInput = snap.hasTagInput;
-  const expectedBody = draft.body.trim();
+  const expectedBody = deliveryDraft.body.trim();
   const topics = (draft.topics ?? []).map(stripTag).filter(Boolean);
   if (snap.hasDescriptionEditor) {
     const descRes = await fillRichTextEditorWithTags(
       wc,
       BILIBILI_DESC_SELECTORS,
-      draft.body.trim(),
+      expectedBody,
       hadTagInput ? [] : topics,
       options
     );
@@ -734,7 +736,7 @@ export async function fillBilibiliDraft(
         manualSteps: bilibiliManualSteps('简介填入失败')
       };
     }
-    if (draft.body.trim()) filledFields.push('description');
+    if (expectedBody) filledFields.push('description');
     if (!hadTagInput && topics.length > 0) filledFields.push('tags');
   }
 
@@ -1023,13 +1025,14 @@ export async function verifyBilibiliReopenedDraft(
   }
 
   const mismatches: string[] = [];
-  const expectedTitle = normalizeInlineText(draft.title);
+  const deliveryDraft = preparePlainTextDraftForPlatform('bilibili', draft);
+  const expectedTitle = normalizeInlineText(deliveryDraft.title);
   const actualTitle = normalizeInlineText(snap.titleValue);
   if (expectedTitle && actualTitle !== expectedTitle) {
     mismatches.push(`标题不一致（页面：「${actualTitle || '空'}」）`);
   }
 
-  const expectedBody = normalizeInlineText(draft.body);
+  const expectedBody = normalizeInlineText(deliveryDraft.body);
   const words = normalizeInlineText(snap.descriptionText).split(' ');
   const allowedTags = new Set((draft.topics ?? []).map((tag) => `#${stripTag(tag).toLowerCase()}`));
   while (words.join(' ') !== expectedBody && allowedTags.has(words.at(-1)?.toLowerCase() ?? '')) {
