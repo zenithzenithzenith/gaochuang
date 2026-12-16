@@ -1,3 +1,6 @@
+import { type OnboardingAction, type OnboardingLive, type OnboardingPlatform, type OnboardingResponse, type OnboardingState, type OnboardingView } from '../shared/onboarding-contract';
+import { loadOnboarding, normalizeOnboardingSelection, saveOnboarding, withOnboardingSelection } from './onboarding-state';
+import { OnboardingLoginSurface, type OnboardingLoginSource } from './onboarding-login';
 import { runDouyinPhotoQa } from './qa-douyin-photo';
 import { captureEditorCards, compareCsdnViewport, summarizeEditorFill } from './editor-card-diagnostic';
 import { loginDiagnosticHome, makeLoginNavigationTrace, observeLoginNavigation, observeLoginSession } from './login-navigation-trace';
@@ -395,12 +398,23 @@ function resolveVideoDraftMedia(project: ProjectDocument, draft: PlatformDraft):
 
 const store = new LocalStore(options.workspaceStoreDir);
 const UI_PREFS_PATH = path.join(options.workspaceStoreDir, 'ui-prefs.json');
+const FIRST_RUN_PATH = path.join(options.workspaceStoreDir,'onboarding-v1.json');
+const onboardingDiagnosing = options.pages!=='dual' || options.loginDiagnostics ||
+  process.argv.some(arg=>arg.startsWith('--qa-')||arg.startsWith('--verify-'));
+const existingWorkspace = [store.projectFilePath, store.settingsFilePath, UI_PREFS_PATH,
+  path.join(options.userDataDir,'Partitions'), path.join(path.dirname(options.userDataDir),'LoginProbe')
+].some(name=>fs.existsSync(name));
+let firstRunState = onboardingDiagnosing ? null : loadOnboarding(FIRST_RUN_PATH,existingWorkspace);
+if(firstRunState&&!fs.existsSync(FIRST_RUN_PATH)){
+  try{saveOnboarding(FIRST_RUN_PATH,firstRunState);}catch{firstRunState=null;}
+}
 let currentProject: ProjectDocument | null = null;
 let wechatSession: WechatMpSessionController | null = null;
 
 function ensureProjectLoaded(): ProjectDocument {
   if (!currentProject) {
-    currentProject = store.loadProject();
+    const loaded=store.loadProject();
+    currentProject = isFirstRunPending() ? {...loaded,openPlatforms:[]} : loaded;
   }
   return currentProject;
 }
@@ -607,6 +621,7 @@ const photoQaEnabled = process.argv.includes('--qa-douyin-photo-fill');
 const photoQaLatch = { used: false };
 const editorFillDiagnostics = new Map<string, ReturnType<typeof summarizeEditorFill>>();
 let mainWindow: BaseWindow | null = null;
+let onboardingWindow: BrowserWindow | null = null;
 let uiView: WebContentsView | null = null;
 let canvasClipView: View | null = null;
 let dockBackdropView: View | null = null;
@@ -648,7 +663,11 @@ let creatorPreview = false;
 let creatorMotionSequence = 0;
 let creatorMotionPosition = creatorPanelOpen ? 0 : 1;
 let liveDockBackdrop: { x: number; y: number; width: number; height: number; radius: number } | null = null;
-let workflowLayout: { id: string; finish: (ready: boolean) => void } | null = null;
+let workflowLayout: { id: string; targets: PlatformId[]; acknowledged: boolean; finish: (ready: boolean) => void } | null = null;
+function completeWorkflowLayoutIfVisible() {
+  const pending=workflowLayout;
+  if(pending?.acknowledged && !workspaceGeometry.settling && pending.targets.every(id=>workspaceGeometry.cards.some(card=>card.platform===id&&!card.collapsed&&card.visible))) pending.finish(true);
+}
 let workflowWriting = false;
 type PageFillReceipt = { draftKey: string; pageKey: string; requestId: string; state: 'written' | 'partial' };
 let workflowWritten: { requestId: string; keys: Map<PlatformId, PageFillReceipt> } | null = null;
@@ -749,6 +768,9 @@ const platforms = new Map<PlatformId, PlatformRuntime>();
 const cardHost = path.join(app.isPackaged ? path.join(process.resourcesPath, 'webview-card')
   : path.resolve(__dirname, '../../tools/webview-card/bin/Release/net10.0-windows'), 'GaoChuang.CardHost.exe');
 const normalData = path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'GaoChuang');
+function nativeCardProfile(platform: 'douyin'|'wechat-channels') {
+  return path.join(path.dirname(options.userDataDir),'LoginProbe',platform,'profile');
+}
 function useNativeCard(platform: PlatformId): boolean {
   return (platform === 'douyin' || platform === 'wechat-channels') && process.platform === 'win32' &&
     !options.loginDiagnostics && !process.argv.includes('--electron-cards') && fs.existsSync(cardHost) &&
@@ -1128,7 +1150,8 @@ function buildCreatorPanelState(restoredFocusTarget: FocusRestoreTarget | null =
     dpiScale,
     lastFocusTarget: lastNonCreatorFocus,
     restoredFocusTarget,
-    openPlatforms: getOpenPlatformCards()
+    openPlatforms: getOpenPlatformCards(),
+    restrictToOpenPlatforms: firstRunState !== null
   };
 }
 
@@ -2350,7 +2373,7 @@ function createPlatformView(platform: WebViewPlatformId, waitForLayout = false):
     // The remote page runs exclusively in its dedicated WebView2 profile.
     view.setVisible(false);
     runtime.nativeVisible = false;
-    const profile = path.join(normalData, 'LoginProbe', platform, 'profile');
+    const profile = nativeCardProfile(platform);
     // A blank geometry placeholder has no editor frame. Track navigation on
     // the WebView2 document itself, including same-page route changes.
     let revision = 0;
@@ -3068,6 +3091,7 @@ function registerIpcHandlers(
     if (!isPlatformId(payload?.platform)) {
       return { ok: false, openPlatforms: ensureProjectLoaded().openPlatforms };
     }
+    if(isFirstRunPending()) return {ok:false,openPlatforms:[]};
     const platform = payload.platform;
     const open = Boolean(payload.open);
     if (!open && isWebViewPlatform(platform) && !await allowDiscardingCardPage(platform, '关闭')) {
@@ -3199,8 +3223,8 @@ function registerIpcHandlers(
   };
   ipcMain.on('cards:sync-bounds', (_event, cards: CardBoundsPayload[]) => applyCardBounds(cards));
 
-  ipcMain.on('workspace:sync-geometry', (_event, snapshot: WorkspaceGeometrySnapshot) => {
-    if (!snapshot || !Array.isArray(snapshot.cards)) return;
+  ipcMain.on('workspace:sync-geometry', (event, snapshot: WorkspaceGeometrySnapshot) => {
+    if (event.sender!==uiView?.webContents || !snapshot || !Array.isArray(snapshot.cards)) return;
     workspaceGeometry = snapshot;
     workspaceGeometryReceived = true;
     applyCardBounds(snapshot.cards.filter(card => isWebViewPlatform(card.platform)));
@@ -3212,6 +3236,7 @@ function registerIpcHandlers(
       else stopDomVisibilityPolling(runtime);
     }
     if (snapshot.settling) return;
+    completeWorkflowLayoutIfVisible();
     const openCards = getOpenPlatformCards();
     if (currentProject && !workflowLayout) {
       currentProject = {
@@ -3358,7 +3383,10 @@ function registerIpcHandlers(
   });
 
   ipcMain.on('workflow:layout-ready', (event, layoutId: string) => {
-    if (event.sender === uiView?.webContents && workflowLayout?.id === layoutId) workflowLayout.finish(true);
+    if (event.sender === uiView?.webContents && workflowLayout?.id === layoutId) {
+      workflowLayout.acknowledged=true;
+      completeWorkflowLayoutIfVisible();
+    }
   });
 
   ipcMain.handle('workflow:run', async (event, req: CreatorRunSubmitInput) => {
@@ -3372,6 +3400,9 @@ function registerIpcHandlers(
     if (!targetIds.length || (!req.instruction.trim() && !req.materialIds.length)) return reject('请选择平台并输入指令或选择素材。');
     if (options.pages !== 'dual' && targetIds.some(id => id !== options.pages)) return reject('当前为单平台启动模式，请在完整工作台执行多平台创作。');
     workflowPreparing = true;
+    const canvasContents=uiView.webContents;
+    const priorThrottle=canvasContents.getBackgroundThrottling();
+    canvasContents.setBackgroundThrottling(false);
     try {
       const pauseStage = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
       // Let the composer drain before opening the dock, then cue the canvas.
@@ -3410,7 +3441,7 @@ function registerIpcHandlers(
       const ready = await new Promise<boolean>((resolve) => {
         const budget = computeWorkflowChoreographyTimings(targetIds.length).totalDurationMs + 2600;
         const timer = setTimeout(() => resolve(false), budget);
-        workflowLayout = { id, finish: (value) => { clearTimeout(timer); resolve(value); } };
+        workflowLayout = { id, targets:targetIds, acknowledged:false, finish: (value) => { clearTimeout(timer); resolve(value); } };
         uiView?.webContents.send('workflow:arrange', {
           layoutId: id, platformIds: targetIds, dockWidth: getDockWebViewGeometry('expanded').width
         });
@@ -3424,6 +3455,7 @@ function registerIpcHandlers(
       return result;
     } finally {
       workflowPreparing = false;
+      if(!canvasContents.isDestroyed())canvasContents.setBackgroundThrottling(priorThrottle);
     }
   });
 
@@ -5503,6 +5535,8 @@ function registerIpcHandlers(
         ];
       } else if (menuId === 'view') {
         template = [
+          { label: '新手引导', click: openOnboardingWindow },
+          { type: 'separator' },
           { label: '折叠 / 展开左侧工作台', click: () => sendMenuCommand('toggle-sidebar') },
           {
             label: creatorPanelOpen ? '收起底部 AI 创作面板 (Ctrl+J)' : '展开底部 AI 创作面板 (Ctrl+J)',
@@ -5797,6 +5831,275 @@ function createDockView(): WebContentsView {
   mainWindow!.contentView.addChildView(dockView);
   animateDockToState('hidden', true);
   return dockView;
+}
+
+// Only sample the first-party canvas renderer. Nothing is captured from the desktop or websites,
+// and only an irreversibly coarse copy leaves the main process. The guide always occludes sharp input.
+function trackOnboardingBackdrop(guide: BrowserWindow, parent: BaseWindow): void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  let inFlight = false;
+  let invalidated = 0;
+  let throttle: { contents: WebContentsView['webContents']; before: boolean } | undefined;
+  function releaseThrottle() {
+    if (throttle && !throttle.contents.isDestroyed()) throttle.contents.setBackgroundThrottling(throttle.before);
+    throttle = undefined;
+  }
+  const schedule = (delay: number) => {
+    clearTimeout(timer);
+    if (!closed) timer = setTimeout(() => { void paint(); }, delay);
+  };
+  const invalidate = () => { invalidated++; schedule(25); };
+  async function showFrame(frame: { src: string; left: number; top: number; width: number; height: number; sourceX: number; sourceY: number } | null) {
+    const key = JSON.stringify(frame);
+    if (closed || guide.isDestroyed()) return;
+    await guide.webContents.executeJavaScript(
+      '(() => { const image = document.querySelector(".welcome-workspace-backdrop img"); ' +
+      'if (!image) return false; const frame = ' + key + '; ' +
+      'if (!frame || document.documentElement.dataset.theme !== "dark") { image.removeAttribute("src"); return false; } ' +
+      'for (const part of ["left","top","width","height"]) image.style[part] = frame[part] + "%"; ' +
+      'image.dataset.source = frame.sourceX + "," + frame.sourceY; image.src = frame.src; return true; })()'
+    );
+  }
+  async function paint() {
+    if (closed || guide.isDestroyed() || parent.isDestroyed()) return;
+    if (inFlight) { schedule(60); return; }
+    inFlight = true;
+    const ticket = invalidated;
+    try {
+      if (!guide.isVisible() || !parent.isVisible() || parent.isMinimized()) { releaseThrottle(); return; }
+      const dark = await guide.webContents.executeJavaScript('document.documentElement.dataset.theme === "dark"');
+      if (!dark) { releaseThrottle(); return; }
+      const view = uiView;
+      if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame()) { releaseThrottle(); await showFrame(null); return; }
+      if (throttle?.contents !== view.webContents) {
+        releaseThrottle();
+        throttle = { contents: view.webContents, before: view.webContents.getBackgroundThrottling() };
+        view.webContents.setBackgroundThrottling(false);
+      }
+      const container = parent.getContentBounds(), source = view.getBounds(), target = guide.getContentBounds();
+      const x = container.x + source.x, y = container.y + source.y;
+      // Grain outside the rounded clip supplies the blur kernel at the edges; without it the sample fades to a halo.
+      const margin = 20;
+      const left = Math.max(target.x - margin, x), top = Math.max(target.y - margin, y);
+      const width = Math.min(target.x + target.width + margin, x + source.width) - left;
+      const height = Math.min(target.y + target.height + margin, y + source.height) - top;
+      if (width <= 0 || height <= 0) { await showFrame(null); return; }
+      const pixels = await view.webContents.capturePage({ x: left - x, y: top - y, width, height });
+      if (closed || ticket !== invalidated || uiView !== view || guide.isDestroyed()) return;
+      if (pixels.isEmpty()) return; // A temporary compositor miss does not discard the last safely blurred frame.
+      const coarse = pixels.resize({ width: Math.max(1, Math.ceil(width / 12)), height: Math.max(1, Math.ceil(height / 12)), quality: 'best' });
+      await showFrame({ src: coarse.toDataURL(),
+        left: 100 * (left - target.x) / target.width, top: 100 * (top - target.y) / target.height,
+        width: 100 * width / target.width, height: 100 * height / target.height, sourceX: left - x, sourceY: top - y });
+    } catch {
+      // During a compositor restart or resize, retain only the last coarse frame; never reveal sharp source pixels.
+    } finally {
+      inFlight = false;
+      schedule(ticket === invalidated ? 700 : 35);
+    }
+  }
+  guide.on('move', invalidate); guide.on('resize', invalidate);
+  parent.on('move', invalidate); parent.on('resize', invalidate);
+  guide.on('show', invalidate);
+  guide.on('hide', releaseThrottle);
+  guide.once('closed', () => {
+    closed = true; clearTimeout(timer); releaseThrottle();
+    parent.removeListener('move', invalidate); parent.removeListener('resize', invalidate);
+  });
+}
+
+
+let stageOnboardingHost: OnboardingLoginSurface | null = null;
+let stageOnboardingTimer: ReturnType<typeof setInterval> | undefined;
+let stageOnboardingTick = false;
+let stageOnboardingLive: OnboardingLive = 'idle';
+let stageOnboardingBusy = false;
+let stageResumeClose: Promise<void> | null = null;
+
+function isFirstRunPending() { return firstRunState !== null && firstRunState.phase !== 'done'; }
+function setFirstRun(next: OnboardingState) { saveOnboarding(FIRST_RUN_PATH, next); firstRunState=next; }
+function onboardingView(active = true): OnboardingView {
+  const setup=active&&isFirstRunPending()?firstRunState:null;
+  return {setup,live:setup?stageOnboardingLive:'idle',nativeSeparate:!!stageOnboardingHost?.separate,nativeSupported:!!stageOnboardingHost?.nativeSupported};
+}
+function pushOnboardingView() {
+  const guide=onboardingWindow;
+  if(guide&&!guide.isDestroyed())guide.webContents.send('first-run:updated', onboardingView());
+}
+async function closeStageOnboardingHost() {
+  const old=stageOnboardingHost; stageOnboardingHost=null;
+  clearInterval(stageOnboardingTimer);stageOnboardingTimer=undefined;
+  if(old)stageResumeClose=old.close();
+  if(stageResumeClose){await stageResumeClose;stageResumeClose=null;}
+}
+async function readOnboardingEditor(platform: OnboardingPlatform, source: OnboardingLoginSource): Promise<OnboardingLive> {
+  const electron=source as WebContentsView['webContents'];
+  const scanner = platform==='xhs' ? () => snapshotXhsDom(electron) : platform==='csdn' ? () => snapshotCsdnDom(electron) :
+    platform==='douyin' ? () => snapshotDouyinDom(source) : platform==='wechat-channels' ? () => snapshotWechatChannelsDom(source) :
+    platform==='kuaishou' ? () => snapshotKuaishouDom(electron) : platform==='bilibili' ? () => snapshotBilibiliDom(electron) :
+    platform==='juejin' ? () => snapshotJuejinDom(electron) : () => snapshotZhihuDom(electron);
+  const reading=await scanner();
+  if (('accessLimited' in reading && reading.accessLimited) || ('manualVerificationRequired' in reading && reading.manualVerificationRequired)) return 'verification';
+  if (reading.state==='editor_ready') return 'editor_ready';
+  if (reading.state==='login_required') return 'login_required';
+  return 'loading';
+}
+function queueOnboardingProbe() {
+  if(stageOnboardingTick)return;
+  const surface=stageOnboardingHost, state=firstRunState;
+  if(!surface||state?.phase!=='login'||!state.active)return;
+  if(!onboardingWindow?.isVisible())return;
+  stageOnboardingTick=true;
+  void surface.probe().then(async next=>{
+    if(surface!==stageOnboardingHost||firstRunState?.phase!=='login'||firstRunState.active!==state.active)return;
+    if(next==='editor_ready'){
+      if(firstRunState.marks[state.active!]!=='ready')setFirstRun({...firstRunState,marks:{...firstRunState.marks,[state.active!]: 'ready'}});
+      if(surface.separate) await closeStageOnboardingHost();
+    }
+    if(stageOnboardingLive!==next||next==='editor_ready'){ stageOnboardingLive=next;pushOnboardingView(); }
+  }).catch(()=>{ stageOnboardingLive='unavailable';pushOnboardingView(); }).finally(()=>{stageOnboardingTick=false;});
+}
+async function showStageOnboardingPlatform(guide: BrowserWindow, platform: OnboardingPlatform) {
+  await closeStageOnboardingHost();
+  if(guide.isDestroyed() || firstRunState?.phase!=='login' || firstRunState.active!==platform)return;
+  stageOnboardingLive='loading';
+  const native = useNativeCard(platform)&& (platform==='douyin'||platform==='wechat-channels')
+    ? {exe:cardHost,profile:nativeCardProfile(platform)} : undefined;
+  const host=new OnboardingLoginSurface({
+    guide,platform,label:platform==='wechat-channels'?'微信视频号':platform==='douyin'?'抖音':platform,
+    partition:PLATFORM_PARTITIONS[platform],url:PLATFORM_INITIAL_URLS[platform],native,
+    changed:queueOnboardingProbe,probe:source=>readOnboardingEditor(platform,source)
+  });
+  stageOnboardingHost=host;
+  host.start();
+  stageOnboardingTimer=setInterval(queueOnboardingProbe,950);
+  pushOnboardingView();
+}
+function safeOnboardingRect(value: unknown, guide: BrowserWindow) {
+  if(!value||typeof value!=='object')return null;
+  const rect=value as {x:number;y:number;width:number;height:number};
+  if(![rect.x,rect.y,rect.width,rect.height].every(Number.isFinite))return null;
+  const win=guide.getContentBounds();
+  const x=Math.max(0,Math.floor(rect.x)), y=Math.max(52,Math.floor(rect.y));
+  const width=Math.floor(Math.min(rect.x+rect.width,win.width)-x);
+  const height=Math.floor(Math.min(rect.y+rect.height,win.height-50)-y);
+  return width>=180&&height>=130?{x,y,width,height}:null;
+}
+function registerFirstRunOnboarding() {
+  ipcMain.handle('first-run:onboarding', async (event, raw: OnboardingAction): Promise<OnboardingResponse> => {
+    const guide=onboardingWindow;
+    const denied=()=>({view:onboardingView(false),error:'当前窗口不能操作首次配置。'});
+    if(!guide||guide.isDestroyed()||event.sender!==guide.webContents||event.senderFrame!==event.sender.mainFrame||!raw||typeof raw!=='object')return denied();
+    const result=(error?:string)=>({view:onboardingView(),...(error?{error}:{})});
+    if(raw.kind==='get')return result();
+    const state=firstRunState;
+    if(!state||state.phase==='done')return denied();
+    if(raw.kind==='bounds'){stageOnboardingHost?.layout(safeOnboardingRect(raw.rect,guide));return result();}
+    if(stageOnboardingBusy)return result('正在切换平台，请稍候。');
+    stageOnboardingBusy=true;
+    try{
+      if((raw.kind==='selection'||raw.kind==='begin')&&state.phase==='choose'){
+        const selected=normalizeOnboardingSelection(raw.selected);
+        const next=withOnboardingSelection(state,selected);
+        if(raw.kind==='begin'){
+          if(!selected.length)return result('请先选择至少一个可用平台。');
+          const active=selected.find(id=>next.marks[id]!=='ready')??selected[0];
+          setFirstRun({...next,phase:'login',active});
+          await showStageOnboardingPlatform(guide,active);
+        }else setFirstRun(next);
+      }else if(raw.kind==='activate'&&state.phase==='login'&&state.selected.includes(raw.platform)){
+        if(state.active===raw.platform&&stageOnboardingHost)return result();
+        setFirstRun({...state,active:raw.platform});
+        await showStageOnboardingPlatform(guide,raw.platform);
+      }else if(raw.kind==='resume'&&state.active&&state.phase==='login'){
+        if(!stageOnboardingHost)await showStageOnboardingPlatform(guide,state.active);
+      }else if(raw.kind==='open-official'&&state.phase==='login'&&stageOnboardingHost?.nativeSupported){
+        await stageOnboardingHost.openIndependentNative();queueOnboardingProbe();
+      }else if(raw.kind==='retry'&&state.phase==='login'&&state.active){
+        if(!stageOnboardingHost)await showStageOnboardingPlatform(guide,state.active);
+        stageOnboardingLive='loading';pushOnboardingView();
+        await stageOnboardingHost?.retry();queueOnboardingProbe();
+      }else if(raw.kind==='next'&&state.phase==='login'&&state.active){
+        const active=state.active;
+        if(!raw.skip && (state.marks[active]!=='ready'||stageOnboardingLive!=='editor_ready'))return result('还未到达可确认的编辑页，可完成登录或选择稍后。');
+        const marks={...state.marks,...(state.marks[active]==='ready'?{}:{[active]:'skipped' as const})};
+        const upcoming=state.selected.find(id=>!marks[id]);
+        await closeStageOnboardingHost();
+        setFirstRun({...state,marks,active:upcoming??active,phase:upcoming?'login':'finish'});
+        stageOnboardingLive='idle';
+        if(upcoming)await showStageOnboardingPlatform(guide,upcoming);
+      }else if(raw.kind==='choose'){
+        await closeStageOnboardingHost();setFirstRun({...state,phase:'choose'});stageOnboardingLive='idle';
+      }else if(raw.kind==='later'){
+        await closeStageOnboardingHost();
+        const plan = state.phase==='choose'&&raw.selected ? withOnboardingSelection(state,normalizeOnboardingSelection(raw.selected)) : state;
+        const marks=Object.fromEntries(plan.selected.map(id=>[id,plan.marks[id]==='ready'?'ready':'skipped'] as const));
+        setFirstRun({...plan,marks,phase:'finish'});stageOnboardingLive='idle';
+      }else if(raw.kind==='finish'&&state.phase==='finish'){
+        await closeStageOnboardingHost();
+        const project={...ensureProjectLoaded(),openPlatforms:[...state.selected]};
+        const saved=saveProjectPreservingWechatReceipt(project);
+        if(!saved.ok)return result(saved.error || '工作台尚未写入磁盘，请重试。');
+        setFirstRun({...state,phase:'done'});
+        currentProject=saved.project;
+        for(const id of state.selected)createPlatformView(id,true);
+        broadcastToUiViews('project:updated',currentProject);
+        for(const id of state.selected)broadcastToUiViews('cards:toggle-requested',{platform:id,open:true});
+        broadcastCreatorPanelState(null);
+        broadcastCreatorRuntimeState();
+        guide.close();
+        if(mainWindow&&!mainWindow.isDestroyed())mainWindow.focus();
+        if(raw.openModel===true) setTimeout(()=>broadcastToUiViews('app:menu-command','tab-settings'),160);
+      }else return result('当前步骤不支持此操作。');
+      pushOnboardingView();
+      return result();
+    }catch(err){return result(err instanceof Error?err.message:'引导操作未完成，请重试。');}
+    finally{stageOnboardingBusy=false;}
+  });
+}
+
+function openOnboardingWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (onboardingWindow && !onboardingWindow.isDestroyed()) {
+    onboardingWindow.show();
+    onboardingWindow.focus();
+    return;
+  }
+  const window = new BrowserWindow({
+    parent: mainWindow, modal: isFirstRunPending(), width: 1010, height: 640, minWidth: 620, minHeight: 480,
+    frame: false, transparent: true, hasShadow: false, show: false, title: '稿窗 · 工作台指南',
+    backgroundColor: '#00000000',
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, partition: 'gaochuang-guide', preload: path.join(__dirname,'onboarding-preload.js') }
+  });
+  onboardingWindow = window;
+  trackOnboardingBackdrop(window, mainWindow);
+  window.removeMenu();
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event) => event.preventDefault());
+  window.webContents.once('did-finish-load', () => {
+    // Do not expose the unmasked parent for an initial frame before React mounts the guide surface.
+    void window.webContents.executeJavaScript(
+      'new Promise(resolve => { let attempts = 0; const present = () => { ' +
+      'if (document.querySelector(".welcome-workspace-backdrop")) resolve(true); ' +
+      'else if (++attempts < 90) setTimeout(present, 30); else resolve(false); }; present(); })'
+    ).then(ready => {
+      if (!window.isDestroyed()) { if (ready) window.show(); else window.close(); }
+    }).catch(() => { if (!window.isDestroyed()) window.close(); });
+  });
+  window.on('closed', () => {
+    if(onboardingWindow!==window)return;
+    onboardingWindow=null;
+    void closeStageOnboardingHost().catch(()=>undefined).finally(()=>{if(isFirstRunPending())app.quit();});
+  });
+  const query = { view: 'onboarding', theme: currentTheme };
+  if (options.devServerUrl) {
+    const url = new URL(options.devServerUrl);
+    Object.entries(query).forEach(([key, value]) => url.searchParams.set(key, value));
+    void window.loadURL(url.toString()).catch(() => window.close());
+  } else {
+    void window.loadFile(path.resolve(__dirname, '../../dist-renderer/index.html'), { query }).catch(() => window.close());
+  }
 }
 
 function createMainWindow(): void {
@@ -6210,8 +6513,10 @@ app.whenReady().then(async () => {
   );
   const lastCreatorRun = creatorSession.lastRun;
   if (lastCreatorRun) creatorOrchestrator.restoreSessionCheckpoint(lastCreatorRun);
+  registerFirstRunOnboarding();
   registerIpcHandlers(modelHost, youtubeService, wechatBridge, devtoService, tiktokService);
   createMainWindow();
+  if(isFirstRunPending())openOnboardingWindow();
   const csdnSyntheticSingleImage = process.argv.includes('--qa-csdn-rich-single-image-once');
   const runCsdnSyntheticFill = csdnSyntheticSingleImage || process.argv.includes('--qa-csdn-rich-fill-once');
   if (runCsdnSyntheticFill || process.argv.includes('--verify-csdn-rich-readonly')) {

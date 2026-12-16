@@ -1013,9 +1013,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     if (workflowLayoutAck.current) {
       const ackId = workflowLayoutAck.current;
       workflowLayoutAck.current = null;
-      requestAnimationFrame(() => {
-        window.gaoChuangApi.ackWorkflowLayout(ackId);
-      });
+      // The final geometry is already sent by syncNativeBounds in this same commit.
+      window.gaoChuangApi.ackWorkflowLayout(ackId);
     }
     if (workflowArranging.current) return;
     for (const card of cards) {

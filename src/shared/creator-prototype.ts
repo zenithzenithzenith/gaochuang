@@ -147,6 +147,7 @@ export interface WorkspaceGeometrySnapshot {
 }
 
 export interface CreatorPanelStatePayload {
+  restrictToOpenPlatforms?: boolean;
   open: boolean;
   /** A hover preview does not take keyboard focus or persist across launches. */
   preview: boolean;

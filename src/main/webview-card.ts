@@ -140,4 +140,16 @@ export class WebViewCard implements AdapterWebContentsLike {
   back() { this.write('back'); }
   reload() { this.write('reload'); }
   close() { this.stop(false); }
+  async closeAndWait(): Promise<void> {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) { this.stop(false); return; }
+    await new Promise<void>((resolve, reject) => {
+      const done = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => {
+        this.child.removeListener('exit', done);
+        reject(new Error('官方登录 WebView2 正在结束，请关闭后重试'));
+      }, 5000);
+      this.child.once('exit', done);
+      this.stop(false);
+    });
+  }
 }

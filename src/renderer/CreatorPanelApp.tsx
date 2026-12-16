@@ -66,11 +66,12 @@ export const CreatorPanelApp: React.FC = () => {
     }
   }, [hydrated, panelState.open, panelState.preview, focusPromptInput]);
 
-  const syncOpenPlatformSelection = useCallback((openPlatforms: WorkspacePlatformCard[]) => {
+  const syncOpenPlatformSelection = useCallback((openPlatforms: WorkspacePlatformCard[], explicitOnly=false) => {
     const available = openPlatforms.map((p) => p.platform);
     setSelectedPlatforms((prev) => {
-      if (userTouchedPlatformSelectionRef.current) return prev;
       const kept = prev.filter((id) => available.includes(id));
+      if (explicitOnly) return kept.length===prev.length?prev:kept;
+      if (userTouchedPlatformSelectionRef.current) return prev;
       return kept.length > 0 ? kept : available;
     });
   }, []);
@@ -95,7 +96,7 @@ export const CreatorPanelApp: React.FC = () => {
       const savedSelection = draft?.platformIds;
       const available = panel.openPlatforms.map((card) => card.platform);
       userTouchedPlatformSelectionRef.current = savedSelection != null;
-      setSelectedPlatforms(savedSelection == null ? available : savedSelection.filter((id) => KNOWN_PLATFORM_IDS.includes(id)));
+      setSelectedPlatforms(savedSelection == null ? (panel.restrictToOpenPlatforms ? [] : available) : savedSelection.filter((id) => panel.restrictToOpenPlatforms ? available.includes(id) : KNOWN_PLATFORM_IDS.includes(id)));
       const availableNotes = new Set((loadedProject.notes || []).map((note) => note.id));
       setSelectedNoteIds((draft?.materialIds ?? []).filter((id) => availableNotes.has(id)));
       setPromptText(draft?.instruction ?? '');
@@ -111,7 +112,7 @@ export const CreatorPanelApp: React.FC = () => {
     const offPanel = window.gaoChuangApi.onCreatorPanelStateChanged((next) => {
       latestPanel = next;
       setPanelState(next);
-      syncOpenPlatformSelection(next.openPlatforms);
+      syncOpenPlatformSelection(next.openPlatforms,next.restrictToOpenPlatforms);
     });
 
     const offFocusInput = window.gaoChuangApi.onCreatorPanelFocusInput(() => {
@@ -320,7 +321,7 @@ export const CreatorPanelApp: React.FC = () => {
           onChangeInstruction={setPromptText}
           onTogglePlatform={handleTogglePlatform}
           onRefreshPlatformStatus={window.gaoChuangApi.refreshCreatorPlatformStatus}
-          onOpenPlatformCard={handleTogglePlatform}
+          onOpenPlatformCard={panelState.restrictToOpenPlatforms ? undefined : handleTogglePlatform}
           onToggleMaterial={handleToggleMaterial}
           onAddAttachment={() => { if (!readOnlyFutureVersion) void importAttachments(); }}
           onImportVideo={() => { if (!readOnlyFutureVersion) void handleImportVideo(); }}
