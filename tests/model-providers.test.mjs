@@ -329,7 +329,7 @@ test('单平台 llm：成功返回目标平台草稿，且 xhs 标题单行不�
   assert.ok(out.factCheck);
 });
 
-test('单平台 llm：不支持视觉的模型只发送文件名，不发送图片数据', async () => {
+test('单平台 llm：不支持视觉的模型不发送文件名或图片数据', async () => {
   const server = await startServer((req, res) => sendJson(res, 200, chatOk(JSON.stringify(XHS_DRAFT))));
   const out = await generateForPlatform(
     platformInput(server.baseUrl, {
@@ -344,7 +344,7 @@ test('单平台 llm：不支持视觉的模型只发送文件名，不发送图�
   );
   assert.equal(out.ok, true);
   assert.match(out.notice ?? '', /纯文本/);
-  assert.doesNotMatch(server.hits[0].body, /base64|QUFBQUFB|QkJCQkJC/);
+  assert.doesNotMatch(server.hits[0].body, /base64|QUFBQUFB|QkJCQkJC|a\.jpg|b\.jpg/);
 });
 
 test('单平台 llm：视觉模型只发送用户勾选的图片', async () => {

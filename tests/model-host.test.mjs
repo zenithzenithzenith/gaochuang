@@ -397,7 +397,7 @@ test('图片：只发送可用且被勾选的图片；渲染进程指定的非�
   assert.doesNotMatch(sent, /WFhYWFg/);
 });
 
-test('图片：纯文本模型不发送图片数据，只提示文件名', async () => {
+test('图片：纯文本模型保留本地附件，不发送文件名或图片数据', async () => {
   const server = await startServer((req, res) => sendJson(res, 200, chatOk(JSON.stringify(XHS_DRAFT))));
   const host = await createModelHost({
     settingsDir: tempDir(),
@@ -413,7 +413,7 @@ test('图片：纯文本模型不发送图片数据，只提示文件名', async
   await host.saveConnection(null, connectionInput(server.baseUrl, { vision: 'no' }));
   const out = await host.executePlatform(request());
   assert.equal(out.ok, true);
-  assert.doesNotMatch(server.hits[0].body, /QUFBQUFB|image_url/);
+  assert.doesNotMatch(server.hits[0].body, /QUFBQUFB|image_url|a\.jpg/);
   assert.ok(out.notice);
 });
 

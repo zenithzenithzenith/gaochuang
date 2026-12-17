@@ -39,6 +39,8 @@ interface XhsDomSnapshot {
   titleValue: string;
   bodyText: string;
   tags: string[];
+  hasInlineTopic?: boolean;
+  textAfterFirstTopic?: string;
   previewImages: Array<{ src: string; width: number; height: number; insideUploadPreview?: boolean }>;
 }
 
@@ -99,6 +101,70 @@ function stripTrailingTopicTokens(text: string, tags: string[]): string {
     .map((line) => (/^\s*$/u.test(line) ? '' : line))
     .join('\n')
     .trim();
+}
+
+/** Never touch the topic toolbar: its click handler can restore a stale selection inside the body. */
+async function operateXhsTopicTail(
+  wc: WebContents, editorUrl: string, action: 'place' | 'verify' | 'select-pending', token = ''
+): Promise<boolean> {
+  return Boolean(await wc.executeJavaScript(`((expectedUrl, action, token) => {
+    if (location.href !== expectedUrl) return false;
+    const avoid = 'aside, nav, header, [role="dialog"], [aria-modal="true"]';
+    const chipSelector = '.tiptap-topic, [data-topic]';
+    const visible = node => {
+      const b = node.getBoundingClientRect(), style = getComputedStyle(node);
+      return b.width > 0 && b.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' &&
+        style.opacity !== '0' && !node.closest(avoid);
+    };
+    let el = null;
+    for (const selector of ['.tiptap[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"]']) {
+      const editors = [...document.querySelectorAll(selector)].filter(node => visible(node) &&
+        !node.closest('[class*="title"]') &&
+        !String(node.getAttribute('placeholder') || node.getAttribute('data-placeholder') || '').includes('标题'));
+      if (editors.length > 1) return false;
+      if (editors.length === 1) { el = editors[0]; break; }
+    }
+    const selection = window.getSelection();
+    if (!el || !selection) return false;
+    const inside = node => Boolean(node && (node === el || el.contains(node)));
+    const atTail = () => {
+      if (!inside(document.activeElement) || !selection.isCollapsed || !inside(selection.anchorNode)) return false;
+      const right = document.createRange();
+      right.selectNodeContents(el);
+      right.setStart(selection.anchorNode, selection.anchorOffset);
+      return !right.toString().trim() && !right.cloneContents().querySelector(chipSelector);
+    };
+    if (action === 'place') {
+      el.focus();
+      const range = document.createRange();
+      let tail = el;
+      while (tail.lastElementChild?.matches('p, div, li, ul, ol, blockquote, pre, h1, h2, h3, h4, h5, h6')) {
+        tail = tail.lastElementChild;
+      }
+      range.selectNodeContents(tail);
+      range.collapse(false);
+      if (tail.lastChild?.nodeName === 'BR') range.setStartBefore(tail.lastChild);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return atTail();
+    }
+    if (!atTail()) return false;
+    if (action === 'verify') return true;
+    if (!token) return false;
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node, last;
+    while ((node = walk.nextNode())) {
+      if (node.data.trim() && !node.parentElement.closest(chipSelector)) last = node;
+    }
+    if (!last || !last.data.endsWith(token)) return false;
+    const range = document.createRange();
+    range.setStart(last, last.data.length - token.length);
+    range.setEnd(last, last.data.length);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  })(${JSON.stringify(editorUrl)},${JSON.stringify(action)},${JSON.stringify(token)})`, true).catch(() => false));
 }
 
 export async function snapshotXhsDom(wc: WebContents): Promise<XhsDomSnapshot> {
@@ -187,15 +253,25 @@ export async function snapshotXhsDom(wc: WebContents): Promise<XhsDomSnapshot> {
 
       let bodyText = '';
       let tags = [];
+      let hasInlineTopic = false;
+      let textAfterFirstTopic = '';
       if (bodyEl) {
         if (bodyEl.tagName === 'TEXTAREA' || bodyEl.tagName === 'INPUT') {
           bodyText = String(bodyEl.value || '');
         } else {
           const chipSelector = '.tiptap-topic, [data-topic]';
           const blockTags = new Set(['P', 'DIV', 'LI', 'UL', 'OL', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE']);
+          let seenTopic = false;
           const blockText = (node) => {
-            if (node.nodeType === Node.TEXT_NODE) return node.data;
-            if (node.nodeType !== Node.ELEMENT_NODE || node.matches(chipSelector)) return '';
+            if (node.nodeType === Node.TEXT_NODE) {
+              if (seenTopic) {
+                textAfterFirstTopic += node.data;
+                if (node.data.trim()) hasInlineTopic = true;
+              }
+              return node.data;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE) return '';
+            if (node.matches(chipSelector)) { seenTopic = true; return ''; }
             if (node.tagName === 'BR') {
               return (node.classList?.contains('ProseMirror-trailingBreak') || node.parentNode?.childNodes?.length === 1) ? '' : '\\n';
             }
@@ -208,7 +284,9 @@ export async function snapshotXhsDom(wc: WebContents): Promise<XhsDomSnapshot> {
               if (blockTags.has(child.nodeName)) {
                 if (inline) lines.push(inline);
                 inline = '';
-                lines.push(blockText(child));
+                const value = blockText(child);
+                // A platform-only chip paragraph is not an extra empty article paragraph.
+                if (value.trim() || (!child.matches?.(chipSelector) && !child.querySelector?.(chipSelector))) lines.push(value);
               } else {
                 inline += blockText(child);
               }
@@ -341,6 +419,8 @@ export async function snapshotXhsDom(wc: WebContents): Promise<XhsDomSnapshot> {
         titleValue,
         bodyText,
         tags,
+        hasInlineTopic,
+        textAfterFirstTopic,
         previewImages: dedupImgs
       };
     })()`, true)) as XhsDomSnapshot;
@@ -956,79 +1036,54 @@ export async function fillXhsDraft(
   const cleanTopics = [...new Set(draft.topics.map((t) => t.replace(/^#+/, '').trim()).filter(Boolean))].slice(0, 10);
   const resolvedTopics: string[] = [];
   const unresolvedTopics: string[] = [];
+  const topicEditorUrl = wc.getURL();
+  let topicProblem = '';
+  const isPendingTopicOnly = (snap: XhsDomSnapshot, token: string) =>
+    snap.url === topicEditorUrl && snap.titleValue.trim() === title &&
+    normalizeText(snap.bodyText) === normalizeText(body + '\n' + token) &&
+    (!snap.hasInlineTopic || normalizeText(snap.textAfterFirstTopic ?? '') === token);
 
   for (const topic of cleanTopics) {
     const preSnap = await snapshotXhsDom(wc);
+    // Body-only readback must be exact before a topic can modify the editor.
+    if (preSnap.url !== topicEditorUrl || preSnap.titleValue.trim() !== title || preSnap.hasInlineTopic ||
+        normalizeText(preSnap.bodyText) !== body) {
+      topicProblem = '添加话题前发现正文或编辑页已变化。';
+      break;
+    }
     if (preSnap.tags.includes(topic)) {
       resolvedTopics.push(topic);
       continue;
     }
-
-    const triggerReady = await wc.executeJavaScript(`(() => {
-      const titleSelectors = [
-        'input[placeholder*="标题"]',
-        'textarea[placeholder*="标题"]',
-        '[contenteditable="true"][placeholder*="标题"]',
-        '[contenteditable="true"][data-placeholder*="标题"]',
-        '[class*="title"] [contenteditable="true"]'
-      ];
-      let titleEl = null;
-      for (const ts of titleSelectors) {
-        titleEl = [...document.querySelectorAll(ts)].find(node => node.getBoundingClientRect().width > 0 && !node.closest('aside, nav, header, [role="dialog"], [aria-modal="true"]'));
-        if (titleEl) break;
-      }
-      const selectors = ['.tiptap[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"]'];
-      let el = null;
-      for (const s of selectors) {
-        el = [...document.querySelectorAll(s)].find(node => {
-          const r = node.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0 || node === titleEl) return false;
-          if (node.closest('aside, nav, header, [role="dialog"], [aria-modal="true"]')) return false;
-          const ph = (node.getAttribute('placeholder') || node.getAttribute('data-placeholder') || '').trim();
-          return !ph.includes('标题');
-        });
-        if (el) break;
-      }
-      if (!el) return false;
-      el.focus();
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        range.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      return true;
-    })()`, true);
-
-    if (!triggerReady) {
-      unresolvedTopics.push(topic);
-      continue;
+    if (!await operateXhsTopicTail(wc, topicEditorUrl, 'place')) {
+      topicProblem = '未能确认话题插入点在正文末尾。';
+      break;
     }
 
-    await cdpPressShortcut(wc, 'Enter', 'Enter', 13, 0);
+    // Insert a newline and # as native text; a raw Enter pair may not create a paragraph.
+    // Do not click #topicBtn: it can restore an old ProseMirror selection into the body.
+    await cdpInsertText(wc, '\n#');
     await pause(120);
-    const clickedTopicBtn = await wc.executeJavaScript(`(() => {
-      const btn = document.querySelector('#topicBtn');
-      if (btn && btn.getBoundingClientRect().width > 0) {
-        btn.click();
-        return true;
-      }
-      return false;
-    })()`, true);
-
-    if (!clickedTopicBtn) {
-      await cdpInsertText(wc, '#');
+    const hashSnap = await snapshotXhsDom(wc);
+    if (!isPendingTopicOnly(hashSnap, '#') || !await operateXhsTopicTail(wc, topicEditorUrl, 'verify')) {
+      topicProblem = '话题起始符未确认写在独立的末尾行。';
+      break;
     }
-    await pause(120);
     await cdpInsertText(wc, topic);
+    await pause(120);
+    const pending = '#' + topic;
+    const pendingSnap = await snapshotXhsDom(wc);
+    if (!isPendingTopicOnly(pendingSnap, pending)) {
+      topicProblem = '待选话题的位置无法核实。';
+      break;
+    }
 
-    let matched = false;
     const topicDeadline = Date.now() + 2600;
     while (Date.now() < topicDeadline) {
       await pause(220);
-      matched = (await wc.executeJavaScript(`((targetTopic) => {
+      if (!await operateXhsTopicTail(wc, topicEditorUrl, 'verify')) break;
+      const matched = await wc.executeJavaScript(`((expectedUrl, targetTopic) => {
+        if (location.href !== expectedUrl) return false;
         const menu = document.querySelector('#creator-editor-topic-container');
         if (!menu) return false;
         const candidates = [...menu.querySelectorAll('[role="option"], .item, .topic-item, .name')];
@@ -1038,61 +1093,38 @@ export async function fillXhsDraft(
           const txt = (el.innerText || '').trim().replace(/^#/, '');
           return txt === targetTopic || txt.startsWith(targetTopic + ' ') || txt.startsWith(targetTopic + '\\n');
         });
-        if (hit) {
-          hit.click();
-          return true;
-        }
-        return false;
-      })(${JSON.stringify(topic)})`, true)) as boolean;
+        if (!hit) return false;
+        hit.click();
+        return true;
+      })(${JSON.stringify(topicEditorUrl)},${JSON.stringify(topic)})`, true);
       if (matched) break;
     }
 
     await pause(220);
-    const postSnap = await snapshotXhsDom(wc);
-    if (postSnap.tags.includes(topic)) {
+    let postSnap = await snapshotXhsDom(wc);
+    if (postSnap.url === topicEditorUrl && postSnap.titleValue.trim() === title && !postSnap.hasInlineTopic &&
+        normalizeText(postSnap.bodyText) === body && postSnap.tags.includes(topic)) {
       resolvedTopics.push(topic);
-    } else {
-      // Remove temporary un-resolved "#topic" fragment so final paragraph stays clean
-      await wc.executeJavaScript(`((targetTopic) => {
-        const titleSelectors = [
-          'input[placeholder*="标题"]',
-          'textarea[placeholder*="标题"]',
-          '[contenteditable="true"][placeholder*="标题"]',
-          '[contenteditable="true"][data-placeholder*="标题"]',
-          '[class*="title"] [contenteditable="true"]'
-        ];
-        let titleEl = null;
-        for (const ts of titleSelectors) {
-          titleEl = [...document.querySelectorAll(ts)].find(node => node.getBoundingClientRect().width > 0 && !node.closest('aside, nav, header, [role="dialog"], [aria-modal="true"]'));
-          if (titleEl) break;
-        }
-        const selectors = ['.tiptap[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"]'];
-        let el = null;
-        for (const s of selectors) {
-          el = [...document.querySelectorAll(s)].find(node => {
-            const r = node.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0 || node === titleEl) return false;
-            if (node.closest('aside, nav, header, [role="dialog"], [aria-modal="true"]')) return false;
-            const ph = (node.getAttribute('placeholder') || node.getAttribute('data-placeholder') || '').trim();
-            return !ph.includes('标题');
-          });
-          if (el) break;
-        }
-        if (!el) return;
-        const last = el.lastElementChild;
-        if (last) {
-          const txt = (last.textContent || '').trim();
-          const token = '#' + targetTopic;
-          if (txt === token) {
-            last.remove();
-          } else if (txt.endsWith(token)) {
-            const raw = last.textContent || '';
-            const idx = raw.lastIndexOf(token);
-            if (idx >= 0) last.textContent = raw.slice(0, idx).replace(/\\n+$/u, '');
-          }
-        }
-      })(${JSON.stringify(topic)})`, true);
-      unresolvedTopics.push(topic);
+      continue;
+    }
+
+    // Remove only the verified pending suffix through native editing, never replace a DOM block.
+    if (isPendingTopicOnly(postSnap, pending) && !postSnap.tags.includes(topic) &&
+        await operateXhsTopicTail(wc, topicEditorUrl, 'select-pending', pending)) {
+      await cdpPressShortcut(wc, 'Backspace', 'Backspace', 8, 0);
+      await pause(120);
+      postSnap = await snapshotXhsDom(wc);
+    }
+    if (postSnap.url !== topicEditorUrl || postSnap.hasInlineTopic || postSnap.titleValue.trim() !== title ||
+        normalizeText(postSnap.bodyText) !== body || postSnap.tags.includes(topic)) {
+      topicProblem = '插入话题后正文或话题位置发生变化，已停止。';
+      break;
+    }
+    unresolvedTopics.push(topic);
+  }
+  if (topicProblem) {
+    for (const topic of cleanTopics) {
+      if (!resolvedTopics.includes(topic) && !unresolvedTopics.includes(topic)) unresolvedTopics.push(topic);
     }
   }
 
@@ -1101,7 +1133,7 @@ export async function fillXhsDraft(
   const actualTitle = after.titleValue.trim();
   const actualBody = normalizeText(after.bodyText);
   const titleVerified = actualTitle === title;
-  const bodyVerified = actualBody === body;
+  const bodyVerified = actualBody === body && !after.hasInlineTopic;
   const expectedParagraphs = body.split(/\n+/).map((s) => s.trim()).filter(Boolean);
   const actualParagraphs = actualBody.split(/\n+/).map((s) => s.trim()).filter(Boolean);
   const firstParaOk = expectedParagraphs.length === 0 || (actualParagraphs[0] ?? '') === expectedParagraphs[0];
@@ -1128,7 +1160,8 @@ export async function fillXhsDraft(
     middleParaOk &&
     lastParaOk &&
     lineBreakPreserved &&
-    imagesReady;
+    imagesReady &&
+    !topicProblem;
 
   return {
     ok: allVerified,
@@ -1141,6 +1174,7 @@ export async function fillXhsDraft(
           : targetMode === 'article'
             ? `小红书「写长文」已填入并回读核对通过（完整标题、${expectedParagraphs.length} 段首中末与换行一致${cleanTopics.length ? `，话题已选 ${resolvedTopics.length}/${cleanTopics.length}` : ''}），未点击网页保存或发布。`
             : `小红书编辑页已填入并回读核对通过（图片 ${confirmedPreviews.length} 张，话题已选 ${resolvedTopics.length}/${cleanTopics.length}）。下一步请点击「存为小红书草稿并核对」（绝不点发布）。`
+        : topicProblem ? `小红书已停止自动添加话题：${topicProblem} 未点击保存或发布，请在右侧核对正文。`
         : `小红书已执行填入，但回读存在差异（标题:${titleVerified ? '一致' : '待核'} / 正文:${bodyVerified ? '一致' : '待核'}${targetMode === 'photo' ? ` / 预览图:${confirmedPreviews.length}/${expectedImages}` : ''}），请在右侧人工复核。`,
     details: {
       creationType: after.creationType,
@@ -1196,6 +1230,9 @@ export async function saveXhsDraft(
   const body = normalizeText(snap.bodyText);
   if (!snap.hasTitleInput || !snap.hasBodyEditor || !title || !body) {
     return { ok: false, platform: 'xhs', status: 'not_in_editor', message: '右侧小红书当前没有完整的标题或正文，未触发暂存。' };
+  }
+  if (snap.hasInlineTopic) {
+    return { ok: false, platform: 'xhs', status: 'body_topic_mismatch', message: '小红书正文中间存在话题标签，未触发暂存。请先核对正文并把话题移到文末。' };
   }
   const visibleDraftId = xhsEditorIdentity(snap.url).draftId;
   const savedPreviews = snap.previewImages.filter(img => img.insideUploadPreview);
@@ -1395,7 +1432,7 @@ export async function verifyXhsReopenedDraft(
   const actualTitle = snap.titleValue.trim();
   const titleMatch = Boolean(deliveryDraft.title.trim() && actualTitle === deliveryDraft.title.trim());
   const expectedBody = normalizeText(deliveryDraft.body);
-  const bodyMatch = Boolean(expectedBody && normalizeText(snap.bodyText) === expectedBody);
+  const bodyMatch = Boolean(expectedBody && !snap.hasInlineTopic && normalizeText(snap.bodyText) === expectedBody);
   const previews = snap.previewImages.filter(img => img.insideUploadPreview);
 
   if (snap.creationType === 'article') {

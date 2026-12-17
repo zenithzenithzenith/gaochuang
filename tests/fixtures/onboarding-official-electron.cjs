@@ -52,7 +52,7 @@ async function run(){
     }
     list.push(seen??{platform:target,status:'official UI not confirmed'});
     fs.writeFileSync(path.join(dir,'progress.json'),JSON.stringify(list,null,2));
-    await until(()=>button('稍后登录'),'skip after observing official page');
+    await until(()=>button(target===targets.at(-1)?'确认说明，继续':'确认说明，下一平台'),'acknowledge after observing official page');
   }
   write({passed:true,official:list,noScan:true,profile:dir,realPublishing:false});
   guide.close();

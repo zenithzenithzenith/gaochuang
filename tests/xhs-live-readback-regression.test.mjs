@@ -17,7 +17,7 @@ function element(tagName, children = [], { classes = [], chip } = {}) {
     matches: () => chip !== undefined,
     closest: () => null,
     getAttribute: () => '',
-    querySelector: () => null,
+    querySelector: () => children.find(child => child.dataset?.topic !== undefined) ?? null,
     querySelectorAll: () => [],
     dataset: { topic: chip === undefined ? undefined : JSON.stringify({name:chip}) },
     getBoundingClientRect: box
@@ -26,8 +26,11 @@ function element(tagName, children = [], { classes = [], chip } = {}) {
   return node;
 }
 
-function page({ transform = (input) => input, fixedNodes, chips = [] } = {}) {
+function page({ transform = (input) => input, fixedNodes, chips = [], shiftAfterHash = false,
+  insertChipInsideBody = false } = {}) {
   let body = '';
+  let cursor = 0;
+  const topicNames = [];
   const title = {
     tagName: 'INPUT', isConnected: true, value: '',
     closest: () => null, getAttribute: () => '', getBoundingClientRect: box
@@ -44,7 +47,10 @@ function page({ transform = (input) => input, fixedNodes, chips = [] } = {}) {
         // Chromium's rawKeyDown + keyUp Enter pair does not produce a paragraph.
         if (method === 'Input.insertText') {
           insertions.push(params.text);
-          body += transform(params.text);
+          const inserted = transform(params.text);
+          body = body.slice(0, cursor) + inserted + body.slice(cursor);
+          cursor += inserted.length;
+          if (shiftAfterHash && params.text === '\n#') cursor = body.indexOf('表现') + 1;
         }
         return {};
       }
@@ -52,11 +58,38 @@ function page({ transform = (input) => input, fixedNodes, chips = [] } = {}) {
     async executeJavaScript(script) {
       if (script.includes('(nextTitle)')) { title.value = '回读回归测试'; return true; }
       if (script.includes('range.selectNodeContents(el)')) return true;
+      // A toolbar click would reset the contenteditable cursor between 表 and 现.
+      // Any regression to that older script is a hard fixture failure.
+      if (script.includes('topicBtn')) throw Error('toolbar sends cursor back between 表 / 现');
+      if (script.includes('(expectedUrl, action, token)')) {
+        if (script.includes(',"place",""')) { cursor = body.length; return true; }
+        if (script.includes(',"verify",""')) return cursor === body.length;
+        return false;
+      }
+      if (script.includes('(expectedUrl, targetTopic)')) {
+        const token = /\n#([^\n]+)$/.exec(body);
+        if (!token || cursor !== body.length) return false;
+        topicNames.push(token[1]);
+        body = body.slice(0, token.index);
+        cursor = body.length;
+        return true;
+      }
       if (!script.includes('const href = location.href')) throw Error('unexpected document operation');
-      const nodes = fixedNodes ?? body.split('\n').map((line,i) =>
-        element(i === 0 ? 'P' : 'DIV', line ? [text(line)] : [element('BR')]));
+      const rendered = topicNames.map(name => element('SPAN', [text('#' + name)], { chip: name }));
+      const nodes = fixedNodes ?? body.split('\n').map((line,i,lines) => {
+        let children = line ? [text(line)] : [element('BR')];
+        if (i === lines.length - 1 && rendered.length && insertChipInsideBody) {
+          const mid = line.indexOf('表现') + 1;
+          if (mid > 0) children = [text(line.slice(0, mid)), ...rendered, text(line.slice(mid))];
+        }
+        return element(i === 0 ? 'P' : 'DIV', children);
+      });
+      if (!fixedNodes && !insertChipInsideBody && rendered.length) {
+        const where = /\n#[^\n]*$/.test(body) ? nodes.length - 1 : nodes.length;
+        nodes.splice(where, 0, ...rendered.map(chip => element('DIV', [chip])));
+      }
       const editor = element('DIV', nodes);
-      editor.querySelectorAll = () => chips;
+      editor.querySelectorAll = () => [...chips, ...rendered];
       const document = {
         body: { innerText: '' },
         querySelector: () => null,
@@ -111,4 +144,38 @@ test('TipTap block and BR boundaries preserve a blank line without ingesting a r
   const snap = await snapshotXhsDom(f.wc);
   assert.equal(snap.bodyText, first + '\n\n' + second + '\n' + last);
   assert.deepEqual(Array.from(snap.tags), ['排版测试']);
+});
+
+const topicBody = first + '\n\n' + '预计取得更好的表现。';
+const taggedDraft = () => ({ ...draft(topicBody), topics: ['鸿蒙7', '操作系统'] });
+
+test('XHS never clicks the stale-caret topic toolbar; each chip follows the intact 表现 and blank line', async () => {
+  const f = page();
+  const result = await fillXhsDraft(f.wc, taggedDraft(), []);
+  assert.equal(result.status, 'filled_verified', result.message);
+  assert.deepEqual(f.insertions, [topicBody, '\n#', '鸿蒙7', '\n#', '操作系统']);
+  assert.deepEqual(result.details.resolvedTopics, ['鸿蒙7', '操作系统']);
+  const snap = await snapshotXhsDom(f.wc);
+  assert.equal(snap.bodyText, topicBody);
+  assert.equal(snap.hasInlineTopic, false);
+});
+
+test('XHS stops before typing topic when caret jumps back between 表 and 现', async () => {
+  const f = page({ shiftAfterHash: true });
+  const result = await fillXhsDraft(f.wc, taggedDraft(), []);
+  assert.equal(result.status, 'filled_partial');
+  assert.match(result.message, /停止自动添加话题/);
+  assert.deepEqual(f.insertions, [topicBody, '\n#']);
+  assert.match((await snapshotXhsDom(f.wc)).bodyText, /表现。/);
+});
+
+test('XHS detects a platform-inserted chip between 表 and 现 even when stripped body still compares equal', async () => {
+  const f = page({ insertChipInsideBody: true });
+  const result = await fillXhsDraft(f.wc, taggedDraft(), []);
+  assert.equal(result.status, 'filled_partial');
+  assert.equal(result.details.bodyVerified, false);
+  assert.deepEqual(f.insertions, [topicBody, '\n#', '鸿蒙7']);
+  const snap = await snapshotXhsDom(f.wc);
+  assert.equal(snap.bodyText, topicBody);
+  assert.equal(snap.hasInlineTopic, true);
 });

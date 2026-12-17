@@ -1,5 +1,5 @@
 import { type OnboardingAction, type OnboardingLive, type OnboardingPlatform, type OnboardingResponse, type OnboardingState, type OnboardingView } from '../shared/onboarding-contract';
-import { loadOnboarding, normalizeOnboardingSelection, saveOnboarding, withOnboardingSelection } from './onboarding-state';
+import { acknowledgeOnboardingExplanation, canFinishOnboarding, loadOnboarding, normalizeOnboardingSelection, saveOnboarding, withOnboardingSelection } from './onboarding-state';
 import { OnboardingLoginSurface, type OnboardingLoginSource } from './onboarding-login';
 import { runDouyinPhotoQa } from './qa-douyin-photo';
 import { captureEditorCards, compareCsdnViewport, summarizeEditorFill } from './editor-card-diagnostic';
@@ -401,13 +401,9 @@ const UI_PREFS_PATH = path.join(options.workspaceStoreDir, 'ui-prefs.json');
 const FIRST_RUN_PATH = path.join(options.workspaceStoreDir,'onboarding-v1.json');
 const onboardingDiagnosing = options.pages!=='dual' || options.loginDiagnostics ||
   process.argv.some(arg=>arg.startsWith('--qa-')||arg.startsWith('--verify-'));
-const existingWorkspace = [store.projectFilePath, store.settingsFilePath, UI_PREFS_PATH,
-  path.join(options.userDataDir,'Partitions'), path.join(path.dirname(options.userDataDir),'LoginProbe')
-].some(name=>fs.existsSync(name));
-let firstRunState = onboardingDiagnosing ? null : loadOnboarding(FIRST_RUN_PATH,existingWorkspace);
-if(firstRunState&&!fs.existsSync(FIRST_RUN_PATH)){
-  try{saveOnboarding(FIRST_RUN_PATH,firstRunState);}catch{firstRunState=null;}
-}
+// A browser partition or isolated LoginProbe folder alone can be created before any workspace is used.
+const existingWorkspace = [store.projectFilePath, store.settingsFilePath, UI_PREFS_PATH].some(name=>fs.existsSync(name));
+let firstRunState: OnboardingState | null = null;
 let currentProject: ProjectDocument | null = null;
 let wechatSession: WechatMpSessionController | null = null;
 
@@ -5987,6 +5983,21 @@ function safeOnboardingRect(value: unknown, guide: BrowserWindow) {
   return width>=180&&height>=130?{x,y,width,height}:null;
 }
 function registerFirstRunOnboarding() {
+  // Local atomic persistence makes the platform toggle durable even if the user closes immediately.
+  ipcMain.on('first-run:selection', (event, value: unknown) => {
+    const guide = onboardingWindow, state = firstRunState;
+    if (!guide || guide.isDestroyed() || event.sender !== guide.webContents ||
+        event.senderFrame !== event.sender.mainFrame || state?.phase !== 'choose' || stageOnboardingBusy) {
+      event.returnValue = { ok: false, error: '当前不能修改平台选择。' };
+      return;
+    }
+    try {
+      setFirstRun(withOnboardingSelection(state, normalizeOnboardingSelection(value)));
+      event.returnValue = { ok: true };
+    } catch {
+      event.returnValue = { ok: false, error: '平台选择未保存，请检查存储后重试。' };
+    }
+  });
   ipcMain.handle('first-run:onboarding', async (event, raw: OnboardingAction): Promise<OnboardingResponse> => {
     const guide=onboardingWindow;
     const denied=()=>({view:onboardingView(false),error:'当前窗口不能操作首次配置。'});
@@ -5999,15 +6010,13 @@ function registerFirstRunOnboarding() {
     if(stageOnboardingBusy)return result('正在切换平台，请稍候。');
     stageOnboardingBusy=true;
     try{
-      if((raw.kind==='selection'||raw.kind==='begin')&&state.phase==='choose'){
+      if(raw.kind==='begin'&&state.phase==='choose'){
         const selected=normalizeOnboardingSelection(raw.selected);
+        if(!selected.length)return result('请先选择至少一个可用平台。');
         const next=withOnboardingSelection(state,selected);
-        if(raw.kind==='begin'){
-          if(!selected.length)return result('请先选择至少一个可用平台。');
-          const active=selected.find(id=>next.marks[id]!=='ready')??selected[0];
-          setFirstRun({...next,phase:'login',active});
-          await showStageOnboardingPlatform(guide,active);
-        }else setFirstRun(next);
+        const active=selected.find(id=>!next.explained.includes(id))??selected[0];
+        setFirstRun({...next,phase:'login',active});
+        await showStageOnboardingPlatform(guide,active);
       }else if(raw.kind==='activate'&&state.phase==='login'&&state.selected.includes(raw.platform)){
         if(state.active===raw.platform&&stageOnboardingHost)return result();
         setFirstRun({...state,active:raw.platform});
@@ -6020,37 +6029,38 @@ function registerFirstRunOnboarding() {
         if(!stageOnboardingHost)await showStageOnboardingPlatform(guide,state.active);
         stageOnboardingLive='loading';pushOnboardingView();
         await stageOnboardingHost?.retry();queueOnboardingProbe();
-      }else if(raw.kind==='next'&&state.phase==='login'&&state.active){
-        const active=state.active;
-        if(!raw.skip && (state.marks[active]!=='ready'||stageOnboardingLive!=='editor_ready'))return result('还未到达可确认的编辑页，可完成登录或选择稍后。');
-        const marks={...state.marks,...(state.marks[active]==='ready'?{}:{[active]:'skipped' as const})};
-        const upcoming=state.selected.find(id=>!marks[id]);
+      }else if(raw.kind==='next'&&state.phase==='login'&&!('skip' in raw)){
+        const next=acknowledgeOnboardingExplanation(state);
+        if(!next)return result('请先查看当前平台的登录说明。');
+        setFirstRun(next);
         await closeStageOnboardingHost();
-        setFirstRun({...state,marks,active:upcoming??active,phase:upcoming?'login':'finish'});
         stageOnboardingLive='idle';
-        if(upcoming)await showStageOnboardingPlatform(guide,upcoming);
-      }else if(raw.kind==='choose'){
-        await closeStageOnboardingHost();setFirstRun({...state,phase:'choose'});stageOnboardingLive='idle';
-      }else if(raw.kind==='later'){
+        if(next.phase==='login'&&next.active)await showStageOnboardingPlatform(guide,next.active);
+      }else if(raw.kind==='back'&&state.phase==='login'){
+        setFirstRun({...state,phase:'choose'});
+        await closeStageOnboardingHost();stageOnboardingLive='idle';
+      }else if(raw.kind==='back'&&state.phase==='finish'&&state.active){
+        setFirstRun({...state,phase:'login'});
+        await showStageOnboardingPlatform(guide,state.active);
+      }else if(raw.kind==='finish'&&state.phase==='finish'&&canFinishOnboarding(state)){
         await closeStageOnboardingHost();
-        const plan = state.phase==='choose'&&raw.selected ? withOnboardingSelection(state,normalizeOnboardingSelection(raw.selected)) : state;
-        const marks=Object.fromEntries(plan.selected.map(id=>[id,plan.marks[id]==='ready'?'ready':'skipped'] as const));
-        setFirstRun({...plan,marks,phase:'finish'});stageOnboardingLive='idle';
-      }else if(raw.kind==='finish'&&state.phase==='finish'){
-        await closeStageOnboardingHost();
+        if(guide.isDestroyed())return result('引导窗口已关闭，未进入工作台。');
         const project={...ensureProjectLoaded(),openPlatforms:[...state.selected]};
         const saved=saveProjectPreservingWechatReceipt(project);
         if(!saved.ok)return result(saved.error || '工作台尚未写入磁盘，请重试。');
         setFirstRun({...state,phase:'done'});
         currentProject=saved.project;
-        for(const id of state.selected)createPlatformView(id,true);
-        broadcastToUiViews('project:updated',currentProject);
-        for(const id of state.selected)broadcastToUiViews('cards:toggle-requested',{platform:id,open:true});
-        broadcastCreatorPanelState(null);
-        broadcastCreatorRuntimeState();
+        // Only now create the workspace and its dock/creator/card renderers.
+        createMainWindow();
         guide.close();
-        if(mainWindow&&!mainWindow.isDestroyed())mainWindow.focus();
-        if(raw.openModel===true) setTimeout(()=>broadcastToUiViews('app:menu-command','tab-settings'),160);
+        const dock=dockView;
+        if(raw.openModel===true&&dock&&!dock.webContents.isDestroyed()){
+          const openModel=()=>setTimeout(()=>{
+            if(dock===dockView&&!dock.webContents.isDestroyed())broadcastToUiViews('app:menu-command','tab-settings');
+          },160);
+          if(dock.webContents.isLoadingMainFrame())dock.webContents.once('did-finish-load',openModel);
+          else openModel();
+        }
       }else return result('当前步骤不支持此操作。');
       pushOnboardingView();
       return result();
@@ -6060,28 +6070,29 @@ function registerFirstRunOnboarding() {
 }
 
 function openOnboardingWindow(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const pending = isFirstRunPending();
+  const parent = !pending && mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  if (!pending && !parent) return;
   if (onboardingWindow && !onboardingWindow.isDestroyed()) {
-    onboardingWindow.show();
-    onboardingWindow.focus();
+    if (onboardingWindow.isVisible()) onboardingWindow.focus();
     return;
   }
   const window = new BrowserWindow({
-    parent: mainWindow, modal: isFirstRunPending(), width: 1010, height: 640, minWidth: 620, minHeight: 480,
+    ...(parent ? { parent } : { center: true }), width: 1010, height: 640, minWidth: 620, minHeight: 480,
     frame: false, transparent: true, hasShadow: false, show: false, title: '稿窗 · 工作台指南',
     backgroundColor: '#00000000',
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, partition: 'gaochuang-guide', preload: path.join(__dirname,'onboarding-preload.js') }
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, partition: 'gaochuang-guide', backgroundThrottling: false, preload: path.join(__dirname,'onboarding-preload.js') }
   });
   onboardingWindow = window;
-  trackOnboardingBackdrop(window, mainWindow);
+  if (parent) trackOnboardingBackdrop(window, parent);
   window.removeMenu();
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.once('did-finish-load', () => {
-    // Do not expose the unmasked parent for an initial frame before React mounts the guide surface.
+    // In a resumed profile, wait for the saved step before showing the first frame.
     void window.webContents.executeJavaScript(
       'new Promise(resolve => { let attempts = 0; const present = () => { ' +
-      'if (document.querySelector(".welcome-workspace-backdrop")) resolve(true); ' +
+      'if (document.querySelector(".welcome-stage[data-onboarding-ready]")) requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))); ' +
       'else if (++attempts < 90) setTimeout(present, 30); else resolve(false); }; present(); })'
     ).then(ready => {
       if (!window.isDestroyed()) { if (ready) window.show(); else window.close(); }
@@ -6092,7 +6103,7 @@ function openOnboardingWindow(): void {
     onboardingWindow=null;
     void closeStageOnboardingHost().catch(()=>undefined).finally(()=>{if(isFirstRunPending())app.quit();});
   });
-  const query = { view: 'onboarding', theme: currentTheme };
+  const query = { view: 'onboarding', theme: currentTheme, ...(pending ? { phase: firstRunState!.phase } : {}) };
   if (options.devServerUrl) {
     const url = new URL(options.devServerUrl);
     Object.entries(query).forEach(([key, value]) => url.searchParams.set(key, value));
@@ -6380,6 +6391,10 @@ function createMainWindow(): void {
 }
 
 app.on('second-instance', () => {
+  if (isFirstRunPending()) {
+    if (onboardingWindow?.isVisible()) onboardingWindow.focus();
+    return;
+  }
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
@@ -6390,6 +6405,16 @@ app.whenReady().then(async () => {
   if (!ownsWorkspaceInstance) {
     app.quit();
     return;
+  }
+  if (!onboardingDiagnosing) {
+    try {
+      firstRunState=loadOnboarding(FIRST_RUN_PATH,existingWorkspace);
+      if(firstRunState&&isFirstRunPending())saveOnboarding(FIRST_RUN_PATH,firstRunState);
+    } catch {
+      dialog.showErrorBox('稿窗无法开始首次设置', '无法安全读取或保存首次引导记录。请检查存储权限，或使用支持该记录版本的稿窗。原项目未改动。');
+      app.quit();
+      return;
+    }
   }
   nativeTheme.themeSource = currentTheme;
   Menu.setApplicationMenu(null);
@@ -6515,8 +6540,8 @@ app.whenReady().then(async () => {
   if (lastCreatorRun) creatorOrchestrator.restoreSessionCheckpoint(lastCreatorRun);
   registerFirstRunOnboarding();
   registerIpcHandlers(modelHost, youtubeService, wechatBridge, devtoService, tiktokService);
-  createMainWindow();
   if(isFirstRunPending())openOnboardingWindow();
+  else createMainWindow();
   const csdnSyntheticSingleImage = process.argv.includes('--qa-csdn-rich-single-image-once');
   const runCsdnSyntheticFill = csdnSyntheticSingleImage || process.argv.includes('--qa-csdn-rich-fill-once');
   if (runCsdnSyntheticFill || process.argv.includes('--verify-csdn-rich-readonly')) {

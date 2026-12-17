@@ -40,15 +40,21 @@ function Icon({ name, size = 18 }: { name: keyof typeof icons; size?: number }) 
 }
 
 export function OnboardingApp() {
-  const themeFromUrl = new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light';
+  const query = new URLSearchParams(location.search);
+  const themeFromUrl = query.get('theme') === 'dark' ? 'dark' : 'light';
+  const phaseFromUrl = query.get('phase');
+  const resumedStep = phaseFromUrl === 'login' ? 1 : phaseFromUrl === 'finish' ? 2 : 0;
   const [theme, setTheme] = useState<'light' | 'dark'>(themeFromUrl);
-  const [step, setStep] = useState<0 | 1 | 2>(0);
+  const [step, setStep] = useState<0 | 1 | 2>(resumedStep);
   const [leaving, setLeaving] = useState(false);
+  const [hasNavigated, setHasNavigated] = useState(false);
   const transitionTask = useRef<number | null>(null);
   const [picked, setPicked] = useState<PlatformId[]>([]);
+  const pickedRef = useRef<PlatformId[]>([]);
+  function updatePicked(platforms: PlatformId[]) { pickedRef.current = platforms; setPicked(platforms); }
   const [reviewIndex, setReviewIndex] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
-  const initialStep = useRef(0);
+  const initialStep = useRef(resumedStep);
   const bridge = (window as Window & {gaochuangOnboarding?:OnboardingBridge}).gaochuangOnboarding;
   const [managed,setManaged] = useState<OnboardingView|null>(null);
   const [setupLoaded,setSetupLoaded] = useState(!bridge);
@@ -73,22 +79,26 @@ export function OnboardingApp() {
     const off=bridge.subscribe(view=>{if(alive)syncManaged.current(view);});
     void bridge.act({kind:'get'}).then(({view,error:failure})=>{
       if(!alive)return;
-      if(view.setup)setPicked(view.setup.selected);
+      if(view.setup)updatePicked(view.setup.selected);
       syncManaged.current(view);
-      if(failure)setError(failure);
+      if(failure||phaseFromUrl&&!view.setup)setError(failure||'无法读取首次引导状态，请重开稿窗。');
       setSetupLoaded(true);
       if(view.setup?.phase==='login')void bridge.act({kind:'resume'});
     }).catch(()=>{if(alive){setSetupLoaded(true);setError('无法读取首次引导状态，请重开稿窗。');}});
     return ()=>{alive=false;off();};
-  },[bridge]);
+  },[bridge,phaseFromUrl]);
 
-  useEffect(()=>{
-    if(!setup||setup.phase!=='choose'||!setupLoaded||!bridge)return;
-    const timer=window.setTimeout(()=>{
-      void bridge.act({kind:'selection',selected:picked.filter(isOnboardingPlatform)}).catch(()=>setError('所选平台暂未保存，请重试。'));
-    },120);
-    return ()=>window.clearTimeout(timer);
-  },[picked,setup?.phase,setupLoaded,bridge]);
+  function togglePlatform(id: PlatformId) {
+    const previous = pickedRef.current;
+    const selected = previous.includes(id) ? previous.filter(platform=>platform!==id) : [...previous,id];
+    if(setup&&bridge){
+      try {
+        const result=bridge.persistSelection(selected.filter(isOnboardingPlatform));
+        if(!result.ok){setError(result.error||'所选平台暂未保存，请重试。');return;}
+      } catch {setError('所选平台暂未保存，请重试。');return;}
+    }
+    setError('');updatePicked(selected);
+  }
 
   async function act(action:OnboardingAction){
     if(!bridge||busy)return;
@@ -144,6 +154,7 @@ export function OnboardingApp() {
   useEffect(() => () => { if (transitionTask.current !== null) window.clearTimeout(transitionTask.current); }, []);
   function navigate(next: 0 | 1 | 2) {
     if (next === step || transitionTask.current !== null) return;
+    setHasNavigated(true);
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return setStep(next);
     setLeaving(true);
     transitionTask.current = window.setTimeout(() => {
@@ -159,8 +170,10 @@ export function OnboardingApp() {
     else navigate(2);
   }
 
+  // A first-run window never renders the manual guide's temporary copy while IPC hydrates.
+  if(phaseFromUrl&&!setupLoaded)return <main className="welcome-stage" aria-busy="true" />;
   return (
-    <main className="welcome-stage">
+    <main className="welcome-stage" data-onboarding-ready={setupLoaded ? '' : undefined} data-first-presentation={phaseFromUrl&&!hasNavigated ? '' : undefined}>
       <div className="welcome-workspace-backdrop" aria-hidden="true"><img alt="" /></div>
       <svg className="welcome-material-defs" width="0" height="0" aria-hidden="true" focusable="false">
         <defs>
@@ -175,10 +188,10 @@ export function OnboardingApp() {
       </svg>
         <header className="welcome-top">
           <span className="welcome-brand"><span className="welcome-mark"><Icon name="frame" size={17} /></span><strong>稿窗</strong></span>
-          <span className="welcome-top-label">{setup ? '首次设置' : '工作台指南'}</span>
+          <span className="welcome-top-label">{phaseFromUrl||setup ? '首次设置' : '工作台指南'}</span>
           <div className="welcome-window-actions">
             <button type="button" className="welcome-icon-button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={theme === 'dark' ? '切到亮主题预览' : '切到暗主题预览'} title={theme === 'dark' ? '亮主题' : '暗主题'}><Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button>
-            <button type="button" className="welcome-icon-button welcome-close" aria-label="关闭指南" title="关闭指南" onClick={() => window.close()}><Icon name="close" /></button>
+            <button type="button" className="welcome-icon-button welcome-close" aria-label={setup?'退出稿窗，保留引导进度':'关闭指南'} title={setup?'退出稿窗，保留引导进度':'关闭指南'} onClick={() => window.close()}><Icon name="close" /></button>
           </div>
         </header>
 
@@ -206,14 +219,14 @@ export function OnboardingApp() {
                 <p className="welcome-eyebrow"><span />{['搭建你的工作台', '按自己的节奏连接', '从一张稿子开始'][step]}</p>
                 <h1 id="welcome-heading" ref={heading} tabIndex={-1}>{['把常用平台放进稿窗', '登录，你说了算', '你的工作台，准备好了'][step]}</h1>
                 {step === 0 && <>
-                  <p className="welcome-intro">{setup ? '挑出你常用的平台，稿窗只会打开你选中的工作卡。' : '先挑两三个常用平台看看。这里的选择只用于指南，不会改动你的工作台。'}</p>
+                  <p className="welcome-intro">{setup ? '至少选择一个你常用的平台。完成三步后，稿窗只会打开你选中的工作卡。' : '先挑两三个常用平台看看。这里的选择只用于指南，不会改动你的工作台。'}</p>
                   <div className="welcome-platform-grid" role="group" aria-label="选择想了解的平台">
                     {platforms.map(id => {
                       const upcoming = upcomingPlatforms.has(id);
                       const chosen = picked.includes(id);
                       return <button className="welcome-platform" key={id} type="button" data-platform={id}
-                        disabled={upcoming || !setupLoaded || busy} aria-pressed={upcoming ? undefined : chosen}
-                        onClick={upcoming ? undefined : () => setPicked(previous => previous.includes(id) ? previous.filter(p => p !== id) : [...previous, id])}>
+                        disabled={upcoming || !setupLoaded || busy || !!phaseFromUrl&&!setup} aria-pressed={upcoming ? undefined : chosen}
+                        onClick={upcoming ? undefined : () => togglePlatform(id)}>
                         <span className="welcome-platform-icon"><PlatformBrandIcon platform={id} /></span>
                         <span className="welcome-platform-copy"><strong>{PLATFORM_DISPLAY_NAMES[id]}</strong><small>{upcoming ? '敬请期待' : notes[id]}</small></span>
                         {chosen && <span className="welcome-ticked" aria-hidden="true"><Icon name="check" size={12} /></span>}
@@ -228,13 +241,13 @@ export function OnboardingApp() {
                     <span className="welcome-status" role="status"><Icon name={loginState==='editor_ready'?'check':'lock'} size={13} />
                       {{idle:'等候打开官方窗口',loading:'正在核对创作页',login_required:'等待官方登录',verification:'请在官方页面完成验证',editor_ready:'已进入创作页',unavailable:'页面未就绪'}[loginState]}</span>
                   </div>
-                  <p className="welcome-intro">用平台官方登录方式操作。只有进入实际创作页，稿窗才会标为已登录。</p>
+                  <p className="welcome-intro">请逐个平台确认登录说明。按官方页面提示扫码或验证；只有进入创作页才会标为已登录。未完成登录的平台仍需在工作台登录后才能填稿。</p>
                   {managed?.nativeSeparate ? <div className="welcome-native-login">
                     <p>{loginState==='editor_ready'?'已确认进入官方创作页。':'官方登录在单独窗口里进行，完成后会回到这一步。'}</p>
                     {loginState!=='editor_ready' && <button className="welcome-next" disabled={busy} onClick={()=>void act({kind:'open-official'})}>打开官方登录窗 <Icon name="arrow" size={16} /></button>}
                   </div> : <div className="welcome-official-viewport" ref={loginViewport} aria-label="平台官方登录页面" />}
                   <nav className="welcome-login-list" aria-label="所选平台">
-                    {setup.selected.map(id=><button type="button" disabled={busy} key={id} aria-current={id===active?'step':undefined} aria-label={PLATFORM_DISPLAY_NAMES[id]} title={PLATFORM_DISPLAY_NAMES[id]} data-mark={setup.marks[id]} onClick={()=>void act({kind:'activate',platform:id})}><PlatformBrandIcon platform={id} /></button>)}
+                    {setup.selected.map(id=><button type="button" disabled={busy} key={id} aria-current={id===active?'step':undefined} aria-label={PLATFORM_DISPLAY_NAMES[id]} title={PLATFORM_DISPLAY_NAMES[id]} data-mark={setup.marks[id]} data-explained={setup.explained.includes(id)||undefined} onClick={()=>void act({kind:'activate',platform:id})}><PlatformBrandIcon platform={id} /></button>)}
                     {loginState==='unavailable'&&<button type="button" className="welcome-quiet welcome-retry" disabled={busy} onClick={()=>void act({kind:'retry'})}>重试</button>}
                     {managed?.nativeSupported&&!managed.nativeSeparate&&loginState!=='editor_ready'&&<button type="button" className="welcome-quiet welcome-retry" disabled={busy} onClick={()=>void act({kind:'open-official'})}>独立登录窗</button>}
                   </nav>
@@ -268,26 +281,22 @@ export function OnboardingApp() {
               <div className="welcome-footer-left">
                 {step === 0 ? <div className="welcome-count" role="status" aria-live="polite"><span key={picked.length}>{picked.length}</span> / {availablePlatforms.length} 已选</div> :
                   <button type="button" className="welcome-quiet" disabled={busy} onClick={() => {
-                    if(setup){void act({kind:'choose'});return;}
+                    if(setup){void act({kind:'back'});return;}
                     if (step === 1 && reviewIndex > 0) setReviewIndex(reviewIndex - 1);
                     else navigate(step === 2 && picked.length > 0 ? 1 : 0);
                   }}><Icon name="back" size={15} />返回</button>}
               </div>
               <div className="welcome-footer-actions">
-                {step!==2 && <button type="button" className="welcome-quiet" disabled={!setupLoaded||busy} onClick={()=>{
-                  if(setup){void act(step===1?{kind:'next',skip:true}:{kind:'later',selected:picked.filter(isOnboardingPlatform)});return;}
-                  navigate(2);
-                }}>{setup ? step===0?'先进入':'稍后登录' : step===0?'先逛逛':'跳过登录说明'}</button>}
-                {step===0&&<button type="button" className="welcome-next" disabled={!setupLoaded||!picked.length||busy} onClick={()=>{
+                {step===0&&<button type="button" className="welcome-next" disabled={!setupLoaded||!picked.length||busy||!!phaseFromUrl&&!setup} onClick={()=>{
                   if(setup){void act({kind:'begin',selected:picked.filter(isOnboardingPlatform)});return;}
                   setReviewIndex(0);navigate(1);
                 }}>继续 <Icon name="arrow" size={17} /></button>}
-                {step===1&&<button type="button" className="welcome-next" disabled={busy||!!setup&&(!isOnboardingPlatform(active)||setup.marks[active]!=='ready'||loginState!=='editor_ready')}
-                    onClick={()=>setup?void act({kind:'next',skip:false}):nextTip()}>
-                    {setup ? setup.selected.some(id=>!setup.marks[id])?'下一平台':'继续' : reviewIndex+1<picked.length?'下一平台':'继续'} <Icon name="arrow" size={17} />
+                {step===1&&<button type="button" className="welcome-next" disabled={busy||!setupLoaded||!!phaseFromUrl&&!setup||!!setup&&!isOnboardingPlatform(active)}
+                    onClick={()=>setup?void act({kind:'next'}):nextTip()}>
+                    {setup ? (setup.selected.some(id=>id!==active&&!setup.explained.includes(id))?'确认说明，下一平台':'确认说明，继续') : reviewIndex+1<picked.length?'下一平台':'继续'} <Icon name="arrow" size={17} />
                 </button>}
-                {step===2&&setup&&<button type="button" className="welcome-quiet" disabled={busy} onClick={()=>void act({kind:'finish',openModel:false})}>直接进入</button>}
-                {step===2&&<button type="button" className="welcome-next" disabled={busy} onClick={()=>setup?void act({kind:'finish',openModel:true}):window.close()}>
+                {step===2&&setup&&<button type="button" className="welcome-quiet" disabled={busy} onClick={()=>void act({kind:'finish',openModel:false})}>进入工作台</button>}
+                {step===2&&<button type="button" className="welcome-next" disabled={busy||!setupLoaded||!!phaseFromUrl&&!setup} onClick={()=>setup?void act({kind:'finish',openModel:true}):window.close()}>
                   {setup?'进入并配置模型':'进入工作台'} <Icon name="arrow" size={17} />
                 </button>}
               </div>

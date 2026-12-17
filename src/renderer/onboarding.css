@@ -104,6 +104,7 @@ html.onboarding-view-root #root { background: transparent; }
 .welcome-content { min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .welcome-scroll { padding: 33px 34px 28px; min-height: 440px; overflow: auto; flex: 1 1 auto; scrollbar-width: thin; }
 .welcome-pane { animation: welcome-pane-in .39s cubic-bezier(.18,.88,.32,1.18) both; }
+.welcome-stage[data-first-presentation] .welcome-pane { animation: none; }
 @keyframes welcome-pane-in { from { opacity: 0; transform: translate(9px, 4px) scale(.991); } to { opacity: 1; transform: none; } }
 .welcome-pane[data-leaving] { animation: welcome-pane-out .125s ease-in both; }
 @keyframes welcome-pane-out { to { opacity: 0; transform: translateX(-7px) scale(.995); } }
@@ -197,6 +198,6 @@ html.onboarding-view-root #root { background: transparent; }
 .welcome-native-login { display: grid; place-items: center; min-height: 143px; padding: 18px; border-radius: 15px; background: var(--w-plaque); }
 .welcome-native-login p { margin: 0 0 12px; color: var(--w-muted); }
 .welcome-login-list button[data-mark="ready"] { box-shadow: inset 0 -2px var(--w-hot); }
-.welcome-login-list button[data-mark="skipped"] { opacity: .63; }
+.welcome-login-list button[data-explained]:not([data-mark="ready"]) { box-shadow: inset 0 -2px var(--w-soft); }
 .welcome-login-list .welcome-retry { width: auto; height: auto; }
 .welcome-error { color: var(--w-hot); margin: 12px 0 0; font-size: 12px; }

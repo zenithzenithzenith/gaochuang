@@ -12,7 +12,7 @@ test('first-run only starts when a durable record or a genuine new workspace exi
   const record=path.join(root,'onboarding-v1.json');
   assert.equal(state.loadOnboarding(record,true),null);
   const clean=state.loadOnboarding(record,false);
-  assert.deepEqual(clean,{version:1,phase:'choose',selected:[],marks:{},active:null});
+  assert.deepEqual(clean,{version:1,phase:'choose',selected:[],marks:{},explained:[],active:null});
   assert.deepEqual(state.normalizeOnboardingSelection(['xhs','xhs','youtube','douyin','wechat-mp','tiktok','devto','csdn',{}]),['xhs','douyin','csdn']);
   state.saveOnboarding(record,{...state.withOnboardingSelection(clean,['xhs','csdn']),phase:'login',marks:{xhs:'ready'}});
   const resumed=state.loadOnboarding(record,true);
@@ -21,10 +21,37 @@ test('first-run only starts when a durable record or a genuine new workspace exi
   const changed=state.withOnboardingSelection(resumed,['csdn']);
   assert.equal(changed.active,'csdn');
   assert.deepEqual(changed.marks,{});
-  state.saveOnboarding(record,{...changed,phase:'done',marks:{csdn:'skipped'}});
+  assert.equal(state.canFinishOnboarding(changed),false);
+  const explained=state.acknowledgeOnboardingExplanation(changed);
+  assert.equal(explained.phase,'finish');
+  assert.deepEqual(explained.explained,['csdn']);
+  assert.deepEqual(explained.marks,{},'reading the login explanation is not proof of login');
+  assert.equal(state.canFinishOnboarding(explained),true);
+  state.saveOnboarding(record,explained);
+  assert.deepEqual(state.loadOnboarding(record,true),explained,'third step survives relaunch');
+  state.saveOnboarding(record,{...explained,phase:'done'});
   assert.equal(state.loadOnboarding(record,true).phase,'done');
   fs.writeFileSync(record,'{"version":999}');
-  assert.equal(state.loadOnboarding(record,false),null,'unknown versions are left untouched');
+  assert.throws(()=>state.loadOnboarding(record,false),/版本不受支持/);
+  assert.equal(fs.readFileSync(record,'utf8'),'{"version":999}','unknown version is not overwritten');
+});
+
+test('old bypassed progress and damaged markers cannot expose an unconfigured workbench',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'gao-onboarding-reset-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const record=path.join(root,'onboarding-v1.json');
+  const old={version:1,phase:'finish',selected:['xhs','csdn'],marks:{xhs:'skipped',csdn:'skipped'},active:'xhs'};
+  fs.writeFileSync(record,JSON.stringify(old));
+  assert.equal(state.loadOnboarding(record,true).phase,'login');
+  assert.deepEqual(state.loadOnboarding(record,true).explained,[]);
+  fs.writeFileSync(record,JSON.stringify({...old,phase:'done'}));
+  assert.equal(state.loadOnboarding(record,true).phase,'done','do not take over a previously configured profile');
+  fs.writeFileSync(record,JSON.stringify({...old,phase:'done',selected:[]}));
+  assert.equal(state.loadOnboarding(record,true).phase,'choose','zero-platform old bypass does not count');
+  fs.writeFileSync(record,'{damaged');
+  assert.deepEqual(state.loadOnboarding(record,true),state.freshOnboarding());
+  assert.equal(state.acknowledgeOnboardingExplanation(state.freshOnboarding()),null);
+  assert.equal(state.canFinishOnboarding({selected:[],explained:[]}),false);
 });
 
 test('official guide does not accept arbitrary origins, credentials, unsafe protocols or other platform OAuth',()=>{

@@ -8,7 +8,27 @@ assert.ok(dir,'QA_FIRST_RUN_DIR must be an explicit disposable directory');
 fs.mkdirSync(dir,{recursive:true});
 process.argv.push('--data-dir',path.join(dir,'userdata'));
 app.commandLine.appendSwitch('proxy-server','http://127.0.0.1:9');
-const report=(value)=>fs.writeFileSync(path.join(dir,phase+'.json'),JSON.stringify(value,null,2));
+let firstFrame;
+let frameFailure;
+const report=(value)=>fs.writeFileSync(path.join(dir,phase+'.json'),JSON.stringify({...value,...(firstFrame?{firstFrame}:{}),...(frameFailure?{frameFailure}:{})},null,2));
+// Record the real show event, not a later screenshot after the workbench could have flashed.
+app.on('browser-window-created',(_event,w)=>{
+  w.once('show',()=>{
+    if(!w.webContents.getURL().includes('view=onboarding')||firstFrame)return;
+    firstFrame={
+      visibleWindows:BaseWindow.getAllWindows().filter(x=>x.isVisible()).map(x=>x.id),guideId:w.id,
+      workbenchRenderers:webContents.getAllWebContents().map(x=>x.getURL()).filter(x=>x.endsWith('/index.html')||/view=(dock|creator)/.test(x)),
+      recordAtShow:state().phase
+    };
+    void w.webContents.executeJavaScript("(()=>{const pane=document.querySelector('.welcome-pane');return {header:document.querySelector('.welcome-top-label')?.innerText,step:document.querySelector('.welcome-steps li[aria-current=step] span:last-child')?.innerText,opacity:pane?Number(getComputedStyle(pane).opacity):null};})()").then(view=>{firstFrame.presentation=view;}).catch(e=>{frameFailure=String(e);});
+    if(process.env.QA_FIRST_RUN_CAPTURE==='1')void w.webContents.capturePage().then(img=>{
+      const name=phase+'-first-frame.png';
+      if(img.isEmpty())throw Error('empty first visible guide capture');
+      fs.writeFileSync(path.join(dir,name),img.toPNG());
+      firstFrame.image=name;
+    }).catch(e=>{frameFailure=String(e);});
+  });
+});
 const opened=[], modelCalls=[];
 const fixtureDoc=(html)=>new Response('<!DOCTYPE html><meta charset=utf-8><style>body{margin:18px;color:#16181c;font:16px sans-serif}main{margin:0 auto;max-width:720px}input,textarea,[contenteditable]{display:block;padding:8px;min-height:26px;border:1px solid #aaa;margin:10px}input{width:75%}.tiptap{height:130px}</style><main>'+html+'</main>',{headers:{'Content-Type':'text/html; charset=utf-8'}});
 const PARTS=['persist:gaochuang-prod','persist:gaochuang-douyin','persist:gaochuang-kuaishou','persist:gaochuang-bilibili','persist:gaochuang-wechat-channels','persist:gaochuang-juejin','persist:gaochuang-zhihu'];
@@ -19,7 +39,8 @@ app.whenReady().then(()=>{
     if(url.hostname==='creator.xiaohongshu.com'){
       return fixtureDoc('<div id="fixture-content"></div><script>const key="isolated-fixture-login";const panel=document.querySelector("#fixture-content");if(!localStorage.getItem(key)){panel.innerHTML="<h2>扫码登录（隔离测试页面）</h2><button id=fixture-phone>模拟手机确认</button>";document.querySelector("#fixture-phone").onclick=()=>{localStorage.setItem(key,"yes");location.reload();};}else {const photo=localStorage.getItem("isolated-photo-mode")==="yes"&&new URL(location.href).searchParams.get("target")==="image";panel.innerHTML=(photo?"<button aria-selected=true>上传图文</button><input type=file accept=image/*><div class=img-preview></div>":"<button aria-selected=true>写长文</button>")+"<input placeholder=填写标题 class=creator-title><div class=tiptap contenteditable=true></div><button id=never-publish>发布</button>";document.querySelector("#never-publish").onclick=()=>localStorage.setItem("unsafe-publish","yes");if(photo){const input=document.querySelector("input[type=file]");input.onchange=()=>{const p=document.querySelector(".img-preview");p.replaceChildren();for(const f of input.files){const im=new Image();im.width=160;im.height=120;im.src=URL.createObjectURL(f);p.append(im);}};}}</script>');
     }
-    if(url.hostname==='editor.csdn.net')return fixtureDoc('<h2>请登录（隔离测试页面）</h2>');
+    if(url.hostname==='editor.csdn.net')return Response.redirect('https://passport.csdn.net/login',302);
+    if(url.hostname==='passport.csdn.net')return fixtureDoc('<h2>请先登录（隔离测试页面）</h2>');
     return fixtureDoc('<h2>请先登录（隔离测试页面）</h2>');
   });
   session.fromPartition('gaochuang-model-requests').protocol.handle('https',async req=>{
@@ -38,25 +59,50 @@ async function button(wc,label) {
   return dom(wc,"(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==="+JSON.stringify(label)+"&&!x.disabled);if(b)b.click();return !!b;})()");
 }
 function state(){return JSON.parse(fs.readFileSync(path.join(dir,'workspace','onboarding-v1.json'),'utf8'));}
+const findWorkspace=()=>webContents.getAllWebContents().find(w=>w.getURL().endsWith('/index.html')&&!w.isLoadingMainFrame());
+const guideOnly=guide=>{
+  assert.equal(findWorkspace(),undefined,'no workbench renderer during onboarding');
+  assert.ok(!webContents.getAllWebContents().some(w=>/view=(dock|creator)/.test(w.getURL())),'no workbench panels before completion');
+  assert.ok(BaseWindow.getAllWindows().filter(w=>w.isVisible()).every(w=>w.id===guide.id),'guide is the only visible app window');
+};
 async function run(){
-  const ui=await until(()=>webContents.getAllWebContents().find(w=>w.getURL().endsWith('/index.html')&&!w.isLoadingMainFrame()),'workbench');
   if(phase==='done'){
+    const ui=await until(findWorkspace,'completed workbench');
     await wait(2100);
     assert.equal(findGuide(),undefined,'completed startup should not reopen first-run');
     assert.equal(state().phase,'done');
     assert.deepEqual(await dom(ui,"gaoChuangApi.loadProject().then(p=>p.openPlatforms)"),['xhs','csdn']);
-    assert.ok(opened.every(h=>h==='creator.xiaohongshu.com'||h==='editor.csdn.net'),JSON.stringify(opened));
+    assert.ok(opened.every(h=>h==='creator.xiaohongshu.com'||h==='editor.csdn.net'||h==='passport.csdn.net'),JSON.stringify(opened));
     report({passed:true,phase,opened:[...new Set(opened)]});app.exit(0);return;
   }
   const g=await until(findGuide,'first-run guide');
   const guide=g.webContents;
+  await until(()=>frameFailure||firstFrame?.presentation&&(process.env.QA_FIRST_RUN_CAPTURE!=='1'||firstFrame.image),'first shown guide frame');
+  assert.equal(frameFailure,undefined);
+  assert.deepEqual(firstFrame.visibleWindows,[firstFrame.guideId],'first show exposes only the guide');
+  assert.deepEqual(firstFrame.workbenchRenderers,[],'no window or panels existed at first show');
+  assert.equal(firstFrame.recordAtShow,state().phase);
+  assert.deepEqual(firstFrame.presentation,{header:'首次设置',step:{choose:'选择平台',login:'登录说明',finish:'认识工作台'}[state().phase],opacity:1},'first shown frame is the hydrated opaque guide pane for the saved step');
   const get=()=>dom(guide,"gaochuangOnboarding.act({kind:'get'}).then(r=>r.view)");
   await until(async()=>!!(await get()).setup,'managed setup');
-  assert.deepEqual(await dom(ui,"gaoChuangApi.loadProject().then(p=>p.openPlatforms)"),[]);
+  guideOnly(g);
+  assert.equal(await dom(guide,"/先进入|稍后登录|跳过登录说明|先逛逛/.test(document.body.innerText)"),false);
+  if(phase==='pick'){
+    await until(()=>dom(guide,"!document.querySelector('[data-platform=xhs]').disabled"),'selection enabled');
+    await dom(guide,"document.querySelector('[data-platform=xhs]').click();window.close();true").catch(()=>false);
+    assert.deepEqual(state().selected,['xhs'],'toggle is durable before immediate close');
+    assert.equal(state().phase,'choose');
+    report({passed:true,phase,stage:state()});
+    return;
+  }
   if(phase==='choose'){
     assert.deepEqual(opened,[],'no platforms opened before first choice');
     await until(()=>dom(guide,"!document.querySelector('[data-platform=xhs]').disabled"),'selection enabled');
-    await dom(guide,"document.querySelector('[data-platform=xhs]').click();document.querySelector('[data-platform=csdn]').click();true");
+    assert.equal(await dom(guide,"gaochuangOnboarding.act({kind:'finish',openModel:false}).then(r=>!!r.error)"),true);
+    assert.equal(await dom(guide,"gaochuangOnboarding.act({kind:'later',selected:[]}).then(r=>!!r.error)"),true);
+    assert.equal(await dom(guide,"gaochuangOnboarding.act({kind:'begin',selected:[]}).then(r=>!!r.error)"),true);
+    if(state().selected.includes('xhs')) assert.equal(await dom(guide,"document.querySelector('[data-platform=xhs]').getAttribute('aria-pressed')"),'true','selection resumes exactly');
+    await dom(guide,"for(const p of ['xhs','csdn']){const b=document.querySelector('[data-platform='+p+']');if(b.getAttribute('aria-pressed')!=='true')b.click();}true");
     await until(()=>button(guide,'继续'),'enter login by button');
     const site=await until(()=>findPlatform('creator.xiaohongshu.com'),'selected real WebContents created');
     await until(()=>dom(site,"!!document.querySelector('#fixture-phone')"),'login page DOM');
@@ -66,26 +112,42 @@ async function run(){
     assert.deepEqual(state().selected,['xhs','csdn']);
     assert.equal(state().phase,'login');
     assert.ok(!opened.includes('editor.csdn.net'),'only the current platform should be contacted');
+    guideOnly(g);
     report({passed:true,phase,opened:[...new Set(opened)],stage:state(),officialShellIsReal:true});g.close();return;
   }
-  if(phase!=='resume')throw Error('unknown phase');
+  if(phase!=='resume'&&phase!=='finish')throw Error('unknown phase');
   assert.deepEqual(state().selected,['xhs','csdn']);
-  assert.equal(state().phase,'login','restart should resume actual login');
-  const site=await until(()=>findPlatform('creator.xiaohongshu.com'),'resumed selected login');
-  await until(()=>dom(site,"!!document.querySelector('#fixture-phone')"),'fixture SMS/QR stage');
-  await dom(site,"document.querySelector('#fixture-phone').click();true");
-  await until(async()=>(await get()).setup?.marks.xhs==='ready','DOM backed readiness');
-  await until(()=>button(guide,'下一平台'),'advance by actual button');
-  await until(()=>findPlatform('editor.csdn.net'),'second platform opens in order');
-  await until(()=>button(guide,'稍后登录'),'skip selected account');
+  if(phase==='resume'){
+    assert.equal(state().phase,'login','restart should resume actual login');
+    assert.equal(await dom(guide,"gaochuangOnboarding.act({kind:'next',skip:true}).then(r=>!!r.error)"),true,'obsolete skip IPC is rejected');
+    const site=await until(()=>findPlatform('creator.xiaohongshu.com'),'resumed selected login');
+    await until(()=>dom(site,"!!document.querySelector('#fixture-phone')"),'fixture SMS/QR stage');
+    await dom(site,"document.querySelector('#fixture-phone').click();true");
+    await until(async()=>(await get()).setup?.marks.xhs==='ready','DOM backed readiness');
+    await until(()=>button(guide,'确认说明，下一平台'),'advance by actual button');
+    await until(()=>findPlatform('passport.csdn.net'),'second platform opens in order');
+    await until(async()=>(await get()).live==='login_required','honest second platform login result');
+    await until(()=>button(guide,'确认说明，继续'),'explicitly acknowledge second explanation');
+    await until(async()=>(await get()).setup?.phase==='finish','third step');
+    guideOnly(g);
+    if(process.env.QA_FIRST_RUN_CLOSE_FINISH==='1'){
+      assert.deepEqual(state().explained,['xhs','csdn']);
+      report({passed:true,phase,stage:state(),workbenchNotCreated:true});g.close();return;
+    }
+  }else{
+    assert.equal(state().phase,'finish','third step restores directly after relaunch');
+    assert.deepEqual(opened,[],'finish should not bootstrap platform websites before user enters');
+  }
   await until(()=>button(guide,'进入并配置模型'),'third-step handoff');
   await until(()=>g.isDestroyed(),'gate closed after successful persistence');
   assert.equal(state().phase,'done');
-  assert.deepEqual(state().marks,{xhs:'ready',csdn:'skipped'});
+  assert.deepEqual(state().explained,['xhs','csdn']);
+  assert.deepEqual(state().marks,{xhs:'ready'});
+  const ui=await until(findWorkspace,'workbench created after guide');
   assert.deepEqual(await dom(ui,"gaoChuangApi.loadProject().then(p=>p.openPlatforms)"),['xhs','csdn']);
   const dock=await until(()=>webContents.getAllWebContents().find(w=>w.getURL().includes('view=dock')),'left dock');
   await until(()=>dom(dock,"!!document.querySelector('.ct-models')"),'actual model settings drawer');
-  assert.ok(opened.every(h=>h==='creator.xiaohongshu.com'||h==='editor.csdn.net'),JSON.stringify(opened));
+  assert.ok(opened.every(h=>h==='creator.xiaohongshu.com'||h==='editor.csdn.net'||h==='passport.csdn.net'),JSON.stringify(opened));
   if(process.env.QA_FIRST_RUN_WORKFLOW!=='1'){
     report({passed:true,phase,opened:[...new Set(opened)],stage:state(),modelsDrawer:true,modelCalls});app.exit(0);return;
   }
