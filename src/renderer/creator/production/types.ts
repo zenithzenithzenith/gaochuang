@@ -258,6 +258,7 @@ export interface EditorModuleProps {
   notice?: string | null;
   noticePlatform?: PlatformId | null;
   noticeOk?: boolean;
+  noticeLocalPreview?: boolean;
 }
 
 /* ======================= 素材 ======================= */
@@ -345,6 +346,10 @@ export interface CreatorComposerProps {
   instruction: string;
   attachments: ComposerAttachment[];
   activeRun: CreatorRunSnapshot | null;
+  modelAccess?: import('./model-experience').ComposerModelAccess;
+  onOpenModelSettings?: () => void;
+  loadingDemo?: boolean;
+  onLoadDemoAssets?: () => void;
   submitting?: boolean;
   readOnly?: boolean;
   onReviewDraft?: (platformId: PlatformId) => void;

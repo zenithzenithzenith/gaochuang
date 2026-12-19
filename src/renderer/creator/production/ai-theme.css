@@ -74,6 +74,32 @@
   color: var(--text-primary);
 }
 
+/* Show the no-Key path before users submit; match the creator drawer’s own palette. */
+.ct-composer-dock.is-open .ct-model-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  margin-inline-end: 24px; /* leave space for the existing close control */
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--status-warn-text, #b45309) 26%, transparent);
+  color: var(--status-warn-text, #b45309);
+  background: color-mix(in srgb, var(--status-warn-text, #b45309) 8%, transparent);
+}
+.ct-composer-dock.is-open .ct-model-entry > div { min-width: 0; }
+.ct-composer-dock.is-open .ct-model-entry strong { display: block; font-size: 12px; }
+.ct-composer-dock.is-open .ct-model-entry span { display: block; font-size: 11px; color: var(--text-secondary); }
+.ct-composer-dock.is-open .ct-model-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+  max-inline-size: 52%;
+}
+.ct-composer-dock.is-open .ct-model-entry button { flex-shrink: 0; }
+
 /* 内容区：输入区权重最高 */
 .ct-composer-dock.is-open .ct-composer-body {
   flex: 1 1 auto;

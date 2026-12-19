@@ -4,6 +4,7 @@ import { summarizeComposerRun } from '../../../shared/composer-progress';
 import { PlatformBrandIcon } from '../../components/PlatformBrandIcon';
 import { CreatorIcon } from '../Icon';
 import { MaterialPreviewCard } from './MaterialPreviewCard';
+import { isLocalGeneratedResult, isLocalPreviewAccess, LOCAL_PREVIEW_LABEL } from './model-experience';
 import type {
   ComposerAttachment,
   CreatorComposerProps,
@@ -34,7 +35,7 @@ const PAGE_STATE_LABEL: Record<WorkspacePlatformCard['pageState'], string> = {
 
 function runTone(result: CreatorPlatformResult): string {
   if (result.status === 'succeeded') {
-    return (result.factCheck?.missingCommands?.length ?? 0) > 0 ? 'is-warn' : 'is-ok';
+    return isLocalGeneratedResult(result) || (result.factCheck?.missingCommands?.length ?? 0) > 0 ? 'is-warn' : 'is-ok';
   }
   if (result.status === 'unchanged') return 'is-warn';
   if (result.status === 'running' || result.status === 'pending') return 'is-testing';
@@ -100,6 +101,10 @@ export const CreatorComposer = ({
   instruction,
   attachments,
   activeRun,
+  modelAccess,
+  onOpenModelSettings,
+  loadingDemo = false,
+  onLoadDemoAssets,
   submitting = false,
   readOnly = false,
   onReviewDraft,
@@ -130,14 +135,23 @@ export const CreatorComposer = ({
   const summary = summarizeComposerRun(activeRun);
   const hasRunning = (summary?.running ?? 0) > 0;
   const platformForReview = summary?.platformForReview;
-  const runStatus = summary && (hasRunning ? summary.label : [
-    summary.review > 0 && `${summary.review} 份待确认`,
+  const localPreview = isLocalPreviewAccess(modelAccess);
+  const localResults = activeRun?.platformIds.filter(platform => isLocalGeneratedResult(activeRun.results[platform])).length ?? 0;
+  const localTextReady = availableNotes.some(note =>
+    (note.kind === 'text' || note.kind === 'link') && note.content.trim() && selectedMaterialIds.includes(note.id)
+  );
+  const runStatus = summary && (hasRunning ? localPreview ? '正在制作本地示例…' : summary.label : [
+    localResults > 0 && `${localResults} 份本地示例（非 AI 生成）`,
+    summary.review - localResults > 0 && `${summary.review - localResults} 份待确认`,
     summary.unchanged > 0 && `${summary.unchanged} 项未改动`,
     summary.unfinished > 0 && `${summary.unfinished} 项未完成`
   ].filter(Boolean).join(' · '));
   const blockedReason = readOnly ? '当前项目为只读' : submitting ? '正在提交…' :
     hasRunning ? '当前任务完成或取消后，可再次创作' :
+    modelAccess === 'checking' ? '正在读取模型设置…' :
+    modelAccess === 'key-required' || modelAccess === 'unavailable' ? '请先配置可用的外部模型' :
     selectedPlatforms.length === 0 ? '请先选择目标平台' :
+    localPreview && !localTextReady ? '请选择文本素材或选用内置示例' :
     !instruction.trim() && selectedMaterialIds.length === 0 ? '请填写指令或选择素材' : '';
   const canSubmit = !blockedReason;
   const runningResults = activeRun
@@ -198,6 +212,28 @@ export const CreatorComposer = ({
 
         <div className="ct-composer-body">
           <div className="ct-composer-scroll">
+            {modelAccess && modelAccess !== 'ready' && modelAccess !== 'checking' && (
+              <div className="ct-model-entry" role="status">
+                <div>
+                  <strong>{modelAccess === 'local-only' ? '当前为仅本地模式' :
+                    modelAccess === 'unavailable' ? '暂时无法读取模型设置' : '尚未配置可用的外部模型'}</strong>
+                  <span>{localPreview
+                    ? localTextReady
+                      ? '可用选中的素材体验本地示例，不调用 AI。'
+                      : '可选用内置示例，或勾选自己的文字素材。不会调用 AI。'
+                    : '配置 API Key 和模型后才能生成 AI 草稿。'}</span>
+                </div>
+                <div className="ct-model-entry-actions">
+                  {localPreview && !localTextReady && onLoadDemoAssets && (
+                    <button type="button" className="ct-btn ct-btn-ghost ct-btn-xs" disabled={readOnly || loadingDemo || hasRunning}
+                      onClick={onLoadDemoAssets}>{loadingDemo ? '正在加载示例…' : '选用内置示例'}</button>
+                  )}
+                  {onOpenModelSettings && <button type="button" className="ct-btn ct-btn-soft ct-btn-xs" onClick={onOpenModelSettings}>
+                    配置模型
+                  </button>}
+                </div>
+              </div>
+            )}
             <div className="ct-ai-input-row gc-molten-hover gc-clay-input">
               <textarea
                 ref={textareaRef}
@@ -211,7 +247,7 @@ export const CreatorComposer = ({
                   if (event.key !== 'Enter' || event.shiftKey) return;
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   event.preventDefault();
-                  if (!event.repeat && canSubmit) onSubmitRun();
+                  if (!event.repeat && canSubmit && !localPreview) onSubmitRun();
                 }}
               />
             </div>
@@ -357,7 +393,7 @@ export const CreatorComposer = ({
                             }`}
                             aria-hidden="true"
                           />
-                          {RUN_STATUS_LABEL[result.status]}
+                          {isLocalGeneratedResult(result) ? LOCAL_PREVIEW_LABEL : RUN_STATUS_LABEL[result.status]}
                         </span>
                         <span className="ct-run-board-note">
                           {result.conflictWithManualEdit
@@ -405,13 +441,13 @@ export const CreatorComposer = ({
                 {blockedReason}
               </span>
             )}
-            {!blockedReason && !runStatus && (
+            {!blockedReason && !runStatus && !localPreview && (
               <span className="ct-composer-hint" aria-hidden="true">
                 <kbd className="ct-kbd">↵</kbd> 发送 · <kbd className="ct-kbd">⇧</kbd><kbd className="ct-kbd">↵</kbd> 换行
               </span>
             )}
             <span className="ct-sr-only">
-              Enter 发送，Shift 加 Enter 换行；中文输入法组合期间不触发提交
+              {localPreview ? '请使用体验本地示例按钮；Shift 加 Enter 换行' : 'Enter 发送，Shift 加 Enter 换行；中文输入法组合期间不触发提交'}
             </span>
             <div className="ct-composer-actions">
               {hasRunning && <button type="button" className="ct-text-btn" onClick={() => onCancelRun()}>取消任务</button>}
@@ -436,7 +472,7 @@ export const CreatorComposer = ({
                 onClick={onSubmitRun}
               >
                 <CreatorIcon name="sparkle" size={16} />
-                {submitting ? '提交中…' : hasRunning ? '创作中…' : '开始创作'}
+                {submitting ? '提交中…' : hasRunning ? (localPreview ? '制作示例中…' : '创作中…') : localPreview ? '体验本地示例' : '开始创作'}
               </button>
             </div>
           </footer>

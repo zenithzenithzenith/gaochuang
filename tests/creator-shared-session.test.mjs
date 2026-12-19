@@ -4,6 +4,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CreatorOrchestrator } from '../dist-electron/main/creator-orchestrator.js';
+import { preparePlainTextDraftForPlatform } from '../dist-electron/shared/markdown-plain.js';
 import { ProjectDiskStore } from '../dist-electron/main/project-disk-store.js';
 import { CreatorSessionStore } from '../dist-electron/main/creator-session-store.js';
 import { createModelRequestLimiter } from '../dist-electron/main/services/model-request-limiter.js';
@@ -44,7 +45,11 @@ test('six platforms use one article and preserve unrelated drafts and target tit
   const end=await f.orch.waitForRun(run.requestId);
   assert.equal(f.calls,1);
   assert.ok(ids.every(id=>end.results[id].status==='succeeded'));
-  assert.ok(ids.every(id=>f.project.drafts[id].body===body));
+  for (const id of ids) {
+    assert.equal(f.project.drafts[id].body, preparePlainTextDraftForPlatform(id, {title:'',body}).body);
+  }
+  assert.equal(f.project.drafts.csdn.body,body);
+  assert.doesNotMatch(f.project.drafts.xhs.body,/^#+\s/m);
   assert.ok(f.project.drafts.xhs.title.length<=20);
   assert.deepEqual(f.project.drafts.tiktok,other);
 });

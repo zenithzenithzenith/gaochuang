@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="1024" height="1024">
+<title>稿窗 · 折页 G</title>
+<defs>
+<linearGradient id="gc-cap" x1="32%" y1="15%" x2="85%" y2="28%">
+<stop offset="0%" stop-color="#728197"/>
+<stop offset="18%" stop-color="#9faec2"/>
+<stop offset="65%" stop-color="#e5ebf5"/>
+<stop offset="95%" stop-color="#f8faff"/>
+</linearGradient>
+<linearGradient id="gc-back" x1="25%" y1="0%" x2="79%" y2="100%">
+<stop offset="0%" stop-color="#ffffff"/>
+<stop offset="25%" stop-color="#f1f6ff"/>
+<stop offset="62%" stop-color="#a4b4cb"/>
+<stop offset="84%" stop-color="#67758c"/>
+<stop offset="100%" stop-color="#4f5971"/>
+</linearGradient>
+<linearGradient id="gc-base" x1="15%" y1="80%" x2="70%" y2="60%">
+<stop offset="0%" stop-color="#ffffff"/>
+<stop offset="46%" stop-color="#c6d1e2"/>
+<stop offset="82%" stop-color="#8595ae"/>
+<stop offset="100%" stop-color="#65728a"/>
+</linearGradient>
+<linearGradient id="gc-turn" x1="25%" y1="100%" x2="70%" y2="10%">
+<stop offset="0%" stop-color="#8494ab"/>
+<stop offset="38%" stop-color="#d9e1ed"/>
+<stop offset="73%" stop-color="#ffffff"/>
+<stop offset="100%" stop-color="#f7eae9"/>
+</linearGradient>
+<linearGradient id="gc-fire" x1="0%" y1="40%" x2="100%" y2="50%">
+<stop offset="0%" stop-color="#ffae83"/>
+<stop offset="12%" stop-color="#ff7041"/>
+<stop offset="38%" stop-color="#ff4626"/>
+<stop offset="70%" stop-color="#fc321e"/>
+<stop offset="99%" stop-color="#bf170d"/>
+</linearGradient>
+<linearGradient id="gc-core" x1="100%" y1="5%" x2="5%" y2="90%">
+<stop offset="0%" stop-color="#8e210d"/>
+<stop offset="43%" stop-color="#ff4824"/>
+<stop offset="74%" stop-color="#ff764c"/>
+<stop offset="100%" stop-color="#ffd6aa"/>
+</linearGradient>
+<linearGradient id="gc-app" x1="15%" y1="0%" x2="87%" y2="100%">
+<stop offset="0%" stop-color="#2c3037"/>
+<stop offset="48%" stop-color="#16181d"/>
+<stop offset="100%" stop-color="#090a0e"/>
+</linearGradient>
+</defs>
+<path id="sheet-1" d="M12 30Q12 11 31 11H69.5Q89 11 89 31H30Z" fill="url(#gc-cap)"/>
+<path id="sheet-2" d="M11 30Q11 11 30 11H51L31 31V72H11Z" fill="url(#gc-back)"/>
+<path id="sheet-3" d="M11 70V49L31 69H74L70 89H30Q11 89 11 70Z" fill="url(#gc-base)"/>
+<path id="sheet-4" d="M89 44V70Q89 89 70 89H49L69 69V44Z" fill="url(#gc-turn)"/>
+<path id="sheet-5" d="M40 57L52 45Q53 44 56 44H89L69 57Z" fill="url(#gc-fire)"/>
+</svg>

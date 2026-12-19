@@ -1,3 +1,4 @@
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -1324,6 +1325,7 @@ export async function fillWechatChannelsDraft(
   media: VideoDraftMedia,
   options?: WebVideoFillOptions
 ): Promise<AdapterResult> {
+  draft = preparePlainTextDraftForPlatform('wechat-channels', draft);
   const validation = validateWechatChannelsDraft(draft, media);
   if (!validation.valid || !media.videoPath) {
     return {
@@ -1710,6 +1712,7 @@ export async function saveWechatChannelsDraft(
   draft: PlatformDraft,
   _media: VideoDraftMedia
 ): Promise<AdapterResult> {
+  draft = preparePlainTextDraftForPlatform('wechat-channels', draft);
   await activateWechatChannelsLifecycle(wc);
   const snap = await snapshotWechatChannelsDom(wc);
   if (snap.state === 'login_required') {
@@ -1824,6 +1827,7 @@ export async function verifyWechatChannelsReopenedDraft(
   media: VideoDraftMedia,
   receipt?: WechatChannelsDraftReceipt | null
 ): Promise<AdapterResult> {
+  draft = preparePlainTextDraftForPlatform('wechat-channels', draft);
   await activateWechatChannelsLifecycle(wc);
   const snap = await snapshotWechatChannelsDom(wc);
   if (snap.state === 'login_required') {

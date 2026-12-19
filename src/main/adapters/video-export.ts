@@ -1,3 +1,4 @@
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PublishBundleMissingAsset } from '../../shared/video-adapters';
@@ -111,6 +112,7 @@ export async function exportVideoPublishBundle(
   media: VideoDraftMedia,
   exportsRootDir: string
 ): Promise<VideoExportBundleResult> {
+  draft = preparePlainTextDraftForPlatform(platform, draft);
   try {
     const bundleDir = await createPublishBundleDirectory(exportsRootDir, platform, draft.title);
     const allocateName = createBundleNameAllocator(['caption.txt', 'manifest.json']);

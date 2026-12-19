@@ -470,6 +470,8 @@ export interface GaoChuangApi {
 
   // Agent settings & legacy generation compatibility
   getModelSettings: () => Promise<ModelSettingsView>;
+  openModelSettings: () => void;
+  onModelSettingsChanged: (cb: (view: ModelSettingsView) => void) => () => void;
   changeModelSettings: (action: ModelSettingsAction) => Promise<ModelSettingsActionResult>;
   discoverModels: (target: string | ConnectionTarget) => Promise<ModelDiscoveryResult>;
   testModelConnection: (target: string | ConnectionTarget) => Promise<ConnectionTestSummary>;

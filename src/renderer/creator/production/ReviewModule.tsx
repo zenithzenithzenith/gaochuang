@@ -6,6 +6,7 @@ import { CreatorIcon } from '../Icon';
 import { EditorPlatformStrip } from '../../components/EditorPlatformStrip';
 import { useUtilityContentMotion } from '../../components/utility-motion';
 import { diffTextLines, summarizeDiff } from './diff';
+import { LOCAL_PREVIEW_LABEL } from './model-experience';
 import type { ReviewModuleProps, WorkspacePlatformCard } from './types';
 import type { DraftRevision, PlatformDraft, PlatformId } from '../../../shared/types';
 import './review-theme.css';
@@ -21,7 +22,7 @@ const PAGE_STATE_LABEL: Record<WorkspacePlatformCard['pageState'], string> = {
 function sourceLabel(draft: PlatformDraft | null): string {
   if (!draft) return '尚无稿件';
   if (draft.generatedBy === 'manual') return '手动编辑';
-  if (draft.generatedBy === 'structured-local') return '本地结构化生成';
+  if (draft.generatedBy === 'structured-local') return LOCAL_PREVIEW_LABEL;
   return draft.modelLabel || '外部模型生成';
 }
 

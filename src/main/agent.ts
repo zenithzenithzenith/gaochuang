@@ -15,12 +15,14 @@ import {
   normalizeSingleLineTitle as normalizeAtomicSingleLineTitle
 } from '../shared/title-normalizer';
 import { KUAISHOU_LIMITS } from '../shared/video-adapters';
+import { markdownInlineToPlainText } from '../shared/markdown-plain';
 
 const LOCAL_MODEL_LABEL = '本地结构化生成器（未连接外部大模型）';
 const LLM_TIMEOUT_MS = 45_000;
 
 interface ParsedMaterial {
   title: string;
+  intro: string;
   highlights: string[];
   versions: string[];
   commands: string[];
@@ -78,11 +80,46 @@ function extractMaterialTitle(material: ReleaseMaterial): string {
   return '版本更新说明';
 }
 
-function parseMaterial(material: ReleaseMaterial): ParsedMaterial {
-  const facts = extractMaterialFacts(material.content);
-  const title = extractMaterialTitle(material);
-  const withoutCode = material.content.replace(/```[\s\S]*?```/g, '\n');
+/** Local templates extract facts, not editorial notes or picture instructions. */
+function stripLocalEditorialNotes(input: string): string {
+  const clean: string[] = [];
+  let mediaHeadingDepth = 0;
+  let fence: string | undefined;
+  for (const line of input.split(/\r?\n/)) {
+    const fenceMatch = line.match(/^\s{0,3}(\x60{3,}|~{3,})/);
+    if (fence) {
+      if (!mediaHeadingDepth) clean.push(line);
+      if (fenceMatch?.[1]?.startsWith(fence)) fence = undefined;
+      continue;
+    }
+    if (fenceMatch) {
+      fence = fenceMatch[1];
+      if (!mediaHeadingDepth) clean.push(line);
+      continue;
+    }
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (heading) {
+      const depth = heading[1].length;
+      if (mediaHeadingDepth && depth > mediaHeadingDepth) continue;
+      mediaHeadingDepth = /^(?:图片|配图|插图|截图)(?:说明|建议|占位符|与核对位置)?$/.test(heading[2].trim()) ? depth : 0;
+    }
+    if (mediaHeadingDepth || /^\s*(?:>\s*)?(?:写作要求|写作重点|写作聚焦|配图说明)\s*[:：]/.test(line)) continue;
+    clean.push(line);
+  }
+  return clean.join('\n');
+}
 
+function parseMaterial(material: ReleaseMaterial): ParsedMaterial {
+  const source = stripLocalEditorialNotes(material.content);
+  const facts = extractMaterialFacts(source);
+  const title = markdownInlineToPlainText(extractMaterialTitle(material)).trim();
+  const withoutCode = source.replace(/```[\s\S]*?```/g, '\n');
+
+  const topMatter = withoutCode.split(/^\s*#{2,6}\s+/m, 1)[0] ?? '';
+  const intro = topMatter.split(/\r?\n/).map(line => line.trim()).find(line =>
+    line.length >= 10 && line.length <= 300 && !/^(?:#+\s|>|[-*+]\s|\d+[.)]\s)/.test(line)
+  ) ?? '';
+  const constraints = facts.constraints.filter(line => !intro || !intro.includes(line));
   const highlights: string[] = [];
   const seen = new Set<string>();
 
@@ -91,7 +128,8 @@ function parseMaterial(material: ReleaseMaterial): ParsedMaterial {
     if (!trimmed || trimmed.startsWith('#')) continue;
     const bulletMatch = trimmed.match(/^(?:[-*+]|\d+[.)])\s+(.+)$/);
     const candidate = (bulletMatch?.[1] ?? trimmed).trim();
-    if (candidate.length < 6 || candidate.length > 160) continue;
+    if (candidate === intro || candidate.length < 6 || candidate.length > 160) continue;
+    if (/^(?:本地|在本地).{0,28}执行(?:以下|下列)命令[:：]$/.test(candidate)) continue;
     if (/^[^。；;!?！？]{1,12}[：:]$/.test(candidate)) continue;
     // Avoid duplicating pure constraint lines in highlights if we already have them in constraints
     const isConstraint = facts.constraints.some(
@@ -108,10 +146,11 @@ function parseMaterial(material: ReleaseMaterial): ParsedMaterial {
 
   return {
     title,
+    intro,
     highlights,
     versions: facts.versions,
     commands: facts.commands,
-    constraints: facts.constraints,
+    constraints,
     imageNames: material.images.map((img) => img.name).filter(Boolean)
   };
 }
@@ -154,22 +193,22 @@ function buildLocalXhsDraft(
   const title = composeStructuredTitle({
     baseTitle: parsed.title,
     primaryVersion,
-    suffixes: ['实测'],
+    suffixes: ['速览'],
     maxChars: 20,
-    fallbackTitle: '新版本实测分享',
+    fallbackTitle: '版本速览',
     protectedVersions: parsed.versions
   });
 
   const paragraphs: string[] = [];
   const versionLine =
     parsed.versions.length > 0
-      ? `这次整理了 ${parsed.title}（涉及 ${parsed.versions.join('、')}），把重点体验和避坑点一次性说清楚。`
-      : `这次整理了 ${parsed.title} 的核心更新和实操要点，分享给一起做内容同步的朋友。`;
+      ? `这次整理了 ${parsed.title}（涉及 ${parsed.versions.join('、')}）。`
+      : `这次整理了 ${parsed.title} 的主要更新。`;
   paragraphs.push(versionLine);
 
   if (parsed.highlights.length > 0) {
-    const topHighlights = parsed.highlights.slice(0, 4).map((h) => `• ${h}`).join('\n');
-    paragraphs.push(`实测最好用的几个点：\n${topHighlights}`);
+    const topHighlights = parsed.highlights.slice(0, /简要|简短|精简|短文/.test(instruction ?? '') ? 2 : 4).map((h) => `• ${h}`).join('\n');
+    paragraphs.push(`本次更新：\n${topHighlights}`);
   }
 
   if (parsed.commands.length > 0) {
@@ -180,14 +219,6 @@ function buildLocalXhsDraft(
   if (parsed.constraints.length > 0) {
     const constraintLines = parsed.constraints.slice(0, 5).map((c) => `- ${c}`).join('\n');
     paragraphs.push(`使用前先看清这几条限制，免得踩坑：\n${constraintLines}`);
-  }
-
-  if (parsed.imageNames.length > 0) {
-    paragraphs.push(`配图建议按顺序放：${parsed.imageNames.join('、')}，方便对照界面核对。`);
-  }
-
-  if (instruction?.trim()) {
-    paragraphs.push(`补充说明：${instruction.trim()}`);
   }
 
   return {
@@ -212,48 +243,24 @@ function buildLocalCsdnDraft(
     : `${parsed.title}：功能解析与实操说明`;
 
   const sections: string[] = [];
-  sections.push(`# ${title}`);
-
-  if (instruction?.trim()) {
-    sections.push(`> 写作要求：${instruction.trim()}`);
+  const brief = /简要|简短|精简|短文/.test(instruction ?? '');
+  const lead = parsed.intro || parsed.highlights[0] || '';
+  const details = parsed.intro ? parsed.highlights : parsed.highlights.slice(1);
+  if (lead) sections.push(lead);
+  if (details.length > 0) {
+    sections.push('## 主要内容', details.slice(0, brief ? 2 : 5).map(h => '- ' + h).join('\n'));
   }
-
-  sections.push('## 版本亮点');
-  if (parsed.highlights.length > 0) {
-    sections.push(parsed.highlights.map((h) => `- ${h}`).join('\n'));
-  } else {
-    sections.push(`- 围绕 ${parsed.title} 完成核心流程整理与草稿验证。`);
-  }
-
-  sections.push('## 环境与前提');
-  if (parsed.versions.length > 0) {
-    sections.push(`- 涉及版本与运行环境：${parsed.versions.join(' / ')}`);
-  } else {
-    sections.push('- 请确认本地运行环境与基础依赖已就绪。');
-  }
-
+  const introduced = sections.join('\n');
+  const versions = parsed.versions.filter(version => !introduced.includes(version));
+  if (versions.length > 0) sections.push('## 版本与环境', versions.join(' / '));
   if (parsed.commands.length > 0) {
-    sections.push('## 实操命令');
-    sections.push(['```bash', ...parsed.commands, '```'].join('\n'));
+    const fence = String.fromCharCode(96).repeat(3);
+    sections.push('## 实操命令', [fence + 'bash', ...parsed.commands, fence].join('\n'));
   }
-
-  sections.push('## 配图与核对位置');
-  if (parsed.imageNames.length > 0) {
-    sections.push(
-      parsed.imageNames
-        .map((name, idx) => `- 图 ${idx + 1}：\`${name}\`（建议插在对应步骤或草稿核对段落下方）`)
-        .join('\n')
-    );
-  } else {
-    sections.push('- 可在双页工作台与草稿箱重开确认阶段分别补充截图。');
-  }
-
-  sections.push('## 注意事项与已知限制');
   if (parsed.constraints.length > 0) {
-    sections.push(parsed.constraints.map((c) => `- ${c}`).join('\n'));
-  } else {
-    sections.push('- 建议先在草稿箱完成最终预览与人工核对后再决定是否发布。');
+    sections.push('## 使用限制', parsed.constraints.map(c => '- ' + c).join('\n'));
   }
+  if (sections.length === 0) sections.push(markdownInlineToPlainText(parsed.title));
 
   return {
     platform: 'csdn',
@@ -332,9 +339,6 @@ function buildLocalDouyinDraft(
   if (parsed.constraints.length > 0) {
     lines.push(`注意：${parsed.constraints.slice(0, 2).join('；')}`);
   }
-  if (instruction?.trim()) {
-    lines.push(`重点：${instruction.trim()}`);
-  }
 
   return {
     platform: 'douyin',
@@ -370,9 +374,6 @@ function buildLocalYouTubeDraft(
 
   const sections: string[] = [];
   sections.push(stripAngleBrackets(`本次视频完整演示 ${parsed.title} 的核心功能与实操步骤。`));
-  if (instruction?.trim()) {
-    sections.push(stripAngleBrackets(`聚焦内容：${instruction.trim()}`));
-  }
   if (parsed.highlights.length > 0) {
     sections.push(`核心亮点：\n${parsed.highlights.map((h) => `- ${stripAngleBrackets(h)}`).join('\n')}`);
   }
@@ -432,14 +433,14 @@ function buildKuaishouBodyWithinBudget(
   const highlightsOne =
     parsed.highlights.length > 0 ? `- ${parsed.highlights[0]}` : '';
   const constraintLine = parsed.constraints.length > 0 ? `提示：${parsed.constraints[0]}` : '';
-  const instructionLine = instruction?.trim() || '';
+
 
   const joinParts = (parts: string[]): string => parts.filter(Boolean).join('\n');
   const fits = (text: string): boolean => countTitleChars(text) <= bodyBudget;
 
   // 1. Prefer keeping ALL extracted commands verbatim while trimming non-command filler if needed
   const candidatePlans: string[][] = [
-    [introFull, highlightsFull, fullCommandsBlock, constraintLine, instructionLine],
+    [introFull, highlightsFull, fullCommandsBlock, constraintLine],
     [introFull, highlightsFull, fullCommandsBlock, constraintLine],
     [introFull, highlightsTwo, fullCommandsBlock, constraintLine],
     [introFull, highlightsOne, fullCommandsBlock],
@@ -546,16 +547,13 @@ function buildLocalBilibiliDraft(
       : `本期视频带你走完 ${parsed.title} 的完整流程，并总结可直接复用的操作细节。`
   );
   if (parsed.highlights.length > 0) {
-    lines.push('核心看点：\n' + parsed.highlights.slice(0, 4).map((h) => `• ${h}`).join('\n'));
+    lines.push('核心看点：\n' + parsed.highlights.slice(0, /简要|简短|精简|短文/.test(instruction ?? '') ? 2 : 4).map((h) => `• ${h}`).join('\n'));
   }
   if (parsed.commands.length > 0) {
     lines.push(`常用命令：${parsed.commands.slice(0, 3).join(' / ')}`);
   }
   if (parsed.constraints.length > 0) {
     lines.push(`适用条件：${parsed.constraints.slice(0, 2).join('；')}`);
-  }
-  if (instruction?.trim()) {
-    lines.push(`本集重点：${instruction.trim()}`);
   }
   lines.push('（分区、原创/转载声明与最终投稿请在 B 站官方页面由作者本人确认。）');
 
@@ -605,9 +603,6 @@ function buildLocalWechatChannelsDraft(
   if (parsed.constraints.length > 0) {
     lines.push(`注意：${parsed.constraints.slice(0, 2).join('；')}`);
   }
-  if (instruction?.trim()) {
-    lines.push(`重点：${instruction.trim()}`);
-  }
 
   return {
     platform: 'wechat-channels',
@@ -636,9 +631,6 @@ function buildLocalWechatMpDraft(
   });
 
   const sections: string[] = [];
-  if (instruction?.trim()) {
-    sections.push(`<p><strong>${instruction.trim()}</strong></p>`);
-  }
   sections.push(
     `<p>${parsed.versions.length > 0 ? `${parsed.title}（${parsed.versions.join(' / ')}）` : parsed.title} 的完整使用体验与操作要点，本文一步步拆解。</p>`
   );
@@ -708,13 +700,10 @@ function buildLocalDevtoDraft(
       : `In this post, we break down the architecture, reproducible commands, and practical notes for **${cleanSourceTitle}**.`
   );
 
-  if (instruction?.trim()) {
-    sections.push(`> Author focus: ${instruction.trim()}`);
-  }
 
   sections.push('## Key Highlights');
   if (parsed.highlights.length > 0) {
-    sections.push(parsed.highlights.map((h) => `- ${h}`).join('\n'));
+    sections.push(parsed.highlights.slice(0, /简要|简短|精简|短文/.test(instruction ?? '') ? 3 : 6).map((h) => `- ${h}`).join('\n'));
   } else {
     sections.push(`- Core workflow summary and verification checklist for ${cleanSourceTitle}.`);
   }
@@ -780,9 +769,6 @@ function buildLocalJuejinDraft(
       ? `本文围绕 **${cleanTitle}**（涉及 ${parsed.versions.join(' / ')}）梳理核心架构设计与可复现操作步骤。`
       : `本文系统整理 **${cleanTitle}** 的核心技术方案、实现细节与落地注意事项。`
   );
-  if (instruction?.trim()) {
-    sections.push(`> 写作重点：${instruction.trim()}`);
-  }
   sections.push('## 核心亮点');
   sections.push(
     parsed.highlights.length > 0
@@ -834,9 +820,6 @@ function buildLocalZhihuDraft(
       ? `在整理 ${cleanTitle}（${parsed.versions.join(' / ')}）的过程中，我们重点验证了关键边界与工程取舍，下面按背景、做法与注意事项依次展开。`
       : `本文结合实际开发过程，系统梳理 ${cleanTitle} 的核心设计取舍、实操命令与注意事项。`
   );
-  if (instruction?.trim()) {
-    sections.push(`> 写作聚焦：${instruction.trim()}`);
-  }
   sections.push('## 一、核心实践要点');
   sections.push(
     parsed.highlights.length > 0
@@ -916,9 +899,6 @@ function buildLocalTikTokDraft(
   }
   if (parsed.constraints.length > 0) {
     lines.push(`Note: ${parsed.constraints[0]}`);
-  }
-  if (instruction?.trim()) {
-    lines.push(`Focus: ${instruction.trim()}`);
   }
 
   return {

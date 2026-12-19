@@ -330,6 +330,8 @@ function parseLaunchOptions(argv: string[]): LaunchOptions {
 }
 
 const options = parseLaunchOptions(process.argv.slice(1));
+const desktopIcon = path.join(__dirname, '../../assets/gaochuang.png');
+if (process.platform === 'win32') app.setAppUserModelId('com.gaochuang.desktop');
 fs.mkdirSync(options.userDataDir, { recursive: true });
 fs.mkdirSync(options.workspaceStoreDir, { recursive: true });
 fs.mkdirSync(options.recordingsDir, { recursive: true });
@@ -3157,17 +3159,30 @@ function registerIpcHandlers(
   });
 
   ipcMain.handle('models:get', () => modelHost.getSettings());
+  ipcMain.on('models:open-settings', (event) => {
+    const fromComposer = event.sender === creatorPanelView?.webContents;
+    if (!fromComposer && event.sender !== dockView?.webContents) return;
+    if (event.senderFrame !== event.sender.mainFrame) return;
+    if (fromComposer) setCreatorPanelOpen(false);
+    animateDockToState('expanded', false);
+    broadcastToUiViews('app:menu-command', 'tab-settings');
+    dockView?.webContents.focus();
+  });
   ipcMain.handle('models:change', async (_event, action: ModelSettingsAction): Promise<ModelSettingsActionResult> => {
+    const publishChange = (result: ModelSettingsActionResult): ModelSettingsActionResult => {
+      if (result.ok) broadcastToUiViews('models:settings-changed', result.view);
+      return result;
+    };
     try {
       switch (action.kind) {
-        case 'mode': return await modelHost.setMode(action.mode);
-        case 'select': return await modelHost.setActiveConnection(action.id);
-        case 'delete': return await modelHost.deleteConnection(action.id);
+        case 'mode': return publishChange(await modelHost.setMode(action.mode));
+        case 'select': return publishChange(await modelHost.setActiveConnection(action.id));
+        case 'delete': return publishChange(await modelHost.deleteConnection(action.id));
         case 'save': {
           const result = await modelHost.saveConnection(action.id, action.input);
-          return result.ok
+          return publishChange(result.ok
             ? { ok: true, view: result.view, notice: result.notice }
-            : { ok: false, message: result.message };
+            : { ok: false, message: result.message });
         }
       }
     } catch {
@@ -3673,6 +3688,7 @@ function registerIpcHandlers(
     if (!home) return false;
     const display = platform === 'douyin' ? '抖音' : '视频号';
     const child = new BrowserWindow({
+      icon: desktopIcon,
       width: 1024, height: 758, show: false, autoHideMenuBar: true,
       title: `稿窗 · ${display}独立登录`,
       webPreferences: {
@@ -6078,6 +6094,7 @@ function openOnboardingWindow(): void {
     return;
   }
   const window = new BrowserWindow({
+    icon: desktopIcon,
     ...(parent ? { parent } : { center: true }), width: 1010, height: 640, minWidth: 620, minHeight: 480,
     frame: false, transparent: true, hasShadow: false, show: false, title: '稿窗 · 工作台指南',
     backgroundColor: '#00000000',
@@ -6152,6 +6169,7 @@ function createMainWindow(): void {
   }
 
   mainWindow = new BaseWindow({
+    icon: desktopIcon,
     width: initialWidth,
     height: initialHeight,
     ...(initialX !== undefined && initialY !== undefined ? { x: initialX, y: initialY } : { center: true }),

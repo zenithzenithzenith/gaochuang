@@ -31,9 +31,9 @@ const MODE_META: Array<{
   label: string;
   hint: string;
 }> = [
-  { id: 'auto', label: '自动', hint: '优先外部模型，失败时回退本地结构化生成' },
+  { id: 'auto', label: '自动', hint: '优先外部模型；未配置或调用失败时提供本地示例' },
   { id: 'llm', label: '仅外部模型', hint: '失败直接报错，不改用本地生成' },
-  { id: 'structured-local', label: '仅本地', hint: '不发送网络请求' }
+  { id: 'structured-local', label: '仅本地', hint: '仅用本地素材示例，不调用 AI' }
 ];
 
 const KEY_STORAGE_LABEL: Record<KeyStorage, string> = {

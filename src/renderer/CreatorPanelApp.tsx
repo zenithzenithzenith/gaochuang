@@ -13,6 +13,8 @@ import { CREATOR_DROP, type CreatorPanelStatePayload } from '../shared/creator-p
 import type { AppMenuCommand, ImageAsset, PlatformId, ProjectDocument } from '../shared/types';
 import { CreatorBottomDock } from './creator/production';
 import { CreatorFlow } from './creator/production/CreatorFlow';
+import { getComposerModelAccess, isLocalPreviewAccess } from './creator/production/model-experience';
+import type { ModelSettingsView } from '../shared/model-types';
 import { toWorkbenchNote } from './creator/note-view';
 
 export const CreatorPanelApp: React.FC = () => {
@@ -31,9 +33,28 @@ export const CreatorPanelApp: React.FC = () => {
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>([]);
   const [selectedNoteIds, setSelectedNoteIds] = useState<string[]>([]);
   const [promptText, setPromptText] = useState('');
+  const [modelSettings, setModelSettings] = useState<ModelSettingsView | null>();
+  const modelAccess = getComposerModelAccess(modelSettings);
+
+  useEffect(() => {
+    let active = true;
+    let receivedUpdate = false;
+    const dispose = window.gaoChuangApi.onModelSettingsChanged(view => {
+      receivedUpdate = true;
+      if (active) setModelSettings(view);
+    });
+    void window.gaoChuangApi.getModelSettings().then(view => {
+      if (active && !receivedUpdate) setModelSettings(view);
+    }, () => {
+      if (active && !receivedUpdate) setModelSettings(null);
+    });
+    return () => { active = false; dispose(); };
+  }, []);
   const [activeRun, setActiveRun] = useState<CreatorRunSnapshot | null>(null);
   const activeRunRef = useRef<CreatorRunSnapshot | null>(null);
   const submitLock = useRef(false);
+  const [loadingDemo, setLoadingDemo] = useState(false);
+  const demoLock = useRef(false);
   const [submitting, setSubmitting] = useState(false);
 
   const observeRun = useCallback((run: CreatorRunSnapshot | null) => {
@@ -196,6 +217,10 @@ export const CreatorPanelApp: React.FC = () => {
 
   const handleSubmitRun = useCallback(async () => {
     if (readOnlyFutureVersion || submitLock.current || (summarizeComposerRun(activeRunRef.current)?.running ?? 0) > 0) return;
+    if (modelAccess === 'checking' || modelAccess === 'unavailable' || modelAccess === 'key-required') {
+      setSubmitMessage('请先配置可用的外部模型，或在模型设置中启用本地示例。');
+      return;
+    }
     if (selectedPlatforms.length === 0) {
       setSubmitMessage('请至少选择一个创作平台。');
       return;
@@ -224,7 +249,7 @@ export const CreatorPanelApp: React.FC = () => {
       submitLock.current = false;
       setSubmitting(false);
     }
-  }, [observeSubmitReply, promptText, readOnlyFutureVersion, selectedNoteIds, selectedPlatforms]);
+  }, [modelAccess, observeSubmitReply, promptText, readOnlyFutureVersion, selectedNoteIds, selectedPlatforms]);
 
   const handleCancelRun = useCallback(async (platformId?: PlatformId) => {
     await window.gaoChuangApi.cancelCreatorRun({
@@ -255,6 +280,66 @@ export const CreatorPanelApp: React.FC = () => {
       setSubmitting(false);
     }
   }, [activeRun?.requestId, observeSubmitReply, readOnlyFutureVersion]);
+
+  const loadLocalDemoAssets = async () => {
+    if (readOnlyFutureVersion || demoLock.current || submitLock.current || !isLocalPreviewAccess(modelAccess)) return;
+    demoLock.current = true;
+    setLoadingDemo(true);
+    setSubmitMessage(null);
+    try {
+      const demo = await window.gaoChuangApi.loadDemoAssets();
+      if (!demo.ok) {
+        setSubmitMessage('内置示例素材未能加载。可以改用你自己的文字素材。');
+        return;
+      }
+      const project = await window.gaoChuangApi.loadProject();
+      const updatedAt = new Date().toISOString();
+      const newNotes: MaterialNote[] = [];
+      const demoIds: string[] = [];
+      const assets = new Map(project.material.images.map(image => [image.id, image]));
+      const addNote = (kind: MaterialNote['kind'], title: string, content: string, sourcePath: string | null, imageAssetId?: string) => {
+        const existing = project.notes.find(note => note.kind === kind && (
+          imageAssetId ? note.imageAssetId === imageAssetId
+            : note.sourcePath === sourcePath && note.content === content && note.title === title
+        ));
+        if (existing) {
+          demoIds.push(existing.id);
+          return;
+        }
+        const id = 'note_local_demo_' + crypto.randomUUID();
+        newNotes.push({ id, kind, title, content, sourcePath, ...(imageAssetId ? { imageAssetId } : {}),
+          createdAt: updatedAt, updatedAt, placement: { kind: 'tray' }, canvasPosition: null, boundPlatformIds: [] });
+        demoIds.push(id);
+      };
+      // Import into the current tray only: do not replace the release material, write into existing drafts,
+      // reset platform choices, or insert the sample into the user's instruction.
+      addNote('text', demo.title, demo.content, demo.sourcePath);
+      for (const image of demo.images) {
+        if (!assets.has(image.id)) assets.set(image.id, image);
+        addNote('image', image.name, image.name, image.path, image.id);
+      }
+      if (newNotes.length > 0 || assets.size !== project.material.images.length) {
+        const saved = await window.gaoChuangApi.saveProject({
+          ...project,
+          notes: [...newNotes, ...project.notes],
+          material: { ...project.material, images: [...assets.values()] }
+        });
+        if (!saved.ok) {
+          setSubmitMessage(saved.error ?? '示例素材没有保存，请重试。');
+          return;
+        }
+        setNotes(saved.project.notes);
+        setImages(saved.project.material.images);
+      }
+      setSelectedNoteIds(previous => [...new Set([...previous, ...demoIds])]);
+      setSubmitMessage('已选中内置示例素材，可点击「体验本地示例」。');
+    } catch {
+      setSubmitMessage('内置示例素材未能加载。可以改用你自己的文字素材。');
+    } finally {
+      demoLock.current = false;
+      setLoadingDemo(false);
+    }
+  };
 
   const importAttachments = async () => {
     const imported = await window.gaoChuangApi.importImageFiles();
@@ -314,6 +399,10 @@ export const CreatorPanelApp: React.FC = () => {
             id: note.id, name: note.title, kind: note.kind === 'text' ? 'note' : note.kind
           }))}
           activeRun={activeRun}
+          modelAccess={modelAccess}
+          onOpenModelSettings={window.gaoChuangApi.openModelSettings}
+          loadingDemo={loadingDemo}
+          onLoadDemoAssets={() => void loadLocalDemoAssets()}
           submitting={submitting}
           readOnly={readOnlyFutureVersion}
           onReviewDraft={(platformId) => window.gaoChuangApi.openDockForPlatformReview(platformId)}

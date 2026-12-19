@@ -13,6 +13,7 @@ import {
 import type { PlatformId, PlatformPageStatus, ProjectDocument } from '../../shared/types';
 import { PlatformBrandIcon } from './PlatformBrandIcon';
 import { CollapsibleDrawer } from './CollapsibleDrawer';
+import { isLocalGeneratedResult } from '../creator/production/model-experience';
 import './workflow-batch-panel.css';
 
 export interface WorkflowBatchPanelProps {
@@ -62,6 +63,7 @@ export const WorkflowBatchPanel: React.FC<WorkflowBatchPanelProps> = ({
   onOpenPlatformCard
 }) => {
   const workflowTargets = workflow.platformIds;
+  const containsLocalPreview = workflowTargets.some(platform => isLocalGeneratedResult(workflow.results[platform]));
 
   const panelEntries = useMemo<Array<{ platformId: PlatformId; source: WorkflowWriteSource }>>(() => {
     const entries: Array<{ platformId: PlatformId; source: WorkflowWriteSource }> = workflowTargets.map(
@@ -383,12 +385,13 @@ export const WorkflowBatchPanel: React.FC<WorkflowBatchPanelProps> = ({
         <div className="wbp-header-title">
           <strong>{workflow.finishedAt ? '本次创作' : '正在创作'}</strong>
           <span className="wbp-safe-tag">只填不发</span>
+          {containsLocalPreview && <span className="wbp-safe-tag wbp-preview-tag">含本地示例 · 非 AI 生成</span>}
         </div>
         <span
           className={`wbp-progress-count${summary.totalCount > 0 && summary.completedCount === summary.totalCount ? ' is-all-done' : ''}`}
           aria-live="polite"
         >
-          已完成 {summary.completedCount} / {summary.totalCount}
+          已填入 {summary.completedCount} / {summary.totalCount}
         </span>
       </header>
 
@@ -396,12 +399,16 @@ export const WorkflowBatchPanel: React.FC<WorkflowBatchPanelProps> = ({
         {items.map((item) => {
           const isSelected = item.canSelectForWrite && selectedSet.has(item.platformId);
           const isActiveEditor = activePlatform === item.platformId;
+          const localPreview = item.source === 'workflow' && isLocalGeneratedResult(workflow.results[item.platformId]);
+          const previewPending = localPreview && item.statusKey !== 'written';
+          const dotTone = previewPending ? 'yellow' : item.workflowDotTone;
+          const statusLabel = previewPending && item.statusKey === 'ready' ? '本地示例' : item.shortLabel;
           const statusTone =
             item.statusKey === 'written'
               ? 'is-ok'
               : item.statusKey === 'writing' || item.statusKey === 'compressing' || item.statusKey === 'queued'
                 ? 'is-busy'
-                : item.needsAttention
+                : item.needsAttention || previewPending
                   ? 'is-warn'
                   : item.statusKey === 'needs_compress'
                     ? 'is-info'
@@ -416,16 +423,16 @@ export const WorkflowBatchPanel: React.FC<WorkflowBatchPanelProps> = ({
               <button
                 type="button"
                 className="wbp-tile-btn"
-                title={`${item.displayName} · ${item.shortLabel}${item.reason ? `\n${item.reason}` : ''}\n${item.canSelectForWrite ? '点击勾选/取消本次批量填入；双击切到编辑区' : '点击切到该平台编辑区'}`}
+                title={`${item.displayName} · ${statusLabel}${previewPending && statusLabel !== '本地示例' ? ' · 本地示例' : ''}${item.reason ? `\n${item.reason}` : ''}\n${item.canSelectForWrite ? '点击勾选/取消本次批量填入；双击切到编辑区' : '点击切到该平台编辑区'}`}
                 aria-pressed={item.canSelectForWrite ? isSelected : undefined}
                 onClick={() => toggleSelect(item)}
                 onDoubleClick={() => onSelectEditorPlatform(item.platformId)}
               >
                 {/* Top-left source / workflow status indicator */}
-                {item.workflowDotTone ? (
+                {dotTone ? (
                   <span
-                    className={`wbp-wf-dot is-${item.workflowDotTone}`}
-                    aria-label={item.workflowDotTone === 'green' ? '本次目标正常' : '本次目标需处理'}
+                    className={`wbp-wf-dot is-${dotTone}`}
+                    aria-label={previewPending ? '本地示例，非 AI 生成' : dotTone === 'green' ? '本次目标正常' : '本次目标需处理'}
                   />
                 ) : (
                   <span className="wbp-local-badge" title="追加的已有本地稿">
@@ -466,7 +473,7 @@ export const WorkflowBatchPanel: React.FC<WorkflowBatchPanelProps> = ({
                   <PlatformBrandIcon platform={item.platformId} />
                 </span>
 
-                <span className={`wbp-tile-status ${statusTone}`}>{item.shortLabel}</span>
+                <span className={`wbp-tile-status ${statusTone}`}>{statusLabel}</span>
               </button>
 
               {item.source === 'local-draft' && !writing && (

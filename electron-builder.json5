@@ -8,6 +8,7 @@
     output: 'release'
   },
   files: [
+    'assets/gaochuang.png',
     'dist-electron/**/*',
     'dist-renderer/**/*',
     'demo-assets/**/*',
@@ -57,7 +58,8 @@
         arch: ['x64']
       }
     ],
-    signAndEditExecutable: false
+    icon: 'assets/gaochuang.ico',
+    signExecutable: false
   },
   portable: {
     artifactName: 'GaoChuang-${version}-win-x64-portable.exe'

@@ -810,7 +810,8 @@ test('G07 all-12-platform generation + single-platform CSDN regen + disk reload 
   for (const [pid, beforeDraft] of Object.entries(other11Before)) {
     assert.deepEqual(reloaded.drafts[pid], beforeDraft, `单独重生成 CSDN 不得影响 ${pid}`);
   }
-  assert.ok(reloaded.drafts.csdn.body.includes('补充 CSDN 实操细节'));
+  assert.doesNotMatch(reloaded.drafts.csdn.body, /补充 CSDN 实操细节|写作要求/);
+  assert.match(reloaded.drafts.csdn.body, /npm run build/);
   assert.equal(reloaded.status.xhsFilledAt, null);
   assert.equal(reloaded.status.csdnFilledAt, null);
   assert.equal(reloaded.status.xhsDraftVerifiedAt, null);

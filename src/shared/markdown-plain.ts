@@ -1,14 +1,17 @@
 import type { PlatformId } from './types';
 
 /**
- * 四个在写入纯文本编辑区前自动执行本地 Markdown 清洗的平台。
+ * 在生成平台稿或写入纯文本编辑区时转换 Markdown 的平台。
  * CSDN、掘金、知乎、DEV Community 等支持 Markdown/富文本的平台不在此列。
  */
 export const PLAIN_TEXT_MARKDOWN_PLATFORMS: ReadonlySet<PlatformId> = new Set<PlatformId>([
   'bilibili',
   'douyin',
   'kuaishou',
-  'xhs'
+  'xhs',
+  'youtube',
+  'wechat-channels',
+  'tiktok'
 ]);
 
 export function shouldStripMarkdownForPlatform(platform: PlatformId): boolean {
@@ -697,7 +700,7 @@ export function markdownToPlainText(input: string): string {
 }
 
 /**
- * 仅对四个纯文本平台返回转换后的副本，不修改原始草稿对象；
+ * 仅对纯文本平台返回转换后的副本，不修改原始草稿对象；
  * CSDN、掘金、知乎、DEV Community 等支持 Markdown 的平台原样返回。
  */
 export function preparePlainTextDraftForPlatform<T extends { title: string; body: string }>(

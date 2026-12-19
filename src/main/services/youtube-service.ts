@@ -1,3 +1,4 @@
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -887,6 +888,7 @@ export class YouTubeDesktopService {
     allowCoverUpload?: () => Promise<boolean> | boolean;
     onStatusUpdate?: (next: YouTubeDeliveryStatus) => Promise<void> | void;
   }): Promise<YouTubeUploadResponse> {
+    params = { ...params, draft: preparePlainTextDraftForPlatform('youtube', params.draft) };
     await this.ensureLoaded();
 
     if (!params.confirmed) {

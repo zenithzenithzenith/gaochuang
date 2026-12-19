@@ -17,6 +17,7 @@ import type {
 } from '../../shared/model-types';
 import { extractMaterialFacts, runPlatformFactCheck, validateXhsDraft } from '../../shared/fact-check';
 import { normalizeDevtoTags } from '../../shared/devto';
+import { preparePlainTextDraftForPlatform } from '../../shared/markdown-plain';
 import { normalizeSingleLineTitle } from '../../shared/title-normalizer';
 import { generateLocalDraftForPlatform, generatePlatformDrafts, rewritePlatformDraft } from '../agent';
 import type { FetchLike } from './http';
@@ -136,7 +137,7 @@ export function adaptSharedArticle(
   const next = readLlmDraft(platform, { title: article.title, body: article.body, topics: article.topics }, base,
     extractMaterialFacts(materials).versions);
   return {
-    ...next, body: article.body, generatedBy: article.generatedBy, modelLabel: article.modelLabel,
+    ...preparePlainTextDraftForPlatform(platform, { ...next, body: article.body }), generatedBy: article.generatedBy, modelLabel: article.modelLabel,
     imageIds: isVideoPlatformId(platform) ? base.imageIds : selectedImageIds
   };
 }
@@ -292,8 +293,16 @@ async function generateLocal(
   notice: string | undefined,
   startedAt: number
 ): Promise<CreatorModelPlatformOutput> {
-  const content = stripInlineMedia(materialText(input.materials) || (input.rewriteScope ? input.currentDraft?.body ?? '' : '') || input.instruction);
-  const title = stripInlineMedia(input.materials.find(m => m.kind !== 'image')?.title || (input.rewriteScope ? input.currentDraft?.title ?? '' : '') || input.instruction.trim().slice(0, 60));
+  const textMaterials = input.materials.filter(m => m.kind === 'text' || m.kind === 'snippet');
+  const content = stripInlineMedia(materialText(textMaterials) || (input.rewriteScope ? input.currentDraft?.body ?? '' : ''));
+  if (!content.trim() && !input.rewriteScope) {
+    return failure(input, {
+      code: 'INVALID_REQUEST',
+      message: '未调用 AI：本地示例需要一份文字素材。请勾选素材或载入内置示例；若要仅凭指令创作，请配置外部模型。',
+      retryable: false
+    }, 'structured-local', '本地示例', startedAt);
+  }
+  const title = stripInlineMedia(textMaterials[0]?.title || (input.rewriteScope ? input.currentDraft?.title ?? '' : ''));
   const material: ReleaseMaterial = {
     title,
     sourcePath: null,
@@ -391,7 +400,7 @@ async function generateLocal(
   if (!draft) {
     return failure(input, { code: 'INTERNAL_ERROR', message: '本地生成器没有返回草稿', retryable: false }, 'structured-local', modelLabel, startedAt);
   }
-  const finalDraft: PlatformDraft = {
+  const draftWithAssets: PlatformDraft = {
     ...draft,
     ...(!input.rewriteScope ? { title: stripInlineMedia(draft.title), body: stripInlineMedia(draft.body) } : {}),
     imageIds: isVideoPlatformId(input.platformId)
@@ -412,13 +421,16 @@ async function generateLocal(
         }
       : {})
   };
+  const finalDraft = input.rewriteScope || input.sharedArticle
+    ? draftWithAssets
+    : preparePlainTextDraftForPlatform(input.platformId, draftWithAssets);
   const factCheck = factCheckFor(content, input.platformId, finalDraft, input.counterpartDraft);
   const missingCmdCount = factCheck.missingCommands?.length ?? 0;
   const missingCmdNotice =
     missingCmdCount > 0 && input.platformId === 'kuaishou'
       ? `受快手字数上限限制，有 ${missingCmdCount} 条命令正文未包含，请在审稿反馈核对。`
       : undefined;
-  const combinedNotice = [notice, missingCmdNotice].filter(Boolean).join(' ') || undefined;
+  const combinedNotice = [notice ?? '本地示例，未调用 AI；仅从已选文字素材整理，不会执行自由写作要求。', missingCmdNotice].filter(Boolean).join(' ');
   return {
     ok: true,
     requestId: input.requestId,
@@ -462,7 +474,12 @@ export async function generateForPlatform(
   const runtime = settings.runtime;
   if (!runtime) {
     const info = settings.runtimeError ?? { kind: 'key_missing', message: '缺少可用的 API Key，请在设置中输入', retryable: false };
-    if (settings.mode === 'auto') return generateLocal(input, localFallbackNotice(info), startedAt);
+    if (settings.mode === 'auto') {
+      const notice = info.kind === 'key_missing' || info.kind === 'invalid_config'
+        ? '尚未配置可用的外部模型。本次为本地示例，未调用 AI。'
+        : '外部模型未能启动，本次为本地示例，未生成 AI 文案。';
+      return generateLocal(input, notice, startedAt);
+    }
     return failure(input, toCreatorError(info), 'llm', '', startedAt);
   }
 
@@ -528,6 +545,7 @@ export async function generateForPlatform(
       assertGeneratedText(json.title, json.body, ...(Array.isArray(json.topics) ? json.topics : []));
       const protectedVersions = extractMaterialFacts(materialText(input.materials)).versions;
       draft = readLlmDraft(input.sharedArticle ? 'xhs' : input.platformId, json, baseDraft, protectedVersions);
+      if (!input.sharedArticle) draft = preparePlainTextDraftForPlatform(input.platformId, draft);
       modelWritingNotice = writingNotice(input, json);
     }
     draft = {

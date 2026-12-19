@@ -27,6 +27,7 @@ import { composeTikTokCaption, TIKTOK_LIMITS, validateTikTokDraft } from '../../
 import { CreatorIcon } from '../Icon';
 import { GlassSelect } from '../../components/GlassSelect';
 import { MaterialPreviewCard } from './MaterialPreviewCard';
+import { isLocalGeneratedResult, LOCAL_PREVIEW_LABEL } from './model-experience';
 import type {
   CreatorPlatformResult,
   CreatorPlatformStatus,
@@ -87,7 +88,7 @@ function formatUpdatedAt(value: string | null | undefined): string {
 
 function sourceLabel(draft: PlatformDraft): string {
   if (draft.generatedBy === 'manual') return '手动编辑';
-  if (draft.generatedBy === 'structured-local') return '本地结构化生成';
+  if (draft.generatedBy === 'structured-local') return LOCAL_PREVIEW_LABEL;
   return draft.modelLabel || '外部模型生成';
 }
 
@@ -122,6 +123,7 @@ interface PlatformEditCardProps {
   actions?: EditorPlatformActions;
   notice?: string | null;
   noticeOk?: boolean;
+  noticeLocalPreview?: boolean;
   delivery?: EditorDeliveryFeedback;
   onOpenWorkspaceCard?: () => void;
   materialContent?: string;
@@ -160,6 +162,7 @@ const PlatformEditCard = ({
   actions,
   notice,
   noticeOk,
+  noticeLocalPreview,
   delivery,
   onOpenWorkspaceCard,
   materialContent,
@@ -264,9 +267,10 @@ const PlatformEditCard = ({
   const missingCommands = hasContent
     ? trackedCommands.filter((cmd) => !hasExactCommandInText(cmd, draft.body))
     : [];
+  const localPreview = isLocalGeneratedResult(result);
   const effectiveRunTone =
-    result?.status === 'succeeded' && missingCommands.length > 0 ? 'is-warn' : runTone(result?.status);
-  const effectiveRunLabel =
+    localPreview || (result?.status === 'succeeded' && missingCommands.length > 0) ? 'is-warn' : runTone(result?.status);
+  const effectiveRunLabel = localPreview ? LOCAL_PREVIEW_LABEL :
     result?.status === 'succeeded' && missingCommands.length > 0
       ? `缺 ${missingCommands.length} 条命令`
       : result
@@ -466,8 +470,8 @@ const PlatformEditCard = ({
           </div>
 
           {notice && (
-            <div className={`ct-dock-notice ${noticeOk === false ? 'ct-fill-warning' : ''}`} role="status">
-              <CreatorIcon name={noticeOk === false ? 'close' : 'check'} size={12} />
+            <div className={`ct-dock-notice ${noticeOk === false || noticeLocalPreview ? 'ct-fill-warning' : ''}`} role="status">
+              {!noticeLocalPreview && <CreatorIcon name={noticeOk === false ? 'close' : 'check'} size={12} />}
               <span>{notice}</span>
             </div>
           )}
@@ -477,12 +481,17 @@ const PlatformEditCard = ({
               <span className="ct-status-dot" aria-hidden="true" />
               <span>
                 {effectiveRunLabel}
-                {result.modelLabel ? ` · ${result.modelLabel}` : ''}
+                {!localPreview && result.modelLabel ? ` · ${result.modelLabel}` : ''}
                 {typeof result.latencyMs === 'number' ? ` · ${result.latencyMs} ms` : ''}
               </span>
               {result.notice && <span className="ct-run-notice">{result.notice}</span>}
               {result.error && <span className="ct-run-error">{result.error.message}</span>}
               <span className="ct-run-actions">
+                {localPreview && window.gaoChuangApi?.openModelSettings && (
+                  <button type="button" className="ct-btn ct-btn-ghost ct-btn-xs" onClick={window.gaoChuangApi.openModelSettings}>
+                    配置模型
+                  </button>
+                )}
                 {running && onCancelPlatform && (
                   <button type="button" className="ct-btn ct-btn-ghost ct-btn-xs" onClick={onCancelPlatform}>
                     取消
@@ -1271,6 +1280,7 @@ export const EditorModule = ({
   platformActions = {},
   notice,
   noticeOk,
+  noticeLocalPreview,
   noticePlatform,
   deliveryFeedback = {},
   onOpenWorkspaceCard,
@@ -1374,6 +1384,7 @@ export const EditorModule = ({
               actions={platformActions[platform.platform]}
               notice={noticePlatform === platform.platform ? notice : null}
               noticeOk={noticeOk}
+              noticeLocalPreview={noticeLocalPreview}
               delivery={deliveryFeedback[platform.platform]}
               onOpenWorkspaceCard={onOpenWorkspaceCard ? () => onOpenWorkspaceCard(platform.platform) : undefined}
               materialContent={materialContent}

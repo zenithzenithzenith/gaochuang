@@ -9,11 +9,11 @@ import {
 import { kuaishouPhotoPlainText } from '../dist-electron/shared/kuaishou-photo.js';
 import { fillSocialArticleDraft } from '../dist-electron/main/adapters/social-article.js';
 
-test('四个纯文本平台启用自动 Markdown 转换，CSDN 与掘金等保持原样', () => {
-  for (const p of ['bilibili', 'douyin', 'kuaishou', 'xhs']) {
+test('七个纯文本平台启用自动 Markdown 转换，CSDN 与掘金等保持原样', () => {
+  for (const p of ['bilibili', 'douyin', 'kuaishou', 'xhs', 'youtube', 'tiktok', 'wechat-channels']) {
     assert.equal(shouldStripMarkdownForPlatform(p), true, `${p} should strip markdown`);
   }
-  for (const p of ['csdn', 'juejin', 'zhihu', 'devto', 'wechat-mp', 'youtube', 'tiktok', 'wechat-channels']) {
+  for (const p of ['csdn', 'juejin', 'zhihu', 'devto', 'wechat-mp']) {
     assert.equal(shouldStripMarkdownForPlatform(p), false, `${p} must preserve markdown`);
   }
 });
@@ -112,7 +112,7 @@ test('正确区分正常文字中的星号、井号、数学表达式、下划�
   assert.equal(markdownToPlainText(input), expected);
 });
 
-test('preparePlainTextDraftForPlatform 不修改本地原始草稿且仅影响四个平台', () => {
+test('preparePlainTextDraftForPlatform 不修改本地原始草稿且不影响支持 Markdown 的平台', () => {
   const original = {
     platform: 'xhs',
     title: '## **新手养狗指南** #养护',
@@ -179,4 +179,12 @@ test('快手图文长度按 Markdown 清洗后计算，B 站专栏写入与回�
   // Local draft untouched
   assert.equal(draft.title, '**测试标题**');
   assert.equal(draft.body, '## 一、说明\n\n- **条目：** `npm test`');
+});
+
+test('标题尾井号、带井号语言名和围栏内的真正字面文本分别处理', () => {
+  assert.equal(markdownToPlainText('# C#'), 'C#');
+  assert.equal(markdownToPlainText('# C #'), 'C');
+  const fence = String.fromCharCode(96).repeat(4);
+  const literal = ['# not a heading', '**not emphasis**', '> not a quote'];
+  assert.equal(markdownToPlainText([fence, ...literal, fence].join('\n')), literal.join('\n'));
 });

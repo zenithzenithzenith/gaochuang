@@ -1,3 +1,4 @@
+import { preparePlainTextDraftForPlatform } from '../shared/markdown-plain';
 import type {
   AgentSettings,
   ImageAsset,
@@ -138,12 +139,10 @@ function buildReleaseMaterialFromInput(input: CreatorModelPlatformInput): {
     }
   }
 
-  // Allow pure-instruction generation from the bottom AI panel even when no material note is selected
-  const instructionText = input.instruction.trim();
-  const combinedContent =
-    sections.length > 0
-      ? sections.join('\n\n')
-      : instructionText || input.currentDraft.body || input.currentDraft.title;
+  // Writing instructions control generation; a local renderer cannot use them as facts.
+  const combinedContent = input.rewriteScope
+    ? sections.join('\n\n') || input.currentDraft.body
+    : sections.join('\n\n');
 
   if (!primaryTitle) {
     const firstLine = combinedContent
@@ -196,6 +195,13 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
     }
 
     const { material, selectedImageIds } = buildReleaseMaterialFromInput(input);
+    if (!material.content.trim() && !input.rewriteScope) {
+      return {
+        ok: false, platformId: input.platformId, modeUsed: 'structured-local', modelLabel: LOCAL_MODEL_LABEL,
+        error: { code: 'INVALID_REQUEST', message: '本地示例需要一份文字素材；若要仅凭指令创作，请配置外部模型。', retryable: false },
+        latencyMs: Date.now() - startedMs
+      };
+    }
     const localOnlySettings: AgentSettings = {
       ...input.settings,
       mode: 'structured-local'
@@ -358,7 +364,10 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
         : {})
     };
 
-    const factCheck = runPlatformFactCheck(material.content, input.platformId, finalDraft);
+    const readyDraft = (input.rewriteScope || input.sharedArticle)
+      ? finalDraft
+      : preparePlainTextDraftForPlatform(input.platformId, finalDraft);
+    const factCheck = runPlatformFactCheck(material.content, input.platformId, readyDraft);
     const missingCmdCount = factCheck.missingCommands?.length ?? 0;
     const missingCmdNotice =
       missingCmdCount > 0 && input.platformId === 'kuaishou'
@@ -371,7 +380,7 @@ export function createLocalStructuredExecutor(): CreatorPlatformExecutor {
       platformId: input.platformId,
       modeUsed: 'structured-local',
       modelLabel,
-      draft: finalDraft,
+      draft: readyDraft,
       factCheck,
       ...(combinedNotice ? { notice: combinedNotice } : {}),
       latencyMs: Date.now() - startedMs

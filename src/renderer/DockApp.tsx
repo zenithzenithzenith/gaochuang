@@ -61,6 +61,7 @@ import {
   resolveXhsImageIds
 } from '../shared/xhs-image-bindings';
 import { toWorkbenchNote } from './creator/note-view';
+import { isLocalGeneratedResult } from './creator/production/model-experience';
 import type { ModelSettingsView } from '../shared/model-types';
 import type { ModelSettingsAction } from '../shared/types';
 
@@ -129,7 +130,7 @@ export const DockApp: React.FC = () => {
     setDeliveryFeedback((prior) => ({ ...prior, [platform]: { step, tone, message, manualSteps } }));
   };
   const [lastFeedback, setLastFeedback] = useState<
-    AdapterResult | { ok: boolean; message: string; manualSteps?: string[] } | null
+    AdapterResult | { ok: boolean; message: string; manualSteps?: string[]; localPreview?: boolean } | null
   >(null);
 
   const projectRef = useRef<ProjectDocument | null>(null);
@@ -346,6 +347,10 @@ export const DockApp: React.FC = () => {
         const conflicted = succeeded.filter(
           (pid) => event.snapshot.results[pid]?.conflictWithManualEdit
         );
+        const localPreviews = succeeded.filter(
+          pid => isLocalGeneratedResult(event.snapshot.results[pid])
+        );
+        const externalDrafts = succeeded.filter(pid => !localPreviews.includes(pid));
         const withMissingCommands = succeeded.filter(
           (pid) => (event.snapshot.results[pid]?.factCheck?.missingCommands?.length ?? 0) > 0
         );
@@ -366,7 +371,19 @@ export const DockApp: React.FC = () => {
           updateDockState('expanded');
         }
 
-        if (conflicted.length > 0) {
+        if (localPreviews.length > 0) {
+          const labels = (ids: PlatformId[]) => ids.map(id => PLATFORM_DISPLAY_NAMES[id]).join('、');
+          setLastFeedback({
+            ok: false,
+            localPreview: true,
+            message: [
+              `本地示例（非 AI 生成）：${labels(localPreviews)}。请先审阅；配置模型后可重新生成 AI 草稿。`,
+              externalDrafts.length > 0 && `外部模型已生成：${labels(externalDrafts)}。`,
+              conflicted.length > 0 && '有手动编辑，候选稿待你确认。',
+              failed.length > 0 && `未生成：${labels(failed)}（原稿保留）。`
+            ].filter(Boolean).join(' ')
+          });
+        } else if (conflicted.length > 0) {
           setLastFeedback({
             ok: true,
             message: `${conflicted.map((p) => PLATFORM_DISPLAY_NAMES[p]).join('、')} 在生成期间有手动编辑，新稿已作为待确认候选保留，请在审稿区确认是否采纳。`
@@ -1284,7 +1301,8 @@ export const DockApp: React.FC = () => {
         pageStatus: pageStatuses[id]
       });
       if (evaluated.workflowDotTone) {
-        workflowDotStates[id] = evaluated.workflowDotTone;
+        workflowDotStates[id] = evaluated.statusKey !== 'written' && isLocalGeneratedResult(workflow.results[id])
+          ? 'yellow' : evaluated.workflowDotTone;
       }
       if (evaluated.statusKey === 'stale') {
         staleWrites.add(id);
@@ -1827,6 +1845,7 @@ export const DockApp: React.FC = () => {
           platformActions,
           notice: lastFeedback?.message,
           noticeOk: lastFeedback?.ok,
+          noticeLocalPreview: Boolean(lastFeedback && 'localPreview' in lastFeedback && lastFeedback.localPreview),
           noticePlatform: lastFeedback && 'platform' in lastFeedback ? lastFeedback.platform : activePlatform,
           kuaishouRestore:
             kuaishouCompression &&

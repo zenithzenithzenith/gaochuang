@@ -93,6 +93,12 @@ const api: GaoChuangApi = {
   loadDemoAssets: () => ipcRenderer.invoke('material:load-demo'),
 
   getModelSettings: () => ipcRenderer.invoke('models:get'),
+  openModelSettings: () => ipcRenderer.send('models:open-settings'),
+  onModelSettingsChanged: (cb) => {
+    const handler = (_event: Electron.IpcRendererEvent, view: Parameters<typeof cb>[0]) => cb(view);
+    ipcRenderer.on('models:settings-changed', handler);
+    return () => ipcRenderer.removeListener('models:settings-changed', handler);
+  },
   changeModelSettings: (action) => ipcRenderer.invoke('models:change', action),
   discoverModels: (id) => ipcRenderer.invoke('models:discover', id),
   testModelConnection: (id) => ipcRenderer.invoke('models:test', id),
